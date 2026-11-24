@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from '/vendor/preact-htm.js';
 import { api } from './api.js';
+import { resolveSelection } from './selection.js';
 
 const state = {
   // Halaman yang sedang dibuka: menu proyek, atau satu tab di dalam satu proyek.
@@ -9,7 +10,9 @@ const state = {
   loading: false,
   loadError: null,
   project: null,
+  // Pilihan bersama semua tab proyek (DAFTAR SCENE, Scene, Galeri).
   selectedSceneId: null,
+  selectedPanelId: null,
   log: [],
   models: { status: 'idle', list: [], error: null },
   // Koneksi Topview berlaku untuk semua proyek.
@@ -226,9 +229,9 @@ export async function deleteProject(projectId) {
 function applyProject(project) {
   state.project = project;
   reapplyPending();
-  if (!findScene(state.selectedSceneId)) {
-    state.selectedSceneId = project.scenes[0]?.id || null;
-  }
+  const selection = resolveSelection(project.scenes, state.selectedSceneId, state.selectedPanelId);
+  state.selectedSceneId = selection.sceneId;
+  state.selectedPanelId = selection.panelId;
   changed();
 }
 
@@ -240,6 +243,7 @@ export async function openProject(projectId) {
     loadError: null,
     project: null,
     selectedSceneId: null,
+    selectedPanelId: null,
     log: [],
     models: { status: 'idle', list: [], error: null },
     dialog: null,
@@ -275,11 +279,24 @@ async function reloadProject() {
 
 export async function closeProject() {
   await flushSaves();
-  setState({ project: null, loading: false, loadError: null, selectedSceneId: null, log: [], dialog: null });
+  setState({
+    project: null,
+    loading: false,
+    loadError: null,
+    selectedSceneId: null,
+    selectedPanelId: null,
+    log: [],
+    dialog: null,
+  });
 }
 
 export function selectScene(sceneId) {
-  setState({ selectedSceneId: sceneId });
+  setState({ selectedSceneId: sceneId, selectedPanelId: findScene(sceneId)?.panels[0]?.id || null });
+}
+
+export function selectPanel(panelId) {
+  const found = findPanel(panelId);
+  if (found) setState({ selectedSceneId: found.scene.id, selectedPanelId: panelId });
 }
 
 async function structural(call) {

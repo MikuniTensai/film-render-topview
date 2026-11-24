@@ -1,0 +1,44 @@
+/* Galeri (gallery-view.js).
+   Pemilik per gelombang: lihat ~/.agents/evidence/2026-11-24-tia-ui4-b1.md. Token dan kelas dasar ada di /styles.css. */
+
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  gap: var(--space-5) var(--space-4);
+}
+
+.gallery-item {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+  min-width: 0;
+}
+
+.gallery-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--color-matte);
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.gallery-open img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  outline: 1px solid var(--color-image-edge);
+  outline-offset: -1px;
+}
+
+.gallery-caption {
+  display: grid;
+  gap: 2px;
+}
+
+.gallery-caption strong {
+  line-height: 1.4;
+  overflow-wrap: break-word;
+}

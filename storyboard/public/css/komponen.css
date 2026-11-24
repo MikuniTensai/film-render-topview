@@ -1,0 +1,161 @@
+/* Komponen bersama (js/komponen.js): pilihan scene di HP, bingkai, galat pesanan, strip versi.
+   Pemilik per gelombang: lihat ~/.agents/evidence/2026-11-24-tia-ui4-b1.md. Token dan kelas dasar ada di /styles.css. */
+
+.scene-picker {
+  display: grid;
+  gap: var(--space-2);
+}
+
+/* Di 860px ke atas DAFTAR SCENE di kerangka menggantikan pilihan ini. */
+@media (min-width: 860px) {
+  .scene-picker {
+    display: none;
+  }
+}
+
+/* Bingkai hitam: gambar dinilai di latar netral, seperti lembar kontak. */
+.frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  max-height: 72vh;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: var(--color-matte);
+  color: var(--color-text-on-matte);
+}
+
+/* Belum ada gambar: garis putus seukuran gambar jadi, supaya layar tidak melompat saat gambar masuk (SPEK 5.2). */
+.frame-empty {
+  border: 1px dashed var(--color-border-control);
+}
+
+.frame-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.frame-open:focus-visible {
+  outline-offset: -4px;
+}
+
+.frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  outline: 1px solid var(--color-image-edge);
+  outline-offset: -1px;
+}
+
+.frame-note {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: center;
+  padding: var(--space-4);
+  text-align: center;
+  font-size: var(--text-md);
+  line-height: 1.4;
+}
+
+.frame-note .slate,
+.frame-note .meta {
+  color: var(--color-text-on-matte-secondary);
+}
+
+/* Di atas gambar (scrim) hanya teks utama: abu di scrim 3,55:1 bila pikselnya putih. */
+.frame-overlay .frame-note .slate,
+.frame-overlay .frame-note .meta {
+  color: var(--color-text-on-matte);
+}
+
+/* Tombol di atas bingkai hitam: garis terang supaya tetap terbaca. */
+.frame .button {
+  border-color: var(--color-text-on-matte);
+  background: var(--color-matte);
+  color: var(--color-text-on-matte);
+}
+
+.frame-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--color-matte-scrim);
+}
+
+.job-actions {
+  margin-top: var(--space-3);
+}
+
+.job-hint {
+  margin-top: var(--space-2);
+}
+
+/* Penanda proses: garis aksen yang bergerak selama Topview bekerja. */
+.progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 4px;
+  overflow: hidden;
+  background: var(--color-progress-track);
+}
+
+.progress::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 35%;
+  background: var(--color-accent-solid);
+  animation: progress-slide 1.6s ease-in-out infinite;
+}
+
+@keyframes progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(290%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress::after {
+    animation: none;
+    width: 100%;
+  }
+}
+
+.versions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.version {
+  width: 4.5rem;
+  min-height: var(--target);
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--color-matte);
+  cursor: pointer;
+}
+
+/* Satu-satunya box-shadow di aplikasi: garis pilihan inset 1px (SPEK 2.4). */
+.version[aria-pressed="true"] {
+  border-color: var(--color-selected-outline);
+  box-shadow: inset 0 0 0 1px var(--color-selected-outline);
+}
+
+.version img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 3px;
+}

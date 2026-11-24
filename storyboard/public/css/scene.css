@@ -1,0 +1,127 @@
+/* Tab Scene (scene-view.js).
+   Pemilik per gelombang: lihat ~/.agents/evidence/2026-11-24-tia-ui4-b1.md. Token dan kelas dasar ada di /styles.css. */
+
+.scene-layout {
+  display: grid;
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.scene-body {
+  display: grid;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+@media (min-width: 860px) {
+  .scene-layout,
+  .scene-body {
+    gap: var(--space-2);
+  }
+}
+
+/* DAFTAR SCENE ada di kerangka; di layar lebar isian scene dan panel menjadi dua kolom di tengah. */
+@media (min-width: 1240px) {
+  .scene-layout {
+    grid-template-columns: 21rem minmax(0, 1fr);
+  }
+  .scene-body {
+    display: contents;
+  }
+}
+
+.scene-form {
+  display: block;
+  padding: var(--space-4);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  min-width: 0;
+}
+
+/* Tetap list-item supaya segitiga buka-tutup bawaan browser terlihat. */
+.scene-form-summary {
+  min-height: var(--target);
+  padding-block: var(--space-1);
+  cursor: pointer;
+}
+
+.scene-form-summary h2 {
+  display: inline;
+}
+
+.scene-form-summary .meta {
+  display: block;
+}
+
+.scene-form-body {
+  display: grid;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+}
+
+.panels {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.panels-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+
+/* Pulau: radius 10, tanpa garis dan bayangan; batasnya dari beda permukaan saja. */
+.panel {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  min-width: 0;
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+}
+
+.panel-head .input {
+  flex: 1 1 12rem;
+  font-weight: 700;
+}
+
+.panel-body {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+@container (min-width: 46rem) {
+  .panel-body {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+}
+
+.panel-visual,
+.panel-fields {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.frame-caption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  justify-content: space-between;
+}

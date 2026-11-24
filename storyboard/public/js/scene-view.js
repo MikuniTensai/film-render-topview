@@ -3,87 +3,21 @@ import {
   addPanel,
   addScene,
   attempt,
-  cancelQueued,
   currentModel,
   deletePanel,
   deleteScene,
   editPanel,
   editScene,
   findScene,
-  imageUrl,
   moveScene,
   openDialog,
-  resumeJob,
-  selectScene,
-  setActiveImage,
   useStore,
 } from './store.js';
-import { Elapsed, cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
+import { formatTime, pad2, parametersLabel } from './ui.js';
+import { Frame, JobError, ScenePicker, Versions, activeImage, isBusy } from './komponen.js';
 
 const PROMPT_LIMIT = 3500;
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
-
-const isBusy = (panel) => Boolean(panel.job && panel.job.status !== 'failed');
-const activeImage = (panel) => panel.images.find((image) => image.id === panel.activeImageId) || null;
-
-function sceneSummary(scene) {
-  const withImage = scene.panels.filter((panel) => panel.images.length).length;
-  const busy = scene.panels.filter(isBusy).length;
-  const parts = [`${scene.panels.length} panel`, `${withImage} bergambar`];
-  if (busy) parts.push(`${busy} sedang dibuat`);
-  return parts.join(', ');
-}
-
-function SceneList({ scenes, selectedId }) {
-  return html`
-    <nav class="scene-list-wrap" aria-label="Daftar scene">
-      <div class="list-head">
-        <h2 class="slate">Daftar scene</h2>
-        <button type="button" class="button" onClick=${() => attempt(addScene)}>Tambah scene</button>
-      </div>
-      <ol class="scene-list">
-        ${scenes.map(
-          (scene, index) => html`
-            <li key=${scene.id}>
-              <button
-                type="button"
-                class="scene-item"
-                aria-current=${scene.id === selectedId ? 'true' : null}
-                onClick=${() => selectScene(scene.id)}
-              >
-                <span class="scene-number" aria-hidden="true">${pad2(index + 1)}</span>
-                <span>
-                  <span class="visually-hidden">Scene ${index + 1}: </span>
-                  <span class="scene-item-title">${scene.title || 'Tanpa judul'}</span>
-                  <span class="meta numeric">${sceneSummary(scene)}</span>
-                </span>
-              </button>
-            </li>
-          `,
-        )}
-      </ol>
-    </nav>
-  `;
-}
-
-// Di layar sempit daftar scene diganti satu pilihan, supaya panel tidak terdorong jauh ke bawah.
-function ScenePicker({ scenes, selectedId }) {
-  return html`
-    <div class="scene-picker">
-      <label class="field">
-        <span class="field-label">Scene</span>
-        <select class="select" value=${selectedId} onChange=${(event) => selectScene(event.target.value)}>
-          ${scenes.map(
-            (scene, index) => html`
-              <option key=${scene.id} value=${scene.id}>${pad2(index + 1)} · ${scene.title || 'Tanpa judul'}</option>
-            `,
-          )}
-        </select>
-      </label>
-      <button type="button" class="button" onClick=${() => attempt(addScene)}>Tambah scene</button>
-    </div>
-  `;
-}
 
 function SceneForm({ scene, index, total }) {
   const edit = (key) => (event) => editScene(scene.id, { [key]: event.target.value });
@@ -157,105 +91,6 @@ function SceneForm({ scene, index, total }) {
   `;
 }
 
-function jobText(job) {
-  if (job.status === 'queued') return 'Antre, menunggu giliran dikirim.';
-  if (job.status === 'submitting') return 'Mengirim ke Topview…';
-  if (job.status === 'downloading') return 'Gambar jadi. Menyalin ke aplikasi…';
-  return 'Sedang dibuat di Topview.';
-}
-
-const FAILED_STAGE = {
-  submit: 'Gagal mengirim ke Topview.',
-  generate: 'Topview gagal membuat gambar.',
-  poll: 'Status gambar tidak bisa dipantau.',
-  download: 'Gambar sudah jadi di Topview, tapi gagal disalin ke aplikasi.',
-};
-
-function Frame({ scene, panel, ratio }) {
-  const image = activeImage(panel);
-  const job = panel.job && panel.job.status !== 'failed' ? panel.job : null;
-
-  const status = job
-    ? html`
-        <div class="frame-note" role="status">
-          <strong>${jobText(job)}</strong>
-          ${job.startedAt && job.status !== 'queued'
-            ? html`<span class="meta">Berjalan <${Elapsed} since=${job.startedAt} /></span>`
-            : null}
-          ${job.status === 'queued'
-            ? html`<button type="button" class="button" onClick=${() => attempt(() => cancelQueued(panel.id))}>
-                Batalkan antrean
-              </button>`
-            : null}
-        </div>
-      `
-    : null;
-
-  return html`
-    <div class="frame" style=${{ aspectRatio: cssAspect(ratio) }}>
-      ${image
-        ? html`
-            <button
-              type="button"
-              class="frame-open"
-              onClick=${() => openDialog({ type: 'image', panelId: panel.id, imageId: image.id })}
-            >
-              <img
-                src=${imageUrl(image)}
-                alt=${`Gambar panel ${panel.title}, scene ${scene.title}. Buka ukuran penuh.`}
-                loading="lazy"
-              />
-            </button>
-          `
-        : null}
-      ${status ? html`<div class=${image ? 'frame-overlay' : ''}>${status}</div>` : null}
-      ${!image && !status
-        ? html`
-            <div class="frame-note">
-              <span class="slate">Bingkai kosong</span>
-              <span>Belum ada gambar untuk panel ini.</span>
-            </div>
-          `
-        : null}
-      ${job && job.status !== 'queued' ? html`<div class="progress" aria-hidden="true"></div>` : null}
-    </div>
-  `;
-}
-
-// Kegagalan ditampilkan di bawah bingkai, bukan di dalamnya: pesan dari Topview
-// bisa panjang dan bingkai 16:9 di layar HP terlalu pendek untuk memuatnya.
-function JobError({ panel }) {
-  const job = panel.job;
-  if (!job || job.status !== 'failed') return null;
-  // Pesanan yang sudah diterima Topview bisa dilanjutkan tanpa membayar lagi.
-  // Memesan gambar baru tetap lewat satu tombol Generate di samping, bukan dari sini.
-  const resumable = job.nodeId && ['poll', 'download'].includes(job.stage);
-  // Penolakan yang benar-benar terjadi pada akun tanpa paket (24 November 2026):
-  // "Please subscribe to generate." Pesan asli tetap ditampilkan, ini hanya penjelasannya.
-  const needsSubscription = /subscribe/i.test(job.error || '');
-  return html`
-    <div class="message message-error" role="alert">
-      <p class="message-title">${FAILED_STAGE[job.stage] || 'Gagal membuat gambar.'}</p>
-      <p>${job.error}</p>
-      ${needsSubscription
-        ? html`<p class="job-hint">
-            Artinya akun Topview ini belum berlangganan paket, jadi pesanan ditolak sebelum gambar dibuat dan kredit
-            tidak terpotong. Setelah berlangganan di topview.ai, tekan Generate gambar lagi.
-          </p>`
-        : null}
-      ${resumable
-        ? html`
-            <div class="button-row job-actions">
-              <button type="button" class="button" onClick=${() => attempt(() => resumeJob(panel.id))}>
-                Cek lagi tanpa kredit baru
-              </button>
-            </div>
-          `
-        : null}
-    </div>
-  `;
-}
-
 function Panel({ scene, panel, index, defaultRatio, ratios }) {
   const ratio = panel.aspectRatio || defaultRatio;
   const image = activeImage(panel);
@@ -304,25 +139,7 @@ function Panel({ scene, panel, index, defaultRatio, ratios }) {
                 </p>
               `
             : null}
-          ${panel.images.length > 1
-            ? html`
-                <div class="versions" role="group" aria-label="Versi gambar panel ini">
-                  ${panel.images.map(
-                    (item, itemIndex) => html`
-                      <button
-                        key=${item.id}
-                        type="button"
-                        class="version"
-                        aria-pressed=${item.id === panel.activeImageId ? 'true' : 'false'}
-                        onClick=${() => attempt(() => setActiveImage(panel.id, item.id))}
-                      >
-                        <img src=${imageUrl(item)} alt=${`Versi ${itemIndex + 1}`} loading="lazy" />
-                      </button>
-                    `,
-                  )}
-                </div>
-              `
-            : null}
+          <${Versions} panel=${panel} />
         </div>
 
         <div class="panel-fields">
@@ -441,7 +258,6 @@ export function SceneView() {
     <div class="scene-layout">
       <h1 class="visually-hidden">Scene</h1>
       <${ScenePicker} scenes=${scenes} selectedId=${scene.id} />
-      <${SceneList} scenes=${scenes} selectedId=${scene.id} />
       <div class="scene-body" key=${scene.id}>
         <${SceneForm} scene=${scene} index=${index} total=${scenes.length} />
         <${Panels} scene=${scene} defaultRatio=${project.settings.aspectRatio} ratios=${ratios} />

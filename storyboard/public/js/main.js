@@ -1,8 +1,6 @@
 import { html, render, useEffect } from '/vendor/preact-htm.js';
 import {
   PROJECTS_HREF,
-  allImages,
-  clearNotice,
   closeProject,
   connectEvents,
   getState,
@@ -10,20 +8,17 @@ import {
   loadProjects,
   notify,
   openProject,
-  projectHref,
   refreshTopview,
   setState,
   useStore,
 } from './store.js';
-import { formatCredit } from './ui.js';
 import { ProjectsView } from './projects-view.js';
 import { SceneView } from './scene-view.js';
 import { GalleryView } from './gallery-view.js';
 import { SettingsView } from './settings-view.js';
 import { LogView } from './log-view.js';
 import { DialogHost } from './dialogs.js';
-
-const APP_NAME = 'Papan Storyboard';
+import { APP_NAME, Notices, PlainTopbar, ProjectShell } from './kerangka.js';
 
 const TABS = {
   scene: { label: 'Scene', view: SceneView },
@@ -72,50 +67,11 @@ function syncRoute() {
   }
 }
 
-function TopviewStatus({ topview }) {
-  if (topview.checking) return html`<span class="meta" role="status">Memeriksa Topview…</span>`;
-  if (!topview.connected) {
-    return html`<a class="status-link" href=${projectHref('pengaturan')}>Topview belum terhubung</a>`;
-  }
-  return html`<a class="status-link numeric" href=${projectHref('pengaturan')}>${`Saldo Topview: ${formatCredit(topview.credit)} kredit`}</a>`;
-}
-
-const SAVE_TEXT = { saved: 'Semua perubahan tersimpan', saving: 'Menyimpan…', error: 'Ada perubahan yang gagal disimpan' };
-
-function Notices({ state }) {
-  return html`
-    ${state.live
-      ? null
-      : html`
-          <p class="message message-error" role="alert">
-            Sambungan ke server storyboard terputus. Status gambar tidak diperbarui sampai server berjalan lagi
-            ("npm start" di folder storyboard).
-          </p>
-        `}
-    ${state.notice
-      ? html`
-          <div
-            class=${state.notice.kind === 'error' ? 'message message-error notice' : 'message notice'}
-            role=${state.notice.kind === 'error' ? 'alert' : 'status'}
-          >
-            <span>${state.notice.text}</span>
-            <button type="button" class="button" onClick=${clearNotice}>Tutup pesan</button>
-          </div>
-        `
-      : null}
-  `;
-}
-
 function ProjectsPage({ state }) {
   return html`
-    <header class="topbar">
-      <div class="brand">
-        <span class="brand-title">${APP_NAME}</span>
-        <span class="slate">Menu proyek</span>
-      </div>
-    </header>
+    <${PlainTopbar} label="Menu proyek" />
+    <${Notices} state=${state} />
     <main class="main">
-      <${Notices} state=${state} />
       <${ProjectsView} />
     </main>
   `;
@@ -128,11 +84,7 @@ function ProjectPage({ state }) {
 
   if (state.loadError) {
     return html`
-      <header class="topbar">
-        <div class="brand">
-          <span class="brand-title">${APP_NAME}</span>
-        </div>
-      </header>
+      <${PlainTopbar} />
       <main class="main">
         <div class="message message-error" role="alert">
           <p class="message-title">Proyek tidak bisa dibuka.</p>
@@ -144,36 +96,21 @@ function ProjectPage({ state }) {
       </main>
     `;
   }
-  if (!project) return html`<p class="boot-message" role="status">Memuat proyek…</p>`;
+  if (!project) {
+    return html`
+      <${PlainTopbar} />
+      <main class="main">
+        <section class="island"><p class="meta" role="status">Memuat proyek…</p></section>
+      </main>
+    `;
+  }
 
   const View = TABS[route.tab].view;
-  const counts = { scene: project.scenes.length, galeri: allImages().length };
 
   return html`
-    <header class="topbar">
-      <a class="brand brand-link" href=${PROJECTS_HREF}>
-        <span class="brand-title">${project.title || 'Tanpa judul'}</span>
-        <span class="slate brand-switch">Ganti proyek</span>
-      </a>
-      <nav class="nav" aria-label="Bagian proyek">
-        ${Object.entries(TABS).map(
-          ([key, item]) => html`
-            <a key=${key} class="nav-link" href=${projectHref(key)} aria-current=${route.tab === key ? 'page' : null}>
-              ${item.label}
-              ${key in counts ? html`<span class="nav-count">${counts[key]}</span>` : null}
-            </a>
-          `,
-        )}
-      </nav>
-      <div class="topbar-status">
-        <span class="meta" role="status">${SAVE_TEXT[state.saveStatus]}</span>
-        <${TopviewStatus} topview=${state.topview} />
-      </div>
-    </header>
-    <main class="main">
-      <${Notices} state=${state} />
+    <${ProjectShell} state=${state} project=${project} tabs=${TABS}>
       <${View} key=${project.id} />
-    </main>
+    <//>
   `;
 }
 
