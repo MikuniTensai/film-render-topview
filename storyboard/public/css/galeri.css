@@ -1,44 +1,308 @@
-/* Galeri (gallery-view.js).
-   Pemilik per gelombang: lihat ~/.agents/evidence/2026-11-24-tia-ui4-b1.md. Token dan kelas dasar ada di /styles.css. */
+/* Galeri (gallery-view.js): penampil, strip, kisi kartu, pulau gambar aktif (SPEK 2.4).
+   Pemilik per gelombang: lihat ~/.agents/evidence/2026-11-24-tia-ui4-b1.md. Token dan kelas dasar ada di /styles.css.
+   Semua aturan di bawah .galeri supaya nama umum (strip, card) tidak bentrok dengan CSS layar lain. */
 
-.gallery {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
-  gap: var(--space-5) var(--space-4);
-}
-
-.gallery-item {
+/* Urutan DOM sama di semua lebar: penampil, pulau gambar, kisi (penyimpangan 4 mockup). */
+.galeri > * {
   display: grid;
   gap: var(--space-2);
   align-content: start;
+}
+
+/* 1240px ke atas: penampil di baris atas, kisi bergulir sendiri di bawahnya, kolom kanan setinggi badan. */
+@media (min-width: 1240px) {
+  .shell-galeri {
+    grid-template-rows: auto minmax(10rem, 1fr);
+  }
+  .shell-galeri > .tree,
+  .shell-galeri .zone-side {
+    grid-row: 1 / -1;
+  }
+  .shell-galeri .galeri-kisi {
+    grid-row: 2;
+  }
+}
+
+.galeri-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 1.5rem;
+}
+
+.galeri-title {
+  font-size: var(--text-md);
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: break-word;
   min-width: 0;
 }
 
-.gallery-open {
-  display: block;
+/* ---------- Penampil ---------- */
+
+.galeri .viewer-frame {
+  margin-inline: auto;
+}
+
+.galeri .viewer-frame .frame {
+  max-height: none;
+}
+
+/* Status pesanan di atas gambar lama: Frame tanpa gambar dipakai sebagai lapisan. */
+.galeri .viewer-status {
+  position: absolute;
+  inset: 0;
+}
+
+.galeri .viewer-status > .frame {
+  height: 100%;
+  border: 0;
+  background: var(--color-matte-scrim);
+}
+
+/* Di atas scrim hanya teks utama (SPEK 4.2). */
+.galeri .viewer-status .frame-note .slate,
+.galeri .viewer-status .frame-note .meta {
+  color: var(--color-text-on-matte);
+}
+
+.galeri .frame-note {
+  overflow-wrap: break-word;
+}
+
+.viewer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.viewer-count {
+  margin-inline-start: auto;
+}
+
+@media (max-width: 859px) {
+  .viewer-count {
+    margin-inline-start: 0;
+    flex-basis: 100%;
+  }
+}
+
+/* ---------- Strip: satu slot per panel, bergulir mendatar di dalam strip saja ---------- */
+
+.galeri .strip {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(4.875rem, 1fr);
+  gap: var(--space-1);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  /* Ruang untuk cincin fokus di dalam wadah yang bergulir (SPEK 4.4). */
+  padding: 4px;
+  margin: -4px;
+}
+
+@media (min-width: 860px) {
+  .galeri .strip {
+    grid-auto-columns: minmax(2.25rem, 1fr);
+  }
+}
+
+.galeri .slot {
+  display: grid;
+  gap: 2px;
   width: 100%;
   padding: 0;
   border: 0;
   border-radius: var(--radius-control);
-  background: var(--color-matte);
-  cursor: zoom-in;
-  overflow: hidden;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  scroll-snap-align: start;
 }
 
-.gallery-open img {
+.galeri .slot-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  height: var(--target);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--color-matte);
+}
+
+.galeri .slot-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.galeri .slot-empty {
+  border: 1px dashed var(--color-border-control);
+}
+
+/* Garis terpilih 1px (E18): box-shadow inset, ditambah border untuk mode warna paksa. */
+.galeri .slot[aria-current="true"] .slot-thumb::after,
+.galeri .card[aria-current="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--color-selected-outline);
+}
+
+.galeri .slot[aria-current="true"] .slot-thumb {
+  border-color: var(--color-selected-outline);
+}
+
+.galeri .slot-num {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.galeri .slot[aria-current="true"] .slot-num {
+  color: var(--color-text);
+  font-weight: 700;
+}
+
+.galeri .slot-state {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--color-matte-scrim);
+}
+
+/* Gagal ditandai ikon dan warna, bukan warna saja. */
+.galeri .slot-fail {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  color: var(--color-danger-text);
+}
+
+.galeri .slot-text {
+  font-size: var(--text-xs);
+  color: var(--color-text-on-matte);
+}
+
+.galeri .slot-progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  background: var(--color-accent-solid);
+}
+
+/* ---------- Kisi kartu (E17) ---------- */
+
+.galeri .cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  padding: 4px;
+  margin: -4px;
+}
+
+@media (min-width: 860px) {
+  .galeri .cards {
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  }
+}
+
+.galeri .card {
+  position: relative;
+  display: grid;
+  width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+@media (hover: hover) {
+  .galeri .card:hover {
+    background: var(--color-raised-hover);
+  }
+}
+
+.galeri .card img {
   width: 100%;
   aspect-ratio: 16 / 9;
-  object-fit: contain;
-  outline: 1px solid var(--color-image-edge);
-  outline-offset: -1px;
+  object-fit: cover;
+  background: var(--color-matte);
 }
 
-.gallery-caption {
+.galeri .card-body {
   display: grid;
   gap: 2px;
+  padding: var(--space-2);
+  min-width: 0;
 }
 
-.gallery-caption strong {
+.galeri .card-title {
+  font-size: var(--text-md);
+  font-weight: 700;
   line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.galeri .card-meta {
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+
+/* ---------- Pulau gambar aktif (E19 sampai E23) ---------- */
+
+.galeri-facts > div {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.galeri-facts > div:last-child {
+  border-bottom: 0;
+}
+
+.galeri-facts dt {
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+}
+
+.galeri-facts dd {
+  margin: 0;
+  font-size: var(--text-md);
   overflow-wrap: break-word;
+}
+
+/* Tanpa awalan .galeri: dialog Gambar (dari Scene) memakai kelas yang sama seperti di mockup 7c. */
+.prompt-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.galeri .image-island .text-link {
+  justify-self: start;
 }
