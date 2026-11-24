@@ -16,10 +16,21 @@
   }
 }
 
-/* 860 sampai 1239: isian scene terlipat di atas panel (SPEK 2.3, penyimpangan 5 mockup yang disetujui). */
+/* 860 sampai 1239: isian scene terlipat di atas panel (SPEK 2.3, penyimpangan 5 mockup yang disetujui),
+   LOG kecil tetap di bawah panel seperti mockup. */
 @media (min-width: 860px) and (max-width: 1239px) {
   .scene-side {
+    display: contents;
+  }
+  .scene-side > .scene-form {
     order: -1;
+  }
+}
+
+/* 1240px ke atas: aksi pindah ke rel (C5), yang memanggil fungsi yang sama. */
+@media (min-width: 1240px) {
+  .scene-actions {
+    display: none;
   }
 }
 
@@ -48,21 +59,6 @@
 }
 
 /* ---------- Pulau penampil ---------- */
-
-.scene-viewer-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 1.5rem;
-}
-
-.scene-viewer-title {
-  font-size: var(--text-md);
-  font-weight: 700;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
 
 /* Lebar diatur inline dari rasio panel supaya tinggi bingkai paling banyak 40dvh. */
 .scene-viewer-frame {

@@ -1,12 +1,11 @@
 // Komponen yang dipakai lebih dari satu layar (kerangka, Scene, Galeri). Dipindah dari scene-view.js
 // tanpa ubah perilaku supaya jalur scene dan galeri tidak menyunting berkas yang sama.
-import { html } from '/vendor/preact-htm.js';
+import { html, useState } from '/vendor/preact-htm.js';
 import {
   addScene,
   attempt,
   cancelQueued,
   imageUrl,
-  openDialog,
   projectHref,
   resumeJob,
   selectPanel,
@@ -147,9 +146,20 @@ const FAILED_STAGE = {
   download: 'Gambar sudah jadi di Topview, tapi gagal disalin ke aplikasi.',
 };
 
-export function Frame({ scene, panel, ratio }) {
-  const image = activeImage(panel);
+/**
+ * Bingkai satu panel. `image` bawaan gambar aktif; `onOpen` membuat gambar bisa diklik (Scene membuka dialog
+ * Gambar, Galeri tidak memberi onOpen karena aksinya ada di pulau gambar).
+ */
+export function Frame({ scene, panel, ratio, image = activeImage(panel), onOpen }) {
+  // Disimpan per alamat berkas supaya ganti versi di panel yang sama tidak mewarisi tanda gagal.
+  const [brokenSrc, setBrokenSrc] = useState(null);
   const job = panel.job && panel.job.status !== 'failed' ? panel.job : null;
+  const src = image ? imageUrl(image) : null;
+  const alt = `Gambar panel ${panel.title || 'tanpa judul'}, scene ${scene.title || 'tanpa judul'}`;
+  const picture =
+    src && brokenSrc === src
+      ? html`<div class="frame-note"><span>Berkas gambar tidak bisa dimuat.</span></div>`
+      : html`<img src=${src} alt=${onOpen ? `${alt}. Buka ukuran penuh.` : alt} onError=${() => setBrokenSrc(src)} />`;
 
   const status = job
     ? html`
@@ -169,21 +179,8 @@ export function Frame({ scene, panel, ratio }) {
 
   return html`
     <div class=${image ? 'frame' : 'frame frame-empty'} style=${{ aspectRatio: cssAspect(ratio) }}>
-      ${image
-        ? html`
-            <button
-              type="button"
-              class="frame-open"
-              onClick=${() => openDialog({ type: 'image', panelId: panel.id, imageId: image.id })}
-            >
-              <img
-                src=${imageUrl(image)}
-                alt=${`Gambar panel ${panel.title}, scene ${scene.title}. Buka ukuran penuh.`}
-                loading="lazy"
-              />
-            </button>
-          `
-        : null}
+      ${image && onOpen ? html`<button type="button" class="frame-open" onClick=${onOpen}>${picture}</button>` : null}
+      ${image && !onOpen ? picture : null}
       ${status ? html`<div class=${image ? 'frame-overlay' : ''}>${status}</div>` : null}
       ${!image && !status
         ? html`
@@ -251,5 +248,30 @@ export function Versions({ panel }) {
         `,
       )}
     </div>
+  `;
+}
+
+/**
+ * Rel ikon (SPEK 2.3, 2.4, 4.4): hanya tampil di Scene dan Galeri pada 1240px ke atas, diletakkan terakhir di DOM.
+ * Di bawah 1240px aksi yang sama tersedia sebagai tombol teks di pulau, jadi rel cukup disembunyikan lewat CSS.
+ */
+export function Rail({ label, children }) {
+  return html`<div class="zone-rail rail" role="group" aria-label=${label}>${children}</div>`;
+}
+
+/** `disabled` memakai aria-disabled, bukan disabled, supaya tombol tetap bisa difokus dan tooltip-nya terbaca. */
+export function RailButton({ icon, label, onClick, accent = false, danger = false, end = false, disabled = false }) {
+  const classes = ['rail-button', accent && 'rail-accent', danger && 'rail-danger', end && 'rail-end'];
+  return html`
+    <button
+      type="button"
+      class=${classes.filter(Boolean).join(' ')}
+      aria-label=${label}
+      aria-disabled=${disabled ? 'true' : null}
+      onClick=${disabled ? null : onClick}
+    >
+      <span class="rail-tile"><${Icon} name=${icon} size="md" /></span>
+      <span class="tip" aria-hidden="true">${label}</span>
+    </button>
   `;
 }

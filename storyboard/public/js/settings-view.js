@@ -219,7 +219,8 @@ function settingsForModel(model, settings) {
   };
 }
 
-function Estimate({ settings }) {
+/** Perkiraan biaya per gambar. Scene memberi rasio panel bila panel itu tidak memakai rasio default. */
+export function Estimate({ settings, ratio = settings.aspectRatio }) {
   const [result, setResult] = useState({ status: 'loading' });
   useEffect(() => {
     let cancelled = false;
@@ -227,7 +228,7 @@ function Estimate({ settings }) {
     api
       .post('/api/topview/estimate', {
         model: settings.model,
-        aspectRatio: settings.aspectRatio,
+        aspectRatio: ratio,
         resolution: settings.resolution,
         quality: settings.quality,
       })
@@ -236,7 +237,7 @@ function Estimate({ settings }) {
     return () => {
       cancelled = true;
     };
-  }, [settings.model, settings.aspectRatio, settings.resolution, settings.quality]);
+  }, [settings.model, ratio, settings.resolution, settings.quality]);
 
   if (result.status === 'loading') return html`<p class="meta" role="status">Menghitung perkiraan biaya…</p>`;
   if (result.status === 'error') return html`<p class="meta">Perkiraan biaya tidak terbaca: ${result.error}</p>`;

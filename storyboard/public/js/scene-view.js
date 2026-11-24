@@ -1,5 +1,4 @@
-import { html, useEffect, useState } from '/vendor/preact-htm.js';
-import { api } from './api.js';
+import { html, useState } from '/vendor/preact-htm.js';
 import {
   addPanel,
   addScene,
@@ -15,9 +14,11 @@ import {
   selectPanel,
   useStore,
 } from './store.js';
-import { cssAspect, formatCredit, formatTime, pad2, parametersLabel } from './ui.js';
-import { Frame, JobError, ScenePicker, Versions, activeImage, isBusy } from './komponen.js';
+import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
+import { Frame, JobError, Rail, RailButton, ScenePicker, Versions, activeImage, isBusy } from './komponen.js';
 import { Icon } from './icons.js';
+import { Estimate } from './settings-view.js';
+import { LogMini } from './log-view.js';
 
 const PROMPT_LIMIT = 3500;
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
@@ -124,29 +125,28 @@ function PanelSwitch({ scene, panelId }) {
   `;
 }
 
-/** Aksi scene dan panel sebagai tombol teks; di gelombang 4 aksi ini pindah ke rel di 1240px ke atas. */
-function PanelActions({ scene, panel }) {
-  const waiting = scene.panels.filter((item) => !item.images.length && !isBusy(item) && item.prompt.trim());
-  const askDelete = () =>
-    openDialog({
-      type: 'confirm',
-      title: `Hapus panel "${panel.title || 'Tanpa judul'}"?`,
-      body: panel.images.length
-        ? `Panel dan ${panel.images.length} gambarnya dikeluarkan dari proyek. Berkas gambar dipindah ke folder data/trash.`
-        : 'Panel ini dihapus dari proyek.',
-      confirmLabel: 'Hapus panel',
-      onConfirm: () => deletePanel(panel.id),
-    });
+// Fungsi aksi dipakai tombol teks (di bawah 1240px) dan rel (1240px ke atas), supaya keduanya tidak menyimpang.
+const waitingPanels = (scene) => scene.panels.filter((item) => !item.images.length && !isBusy(item) && item.prompt.trim());
+const generateWaiting = (waiting) => openDialog({ type: 'generate', panelIds: waiting.map((item) => item.id) });
+const askDeletePanel = (panel) =>
+  openDialog({
+    type: 'confirm',
+    title: `Hapus panel "${panel.title || 'Tanpa judul'}"?`,
+    body: panel.images.length
+      ? `Panel dan ${panel.images.length} gambarnya dikeluarkan dari proyek. Berkas gambar dipindah ke folder data/trash.`
+      : 'Panel ini dihapus dari proyek.',
+    confirmLabel: 'Hapus panel',
+    onConfirm: () => deletePanel(panel.id),
+  });
 
+/** Aksi scene dan panel sebagai tombol teks; di 1240px ke atas disembunyikan CSS karena rel mengambil alih. */
+function PanelActions({ scene, panel }) {
+  const waiting = waitingPanels(scene);
   return html`
     <div class="button-row scene-actions">
       ${waiting.length > 1
         ? html`
-            <button
-              type="button"
-              class="button"
-              onClick=${() => openDialog({ type: 'generate', panelIds: waiting.map((item) => item.id) })}
-            >
+            <button type="button" class="button" onClick=${() => generateWaiting(waiting)}>
               <${Icon} name="stack" />Generate ${waiting.length} panel kosong
             </button>
           `
@@ -154,10 +154,38 @@ function PanelActions({ scene, panel }) {
       <button type="button" class="button" onClick=${() => addAndSelect(scene.id)}>
         <${Icon} name="plus-square" />Tambah panel
       </button>
-      <button type="button" class="button button-danger" disabled=${isBusy(panel)} onClick=${askDelete}>
+      <button type="button" class="button button-danger" disabled=${isBusy(panel)} onClick=${() => askDeletePanel(panel)}>
         <${Icon} name="trash" />Hapus panel
       </button>
     </div>
+  `;
+}
+
+/** Rel Scene tanpa aksen (SPEK 2.3): aksen Generate ada di pulau isian, dekat prompt dan perkiraan biaya. */
+function SceneRail({ scene, panel }) {
+  const waiting = waitingPanels(scene);
+  const busy = panel && isBusy(panel);
+  return html`
+    <${Rail} label="Aksi scene dan panel">
+      <${RailButton} icon="plus-square" label="Tambah panel" onClick=${() => addAndSelect(scene.id)} />
+      ${waiting.length > 1
+        ? html`<${RailButton}
+            icon="stack"
+            label=${`Generate ${waiting.length} panel kosong`}
+            onClick=${() => generateWaiting(waiting)}
+          />`
+        : null}
+      ${panel
+        ? html`<${RailButton}
+            icon="trash"
+            label=${busy ? 'Hapus panel: tunggu gambarnya selesai dibuat' : 'Hapus panel'}
+            danger
+            end
+            disabled=${busy}
+            onClick=${() => askDeletePanel(panel)}
+          />`
+        : null}
+    <//>
   `;
 }
 
@@ -166,13 +194,18 @@ function PanelViewer({ scene, panel, index, ratio }) {
   const titleId = `panel-title-${panel.id}`;
   return html`
     <section class="island scene-viewer" aria-labelledby=${titleId}>
-      <div class="scene-viewer-head">
+      <div class="island-head">
         <span class="slate">Panel ${pad2(index + 1)}</span>
-        <h2 id=${titleId} class="scene-viewer-title">${panel.title || 'Tanpa judul'}</h2>
+        <h2 id=${titleId} class="viewer-title">${panel.title || 'Tanpa judul'}</h2>
       </div>
       <${PanelActions} scene=${scene} panel=${panel} />
       <div class="scene-viewer-frame" style=${{ width: `min(100%, calc(40dvh * ${cssAspect(ratio)}))` }}>
-        <${Frame} scene=${scene} panel=${panel} ratio=${ratio} />
+        <${Frame}
+          scene=${scene}
+          panel=${panel}
+          ratio=${ratio}
+          onOpen=${() => openDialog({ type: 'image', panelId: panel.id, imageId: image.id })}
+        />
       </div>
       <${JobError} panel=${panel} />
       ${image
@@ -185,38 +218,6 @@ function PanelViewer({ scene, panel, index, ratio }) {
         : null}
       <${Versions} panel=${panel} />
     </section>
-  `;
-}
-
-// shortcut: salinan Estimate di settings-view.js (tidak diekspor, berkas jalur lain) dengan rasio panel,
-// satukan jadi satu komponen bersama di gelombang 4 (jalur rel).
-function PanelEstimate({ settings, ratio }) {
-  const [result, setResult] = useState({ status: 'loading' });
-  useEffect(() => {
-    let cancelled = false;
-    setResult({ status: 'loading' });
-    api
-      .post('/api/topview/estimate', {
-        model: settings.model,
-        aspectRatio: ratio,
-        resolution: settings.resolution,
-        quality: settings.quality,
-      })
-      .then((data) => !cancelled && setResult({ status: 'ready', estimate: data.estimate }))
-      .catch((err) => !cancelled && setResult({ status: 'error', error: err.message }));
-    return () => {
-      cancelled = true;
-    };
-  }, [settings.model, ratio, settings.resolution, settings.quality]);
-
-  if (result.status === 'loading') return html`<p class="meta" role="status">Menghitung perkiraan biaya…</p>`;
-  if (result.status === 'error') return html`<p class="meta">Perkiraan biaya tidak terbaca: ${result.error}</p>`;
-  if (result.estimate === null) return html`<p class="meta">Topview tidak memberi perkiraan biaya untuk pilihan ini.</p>`;
-  return html`
-    <p class="prose">
-      Perkiraan <strong class="numeric">${formatCredit(result.estimate)} kredit</strong> per gambar dengan pilihan ini.
-      Angka pastinya ditampilkan lagi sebelum tiap pengiriman.
-    </p>
   `;
 }
 
@@ -266,7 +267,7 @@ function PanelFields({ panel, ratio, defaultRatio, ratios, settings, connected }
           ${ratioOptions.map((option) => html`<option key=${option} value=${option}>${option}</option>`)}
         </select>
       </label>
-      ${connected && settings.model ? html`<${PanelEstimate} settings=${settings} ratio=${ratio} />` : null}
+      ${connected && settings.model ? html`<${Estimate} settings=${settings} ratio=${ratio} />` : null}
       <div class="button-row">
         <button
           type="button"
@@ -339,7 +340,9 @@ export function SceneView() {
       </div>
       <div class="zone-side scene-side">
         <${SceneForm} key=${scene.id} scene=${scene} index=${index} total=${scenes.length} />
+        <${LogMini} />
       </div>
+      <${SceneRail} scene=${scene} panel=${panel} />
     </div>
   `;
 }

@@ -2,8 +2,8 @@
    Pemilik per gelombang: lihat ~/.agents/evidence/2026-11-24-tia-ui4-b1.md. Token dan kelas dasar ada di /styles.css.
    Semua aturan di bawah .galeri supaya nama umum (strip, card) tidak bentrok dengan CSS layar lain. */
 
-/* Urutan DOM sama di semua lebar: penampil, pulau gambar, kisi (penyimpangan 4 mockup). */
-.galeri > * {
+/* Urutan DOM sama di semua lebar: penampil, pulau gambar, kisi (penyimpangan 4 mockup). Rel diatur kerangka. */
+.galeri > :not(.zone-rail) {
   display: grid;
   gap: var(--space-2);
   align-content: start;
@@ -23,21 +23,6 @@
   }
 }
 
-.galeri-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 1.5rem;
-}
-
-.galeri-title {
-  font-size: var(--text-md);
-  font-weight: 700;
-  line-height: 1.4;
-  overflow-wrap: break-word;
-  min-width: 0;
-}
-
 /* ---------- Penampil ---------- */
 
 .galeri .viewer-frame {
@@ -46,24 +31,6 @@
 
 .galeri .viewer-frame .frame {
   max-height: none;
-}
-
-/* Status pesanan di atas gambar lama: Frame tanpa gambar dipakai sebagai lapisan. */
-.galeri .viewer-status {
-  position: absolute;
-  inset: 0;
-}
-
-.galeri .viewer-status > .frame {
-  height: 100%;
-  border: 0;
-  background: var(--color-matte-scrim);
-}
-
-/* Di atas scrim hanya teks utama (SPEK 4.2). */
-.galeri .viewer-status .frame-note .slate,
-.galeri .viewer-status .frame-note .meta {
-  color: var(--color-text-on-matte);
 }
 
 .galeri .frame-note {
@@ -291,18 +258,13 @@
   overflow-wrap: break-word;
 }
 
-/* Tanpa awalan .galeri: dialog Gambar (dari Scene) memakai kelas yang sama seperti di mockup 7c. */
-.prompt-details summary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--target);
-  border-radius: var(--radius-control);
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 0.2em;
-}
-
 .galeri .image-island .text-link {
   justify-self: start;
+}
+
+/* 1240px ke atas: aksi pindah ke rel (C5), yang memanggil fungsi yang sama. */
+@media (min-width: 1240px) {
+  .galeri .image-actions {
+    display: none;
+  }
 }

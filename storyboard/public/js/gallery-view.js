@@ -11,8 +11,9 @@ import {
 } from './store.js';
 import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
 import { Icon } from './icons.js';
-import { Frame, JobError, activeImage, isBusy } from './komponen.js';
+import { Frame, JobError, Rail, RailButton, activeImage, isBusy } from './komponen.js';
 import { askDeleteImage } from './dialogs.js';
+import { LogMini } from './log-view.js';
 import { defaultPanelId, stepPanel, stripSlots } from './strip.js';
 
 // Di 1240px ke atas kisi dan penampil bergulir sendiri-sendiri (kerangka B1); di bawahnya halaman yang bergulir.
@@ -22,21 +23,51 @@ const nameOf = (scene, panel) => `${scene.title || 'Tanpa judul'} / ${panel.titl
 const altOf = (scene, panel) => `Gambar panel ${panel.title || 'tanpa judul'}, scene ${scene.title || 'tanpa judul'}`;
 
 /**
- * Penampil besar. Bingkai kosong dan status pesanan memakai Frame bersama; gambar digambar di sini karena
- * Frame membuka dialog Gambar saat diklik, sedangkan Galeri tidak lagi memakai dialog itu (C3 butir 3).
+ * Aksi gambar terpilih (C3 butir 2): satu sumber untuk tombol teks di pulau gambar dan rel (C5), supaya
+ * syarat tampil dan fungsi yang dipanggil tidak menyimpang (risiko R9 di rencana).
  */
-function ViewerFrame({ scene, panel, image, ratio }) {
-  const [broken, setBroken] = useState(false);
-  // Panel tanpa gambar membuat Frame hanya menampilkan bingkai kosong atau status pesanan, tanpa tombol buka.
-  const statusOnly = html`<${Frame} scene=${scene} panel=${{ ...panel, images: [], activeImageId: null }} ratio=${ratio} />`;
-  if (!image) return statusOnly;
+function imageActions(panel, image) {
+  const isActive = Boolean(image) && panel.activeImageId === image.id;
+  const noPrompt = !panel.prompt.trim();
+  const generateLabel = panel.images.length ? 'Generate versi baru' : 'Generate gambar';
+  let generateWhy = null;
+  if (isBusy(panel)) generateWhy = 'panel ini sedang dibuat';
+  else if (noPrompt) generateWhy = 'isi prompt dulu';
+  return {
+    isActive,
+    noPrompt,
+    generateLabel,
+    generateWhy,
+    generate: () => openDialog({ type: 'generate', panelIds: [panel.id] }),
+    openScene: () => selectPanel(panel.id),
+    makeActive: image && !isActive ? () => attempt(() => setActiveImage(panel.id, image.id)) : null,
+    remove: image ? () => askDeleteImage(panel.id, image.id) : null,
+  };
+}
+
+/** Rel Galeri (SPEK 2.4): Generate beraksen di atas, Hapus gambar di bawah. */
+function GalleryRail({ panel, image }) {
+  const act = imageActions(panel, image);
   return html`
-    <div class="frame" style=${{ aspectRatio: cssAspect(ratio) }}>
-      ${broken
-        ? html`<div class="frame-note"><span>Berkas gambar tidak bisa dimuat.</span></div>`
-        : html`<img src=${imageUrl(image)} alt=${altOf(scene, panel)} onError=${() => setBroken(true)} />`}
-      ${isBusy(panel) ? html`<div class="viewer-status">${statusOnly}</div>` : null}
-    </div>
+    <${Rail} label="Aksi gambar terpilih">
+      <${RailButton}
+        icon="paper-plane-tilt"
+        label=${act.generateWhy ? `${act.generateLabel}: ${act.generateWhy}` : act.generateLabel}
+        accent
+        disabled=${Boolean(act.generateWhy)}
+        onClick=${act.generate}
+      />
+      <${RailButton}
+        icon="film-slate"
+        label="Buka scene"
+        onClick=${() => {
+          act.openScene();
+          window.location.hash = projectHref('scene');
+        }}
+      />
+      ${act.makeActive ? html`<${RailButton} icon="push-pin" label="Jadikan gambar aktif" onClick=${act.makeActive} />` : null}
+      ${act.remove ? html`<${RailButton} icon="trash" label="Hapus gambar" danger end onClick=${act.remove} />` : null}
+    <//>
   `;
 }
 
@@ -72,17 +103,15 @@ function Slot({ slot, current, onPick }) {
 
 /** Pulau "Gambar aktif panel ini": fakta baca saja dan aksi yang dulu ada di dialog Gambar. */
 function ImageIsland({ panel, image }) {
-  const isActive = image && panel.activeImageId === image.id;
+  const act = imageActions(panel, image);
   const params = image?.parameters || {};
-  const generate = () => openDialog({ type: 'generate', panelIds: [panel.id] });
-  const noPrompt = !panel.prompt.trim();
 
   return html`
     <section class="island image-island" aria-labelledby="galeri-gambar-judul">
-      <div class="galeri-head">
+      <div class="island-head">
         <${Icon} name="image" />
-        <h2 id="galeri-gambar-judul" class="galeri-title">
-          ${image ? (isActive ? 'Gambar aktif panel ini' : 'Versi lama, bukan gambar aktif') : panel.title || 'Tanpa judul'}
+        <h2 id="galeri-gambar-judul" class="viewer-title">
+          ${image ? (act.isActive ? 'Gambar aktif panel ini' : 'Versi lama, bukan gambar aktif') : panel.title || 'Tanpa judul'}
         </h2>
       </div>
       ${image
@@ -107,29 +136,29 @@ function ImageIsland({ panel, image }) {
               kamu menekan Generate di dialog itu.
             </p>
           `}
-      <div class="button-row">
-        <button type="button" class="button button-generate" disabled=${isBusy(panel) || noPrompt} onClick=${generate}>
-          <${Icon} name="paper-plane-tilt" />${panel.images.length ? 'Generate versi baru' : 'Generate gambar'}
+      <div class="button-row image-actions">
+        <button type="button" class="button button-generate" disabled=${Boolean(act.generateWhy)} onClick=${act.generate}>
+          <${Icon} name="paper-plane-tilt" />${act.generateLabel}
         </button>
-        <a class="button" href=${projectHref('scene')} onClick=${() => selectPanel(panel.id)}>
+        <a class="button" href=${projectHref('scene')} onClick=${act.openScene}>
           <${Icon} name="film-slate" />Buka scene
         </a>
-        ${image && !isActive
+        ${act.makeActive
           ? html`
-              <button type="button" class="button" onClick=${() => attempt(() => setActiveImage(panel.id, image.id))}>
+              <button type="button" class="button" onClick=${act.makeActive}>
                 <${Icon} name="push-pin" />Jadikan gambar aktif
               </button>
             `
           : null}
-        ${image
+        ${act.remove
           ? html`
-              <button type="button" class="button button-danger" onClick=${() => askDeleteImage(panel.id, image.id)}>
+              <button type="button" class="button button-danger" onClick=${act.remove}>
                 <${Icon} name="trash" />Hapus
               </button>
             `
           : null}
       </div>
-      ${noPrompt ? html`<p class="meta">Isi prompt dulu.</p>` : null}
+      ${act.noPrompt ? html`<p class="meta">Isi prompt dulu.</p>` : null}
     </section>
   `;
 }
@@ -249,12 +278,12 @@ export function GalleryView() {
       <div class="zone-main galeri-penampil">
         <h1 class="visually-hidden">Galeri</h1>
         <section class="island viewer" ref=${viewerRef} aria-labelledby="galeri-penampil-judul" onKeyDown=${onKeyDown}>
-          <div class="galeri-head">
+          <div class="island-head">
             <${Icon} name="image" />
-            <h2 id="galeri-penampil-judul" class="galeri-title">${nameOf(scene, panel)}</h2>
+            <h2 id="galeri-penampil-judul" class="viewer-title">${nameOf(scene, panel)}</h2>
           </div>
           <div class="viewer-frame" style=${{ width: `min(100%, calc(40dvh * (${cssAspect(ratio)})))` }}>
-            <${ViewerFrame} key=${image?.id || panel.id} scene=${scene} panel=${panel} image=${image} ratio=${ratio} />
+            <${Frame} scene=${scene} panel=${panel} image=${image} ratio=${ratio} />
           </div>
           <${JobError} panel=${panel} />
           <ol class="strip" ref=${stripRef} aria-label="Panel proyek, satu slot per panel">
@@ -306,6 +335,7 @@ export function GalleryView() {
 
       <div class="zone-side">
         <${ImageIsland} panel=${panel} image=${image} />
+        <${LogMini} />
       </div>
 
       <div class="zone-main galeri-kisi">
@@ -338,6 +368,7 @@ export function GalleryView() {
             : html`<${EmptyGallery} />`}
         </section>
       </div>
+      <${GalleryRail} panel=${panel} image=${image} />
     </div>
   `;
 }

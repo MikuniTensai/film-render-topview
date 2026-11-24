@@ -511,6 +511,28 @@ dl {
   background: var(--color-surface);
 }
 
+/* Kepala pulau bersama (penampil Scene dan Galeri, pulau gambar, LOG): ikon atau label, judul, tautan di ujung. */
+.island-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 1.5rem;
+}
+
+.island-head .text-link {
+  margin-inline-start: auto;
+  font-size: var(--text-xs);
+}
+
+.viewer-title {
+  min-width: 0;
+  font-size: var(--text-md);
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .list-head {
   display: flex;
   align-items: center;
@@ -818,9 +840,12 @@ dl {
   .shell-sisi:has(> .zones > .zone-rail) {
     grid-template-columns: var(--col-left) minmax(0, 1fr) var(--col-right) var(--rail);
   }
+  /* overflow visible: tooltip rel keluar ke kiri, di atas kolom kanan; rel tidak perlu bergulir. */
   .shell-sisi .zone-rail {
     display: flex;
     grid-column: 4;
+    grid-row: 1 / -1;
+    overflow: visible;
   }
 }
 

@@ -154,14 +154,15 @@
   object-fit: contain;
 }
 
-.facts {
+.lightbox-side {
   display: grid;
   gap: var(--space-3);
   min-width: 0;
 }
 
-dl.facts {
-  gap: 0;
+.facts {
+  display: grid;
+  min-width: 0;
 }
 
 .fact {
@@ -183,10 +184,9 @@ dl.facts {
 }
 
 .fact dt {
-  font-family: inherit;
-  letter-spacing: normal;
-  text-transform: none;
+  font-size: var(--text-xs);
   line-height: 1.6;
+  color: var(--color-text-secondary);
 }
 
 .fact dd {

@@ -177,18 +177,18 @@ function ImageDialog({ panelId, imageId }) {
         <div class="lightbox-image">
           <img src=${imageUrl(image)} alt=${`Gambar panel ${panel.title}, scene ${scene.title}`} />
         </div>
-        <div class="facts">
+        <div class="lightbox-side">
           <dl class="facts">
             <div class="fact">
-              <dt class="slate">Model</dt>
+              <dt>Model</dt>
               <dd>${image.modelName} · ${parametersLabel(image.parameters)}</dd>
             </div>
             <div class="fact">
-              <dt class="slate">Dibuat</dt>
+              <dt>Dibuat</dt>
               <dd>${formatTime(image.createdAt)}</dd>
             </div>
             <div class="fact">
-              <dt class="slate">Status</dt>
+              <dt>Status</dt>
               <dd>${isActive ? 'Gambar aktif panel ini' : 'Versi lama, bukan gambar aktif'}</dd>
             </div>
           </dl>
