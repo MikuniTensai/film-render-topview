@@ -56,7 +56,7 @@ function NewProjectForm({ templates, first }) {
   };
 
   return html`
-    <form class="settings-section new-project" onSubmit=${submit} aria-labelledby="new-project-title">
+    <form class="settings-section" onSubmit=${submit} aria-labelledby="new-project-title">
       <h2 id="new-project-title" class="section-title">${first ? 'Buat proyek pertama' : 'Proyek baru'}</h2>
       <div class="field-grid">
         <label class="field">
@@ -90,15 +90,21 @@ export function ProjectsView() {
   const { projects } = useStore();
 
   if (projects.status === 'loading') {
-    return html`<div class="view"><p class="meta" role="status">Memuat daftar proyek…</p></div>`;
+    return html`
+      <div class="projects">
+        <section class="island"><p class="meta" role="status">Memuat daftar proyek…</p></section>
+      </div>
+    `;
   }
   if (projects.status === 'error') {
     return html`
-      <div class="view">
+      <div class="projects">
         <div class="message message-error" role="alert">
           <p class="message-title">Daftar proyek tidak bisa dimuat.</p>
           <p>${projects.error}</p>
-          <button type="button" class="button" onClick=${() => loadProjects()}>Coba muat lagi</button>
+          <div class="button-row job-actions">
+            <button type="button" class="button" onClick=${() => loadProjects()}>Coba muat lagi</button>
+          </div>
         </div>
       </div>
     `;
@@ -106,28 +112,26 @@ export function ProjectsView() {
 
   const { list, templates } = projects;
   return html`
-    <div class="view projects">
-      <div class="view-head">
-        <div>
-          <h1 class="page-title">Proyek</h1>
-          <p class="meta numeric">
-            ${list.length
-              ? `${list.length} proyek, yang terakhir diubah di atas. Pilih satu untuk dibuka.`
-              : 'Tiap proyek punya scene, gambar, canvas Topview, dan pengaturannya sendiri.'}
-          </p>
-        </div>
-      </div>
-      ${list.length
-        ? html`
-            <ol class="project-list">
-              ${list.map((project, index) => html`<${ProjectRow} key=${project.id} project=${project} index=${index} />`)}
-            </ol>
-          `
-        : html`
-            <div class="empty">
-              <p class="prose">Belum ada proyek di komputer ini. Isi nama di bawah untuk membuat yang pertama.</p>
-            </div>
-          `}
+    <div class="projects">
+      <section class="settings-section" aria-labelledby="projects-title">
+        <h1 id="projects-title" class="page-title">Proyek</h1>
+        <p class="meta numeric">
+          ${list.length
+            ? `${list.length} proyek, yang terakhir diubah di atas. Pilih satu untuk dibuka.`
+            : 'Tiap proyek punya scene, gambar, canvas Topview, dan pengaturannya sendiri.'}
+        </p>
+        ${list.length
+          ? html`
+              <ol class="project-list">
+                ${list.map((project, index) => html`<${ProjectRow} key=${project.id} project=${project} index=${index} />`)}
+              </ol>
+            `
+          : html`
+              <div class="empty">
+                <p class="prose">Belum ada proyek di komputer ini. Isi nama di bawah untuk membuat yang pertama.</p>
+              </div>
+            `}
+      </section>
       <${NewProjectForm} templates=${templates} first=${!list.length} />
     </div>
   `;

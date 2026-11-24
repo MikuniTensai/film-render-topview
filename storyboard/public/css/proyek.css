@@ -1,13 +1,17 @@
 /* Menu proyek (projects-view.js).
    Pemilik per gelombang: lihat ~/.agents/evidence/2026-11-24-tia-ui4-b1.md. Token dan kelas dasar ada di /styles.css. */
 
+/* Satu kolom di tengah, dua pulau: daftar proyek dan form proyek baru (SPEK 2.2). */
 .projects {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
   max-width: 56rem;
+  margin-inline: auto;
 }
 
 .project-list {
   display: grid;
-  border-top: 1px solid var(--color-border);
 }
 
 .project-row {
@@ -15,8 +19,8 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
   align-items: center;
-  padding-block: var(--space-4);
-  border-bottom: 1px solid var(--color-border);
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--color-border);
 }
 
 .project-row .button {
@@ -88,8 +92,4 @@
     text-decoration: underline;
     text-underline-offset: 0.15em;
   }
-}
-
-.new-project {
-  max-width: 46rem;
 }

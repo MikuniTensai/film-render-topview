@@ -22,7 +22,7 @@
 }
 
 .dialog-wide {
-  width: min(100% - 2rem, 72rem);
+  width: min(100% - 2rem, 60rem);
 }
 
 .dialog-head {
@@ -129,20 +129,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Dialog gambar (SPEK 2.7): gambar di matte, fakta sebagai baris label dan nilai seperti kolom kanan Galeri. */
 .lightbox-layout {
   display: grid;
   gap: var(--space-4);
 }
 
-@media (min-width: 900px) {
+@media (min-width: 860px) {
   .lightbox-layout {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     align-items: start;
   }
 }
 
 .lightbox-image {
-  border-radius: var(--radius-control);
+  overflow: hidden;
+  border-radius: var(--radius-surface);
   background: var(--color-matte);
 }
 
@@ -155,15 +157,44 @@
 .facts {
   display: grid;
   gap: var(--space-3);
+  min-width: 0;
+}
+
+dl.facts {
+  gap: 0;
 }
 
 .fact {
   display: grid;
-  gap: 2px;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
   min-width: 0;
+}
+
+.fact:last-child {
+  border-bottom: 0;
+}
+
+/* Prompt terlalu panjang untuk kolom nilai: label di atas, kotak prompt selebar kolom. */
+.fact:has(.plan-prompt) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.fact dt {
+  font-family: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: 1.6;
 }
 
 .fact dd {
   margin: 0;
+  font-size: var(--text-md);
   overflow-wrap: break-word;
+}
+
+.fact .plan-prompt {
+  margin: 0;
 }
