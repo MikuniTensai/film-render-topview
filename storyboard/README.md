@@ -76,7 +76,7 @@ Yang sudah terbukti (24 November 2026):
 - Lewat tes integrasi: menu proyek (buat, daftar, hapus), isolasi antarproyek, alur kirim, pantau, unduh, simpan, generate ulang, batch tiga panel, gagal di Topview, `capabilityVersion` kedaluwarsa, dan lanjut setelah unduhan gagal.
 - Dengan akun Topview asli, lewat aplikasi ini: login OAuth sampai token tersimpan, baca saldo, daftar canvas, daftar 33 model gambar, dan perkiraan biaya. Server MCP menerima klien ini tanpa header `X-Topview-Plugin-*` milik plugin resmi.
 - Pesanan gambar sampai ke Topview dan ditolak di sana: "Please subscribe to generate." Tidak ada kredit terpotong. Artinya akun belum berlangganan paket. Pesan itu tampil di panel beserta penjelasannya.
-- Antarmuka di Chrome pada lebar 360, 390, 1024, dan 1440px: tanpa overflow mendatar, tanpa error konsol, semua kontrol minimal 44px, Escape menutup dialog dan fokus kembali ke pemicunya.
+- Antarmuka di Chrome pada lebar 360, 390, 1024, dan 1440px: tanpa overflow mendatar, tanpa error konsol, Escape menutup dialog dan fokus kembali ke pemicunya. Target sentuh mengikuti aturan baru: kontrol minimal 44px di layar sentuh dan di bawah lebar 860px, 36px untuk mouse di 860px ke atas, rel 44px. Seluruh baris ini belum diuji ulang setelah tampilan baru (tema gelap), sampai ada bukti review visual dan QA.
 
 Yang belum terbukti, karena butuh akun yang sudah berlangganan:
 
@@ -110,22 +110,32 @@ Pengaman: skrip menolak jalan bila `STORYBOARD_DATA_DIR` kosong, menunjuk ke `st
 
 ## Desain
 
-Arahnya lembar storyboard cetak: latar mutiara (mengikuti set MV Great To Grow), gambar di bingkai hitam seperti lembar kontak, label mono untuk nomor proyek, scene, dan panel. Satu aksen kuning hanya untuk tindakan membuat gambar dan penanda proses berjalan. Font Lato dilayani dari `node_modules`, tanpa CDN.
+Tema gelap saja: still sinematik menjadi satu-satunya warna jenuh di layar, dan gambar tetap duduk di bingkai hitam seperti lembar kontak. Kedalaman hanya dari tiga permukaan (latar, panel, terangkat), tanpa garis tepi pulau dan tanpa bayangan. Satu aksen kuning berarti aktif atau terpilih, ditambah tombol Generate dan penanda proses berjalan; cincin fokus memakai warna teks. Label mono untuk nomor proyek, scene, dan panel. Teks paling kecil 12px, bobot 400 dan 700. Font Lato dilayani dari `node_modules`, tanpa CDN. Nilai token berasal dari `docs/rencana-ui-referensi-4/SPEK-VISUAL.md` bagian 1.
 
-Kontras WCAG 2.x, dihitung dari token `oklch` di `public/styles.css`:
+Kontras WCAG 2.x, dihitung dari hex token di `public/styles.css` dengan `contrast-check.py` (skill `antislop-human`):
 
 | Pasangan | Rasio | Batas |
 | --- | --- | --- |
-| Teks utama di latar halaman | 16,21:1 | 4,5:1 |
-| Teks sekunder di latar halaman | 5,86:1 | 4,5:1 |
-| Teks sekunder di permukaan | 6,26:1 | 4,5:1 |
-| Teks tombol nonaktif | 5,32:1 | 4,5:1 |
-| Teks di tombol aksen | 12,65:1 | 4,5:1 |
-| Teks sekunder di item terpilih | 9,04:1 | 4,5:1 |
-| Teks sekunder di bingkai hitam | 9,95:1 | 4,5:1 |
-| Teks bahaya di latar bahaya | 5,63:1 | 4,5:1 |
-| Garis isian terhadap permukaan | 3,78:1 | 3:1 |
-| Garis isian terhadap latar halaman | 3,54:1 | 3:1 |
+| Teks utama di latar #DEDBD3 / #0A0902 | 14,42:1 | 4,5:1 |
+| Teks utama di panel #161512 | 13,20:1 | 4,5:1 |
+| Teks utama di permukaan terangkat #2B2A26 | 10,38:1 | 4,5:1 |
+| Teks utama di hover panel #211F1B | 11,89:1 | 4,5:1 |
+| Teks utama di hover terangkat #36342F | 8,99:1 | 4,5:1 |
+| Teks sekunder #A3A097 di latar | 7,63:1 | 4,5:1 |
+| Teks sekunder di panel | 6,98:1 | 4,5:1 |
+| Teks sekunder di terangkat | 5,49:1 | 4,5:1 |
+| Teks sekunder di hover panel | 6,29:1 | 4,5:1 |
+| Teks sekunder di hover terangkat | 4,76:1 | 4,5:1 |
+| Aksen #F9D630 di panel (penanda) | 12,77:1 | 3:1 |
+| Teks di tombol aksen | 13,95:1 | 4,5:1 |
+| Teks di tombol aksen saat hover #EDC300 | 11,78:1 | 4,5:1 |
+| Teks galat #E2553C di latar | 5,32:1 | 4,5:1 |
+| Teks galat di panel | 4,87:1 | 4,5:1 |
+| Teks di tombol bahaya saat hover | 5,32:1 | 4,5:1 |
+| Garis isian #7C786E di panel / latar / terangkat | 4,15 / 4,53 / 3,26:1 | 3:1 |
+| Teks utama di scrim bingkai di atas piksel putih (#474747) | 6,72:1 | 4,5:1 |
+
+Larangan pakai yang lahir dari angka ini: teks galat hanya di atas latar atau panel (di terangkat 3,83:1, di hover panel 4,39:1); di atas gambar hanya teks utama (teks sekunder di scrim 3,55:1); item aktif di daftar tidak dibedakan dari latar terangkat saja (1,27:1 terhadap panel), jadi judulnya juga tebal.
 
 ## Belum dibuat
 
