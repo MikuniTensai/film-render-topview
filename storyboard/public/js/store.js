@@ -13,6 +13,8 @@ const state = {
   // Pilihan bersama semua tab proyek (DAFTAR SCENE, Scene, Galeri).
   selectedSceneId: null,
   selectedPanelId: null,
+  // true setelah pengguna memilih scene atau panel; sebelum itu Galeri boleh memasang pilihan bawaannya.
+  selectionPicked: false,
   log: [],
   models: { status: 'idle', list: [], error: null },
   // Koneksi Topview berlaku untuk semua proyek.
@@ -244,6 +246,7 @@ export async function openProject(projectId) {
     project: null,
     selectedSceneId: null,
     selectedPanelId: null,
+    selectionPicked: false,
     log: [],
     models: { status: 'idle', list: [], error: null },
     dialog: null,
@@ -285,18 +288,23 @@ export async function closeProject() {
     loadError: null,
     selectedSceneId: null,
     selectedPanelId: null,
+    selectionPicked: false,
     log: [],
     dialog: null,
   });
 }
 
 export function selectScene(sceneId) {
-  setState({ selectedSceneId: sceneId, selectedPanelId: findScene(sceneId)?.panels[0]?.id || null });
+  setState({
+    selectedSceneId: sceneId,
+    selectedPanelId: findScene(sceneId)?.panels[0]?.id || null,
+    selectionPicked: true,
+  });
 }
 
-export function selectPanel(panelId) {
+export function selectPanel(panelId, { picked = true } = {}) {
   const found = findPanel(panelId);
-  if (found) setState({ selectedSceneId: found.scene.id, selectedPanelId: panelId });
+  if (found) setState({ selectedSceneId: found.scene.id, selectedPanelId: panelId, selectionPicked: picked });
 }
 
 async function structural(call) {

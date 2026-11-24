@@ -14,6 +14,7 @@ import {
   useStore,
 } from './store.js';
 import { ConfirmDialog, Dialog, formatCredit, formatTime, parametersLabel } from './ui.js';
+import { Icon } from './icons.js';
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -131,6 +132,17 @@ function GenerateDialog({ panelIds }) {
   `;
 }
 
+/** Konfirmasi hapus gambar; dipakai dialog Gambar (dari Scene) dan pulau gambar di Galeri. */
+export function askDeleteImage(panelId, imageId) {
+  openDialog({
+    type: 'confirm',
+    title: 'Hapus gambar ini?',
+    body: 'Gambar dikeluarkan dari proyek. Berkasnya dipindah ke folder data/trash, jadi masih bisa diambil lagi secara manual.',
+    confirmLabel: 'Hapus gambar',
+    onConfirm: () => deleteImage(panelId, imageId),
+  });
+}
+
 function ImageDialog({ panelId, imageId }) {
   const found = findPanel(panelId);
   const image = found?.panel.images.find((item) => item.id === imageId);
@@ -152,14 +164,7 @@ function ImageDialog({ panelId, imageId }) {
     }
   };
 
-  const askDelete = () =>
-    openDialog({
-      type: 'confirm',
-      title: 'Hapus gambar ini?',
-      body: 'Gambar dikeluarkan dari proyek. Berkasnya dipindah ke folder data/trash, jadi masih bisa diambil lagi secara manual.',
-      confirmLabel: 'Hapus gambar',
-      onConfirm: () => deleteImage(panel.id, image.id),
-    });
+  const askDelete = () => askDeleteImage(panel.id, image.id);
 
   const openScene = () => {
     selectScene(scene.id);
@@ -186,18 +191,22 @@ function ImageDialog({ panelId, imageId }) {
               <dt class="slate">Status</dt>
               <dd>${isActive ? 'Gambar aktif panel ini' : 'Versi lama, bukan gambar aktif'}</dd>
             </div>
-            <div class="fact">
-              <dt class="slate">Prompt yang dikirim</dt>
-              <dd><pre class="plan-prompt">${image.prompt}</pre></dd>
-            </div>
           </dl>
+          <details class="prompt-details">
+            <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
+            <pre class="plan-prompt">${image.prompt}</pre>
+          </details>
           <div class="button-row">
             ${isActive
               ? null
-              : html`<button type="button" class="button" onClick=${makeActive}>Jadikan gambar aktif</button>`}
-            <a class="button" href=${projectHref('scene')} onClick=${openScene}>Buka scene</a>
-            <a class="button" href=${imageUrl(image)} target="_blank" rel="noopener">Buka berkas asli</a>
-            <button type="button" class="button button-danger" onClick=${askDelete}>Hapus</button>
+              : html`<button type="button" class="button" onClick=${makeActive}>
+                  <${Icon} name="push-pin" />Jadikan gambar aktif
+                </button>`}
+            <a class="button" href=${projectHref('scene')} onClick=${openScene}><${Icon} name="film-slate" />Buka scene</a>
+            <a class="button" href=${imageUrl(image)} target="_blank" rel="noopener">
+              <${Icon} name="arrow-square-out" />Buka berkas asli
+            </a>
+            <button type="button" class="button button-danger" onClick=${askDelete}><${Icon} name="trash" />Hapus</button>
           </div>
         </div>
       </div>

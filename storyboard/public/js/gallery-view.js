@@ -1,71 +1,343 @@
-import { html, useState } from '/vendor/preact-htm.js';
-import { allImages, imageUrl, openDialog, projectHref, useStore } from './store.js';
-import { formatTime, parametersLabel } from './ui.js';
+import { html, useEffect, useRef, useState } from '/vendor/preact-htm.js';
+import {
+  allImages,
+  attempt,
+  imageUrl,
+  openDialog,
+  projectHref,
+  selectPanel,
+  setActiveImage,
+  useStore,
+} from './store.js';
+import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
+import { Icon } from './icons.js';
+import { Frame, JobError, activeImage, isBusy } from './komponen.js';
+import { askDeleteImage } from './dialogs.js';
+import { defaultPanelId, stepPanel, stripSlots } from './strip.js';
 
-export function GalleryView() {
-  useStore();
-  const [activeOnly, setActiveOnly] = useState(false);
-  const everything = allImages();
-  const shown = activeOnly ? everything.filter(({ panel, image }) => panel.activeImageId === image.id) : everything;
+// Di 1240px ke atas kisi dan penampil bergulir sendiri-sendiri (kerangka B1); di bawahnya halaman yang bergulir.
+const WIDE = '(min-width: 1240px)';
+
+const nameOf = (scene, panel) => `${scene.title || 'Tanpa judul'} / ${panel.title || 'Tanpa judul'}`;
+const altOf = (scene, panel) => `Gambar panel ${panel.title || 'tanpa judul'}, scene ${scene.title || 'tanpa judul'}`;
+
+/**
+ * Penampil besar. Bingkai kosong dan status pesanan memakai Frame bersama; gambar digambar di sini karena
+ * Frame membuka dialog Gambar saat diklik, sedangkan Galeri tidak lagi memakai dialog itu (C3 butir 3).
+ */
+function ViewerFrame({ scene, panel, image, ratio }) {
+  const [broken, setBroken] = useState(false);
+  // Panel tanpa gambar membuat Frame hanya menampilkan bingkai kosong atau status pesanan, tanpa tombol buka.
+  const statusOnly = html`<${Frame} scene=${scene} panel=${{ ...panel, images: [], activeImageId: null }} ratio=${ratio} />`;
+  if (!image) return statusOnly;
+  return html`
+    <div class="frame" style=${{ aspectRatio: cssAspect(ratio) }}>
+      ${broken
+        ? html`<div class="frame-note"><span>Berkas gambar tidak bisa dimuat.</span></div>`
+        : html`<img src=${imageUrl(image)} alt=${altOf(scene, panel)} onError=${() => setBroken(true)} />`}
+      ${isBusy(panel) ? html`<div class="viewer-status">${statusOnly}</div>` : null}
+    </div>
+  `;
+}
+
+function Slot({ slot, current, onPick }) {
+  const { scene, panel, num } = slot;
+  const thumb = activeImage(panel);
+  const status = panel.job?.status;
+  const failed = status === 'failed';
+  const queued = status === 'queued';
+  const working = isBusy(panel) && !queued;
+  const suffix = failed ? ', gagal' : queued ? ', antre' : working ? ', sedang dibuat' : thumb ? '' : ', kosong';
+  return html`
+    <li>
+      <button
+        type="button"
+        class="slot"
+        data-panel=${panel.id}
+        aria-current=${current ? 'true' : null}
+        aria-label=${`${nameOf(scene, panel)}${suffix}`}
+        onClick=${() => onPick(panel.id)}
+      >
+        <span class=${thumb ? 'slot-thumb' : 'slot-thumb slot-empty'}>
+          ${thumb ? html`<img src=${imageUrl(thumb)} alt="" loading="lazy" />` : null}
+          ${failed ? html`<span class="slot-state"><${Icon} name="x-circle" className="slot-fail" /></span>` : null}
+          ${queued ? html`<span class="slot-state slot-text">antre</span>` : null}
+          ${working ? html`<span class="slot-progress" aria-hidden="true"></span>` : null}
+        </span>
+        <span class="slot-num" aria-hidden="true">${num}</span>
+      </button>
+    </li>
+  `;
+}
+
+/** Pulau "Gambar aktif panel ini": fakta baca saja dan aksi yang dulu ada di dialog Gambar. */
+function ImageIsland({ panel, image }) {
+  const isActive = image && panel.activeImageId === image.id;
+  const params = image?.parameters || {};
+  const generate = () => openDialog({ type: 'generate', panelIds: [panel.id] });
+  const noPrompt = !panel.prompt.trim();
 
   return html`
-    <div class="view">
-      <div class="view-head">
-        <div>
-          <h1 class="page-title">Galeri</h1>
-          <p class="meta numeric">
-            ${everything.length
-              ? `${shown.length} dari ${everything.length} gambar, urut sesuai scene.`
-              : 'Semua gambar hasil generate terkumpul di sini.'}
-          </p>
-        </div>
-        ${everything.length
+    <section class="island image-island" aria-labelledby="galeri-gambar-judul">
+      <div class="galeri-head">
+        <${Icon} name="image" />
+        <h2 id="galeri-gambar-judul" class="galeri-title">
+          ${image ? (isActive ? 'Gambar aktif panel ini' : 'Versi lama, bukan gambar aktif') : panel.title || 'Tanpa judul'}
+        </h2>
+      </div>
+      ${image
+        ? html`
+            <dl class="galeri-facts">
+              <div><dt>Model</dt><dd>${image.modelName || 'Tidak tercatat'}</dd></div>
+              <div><dt>Rasio gambar</dt><dd>${params.aspectRatio || 'Tidak tercatat'}</dd></div>
+              <div><dt>Resolusi</dt><dd>${params.resolution || 'Tidak tercatat'}</dd></div>
+              <div><dt>Dibuat</dt><dd class="numeric">${formatTime(image.createdAt)}</dd></div>
+            </dl>
+            <details class="prompt-details">
+              <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
+              <pre class="plan-prompt">${image.prompt}</pre>
+            </details>
+            <a class="text-link" href=${imageUrl(image)} target="_blank" rel="noopener">
+              <${Icon} name="arrow-square-out" />Buka berkas asli
+            </a>
+          `
+        : html`
+            <p class="prose">
+              Panel ini belum punya gambar. Generate membuka dialog biaya lebih dulu; kredit baru terpotong setelah
+              kamu menekan Generate di dialog itu.
+            </p>
+          `}
+      <div class="button-row">
+        <button type="button" class="button button-generate" disabled=${isBusy(panel) || noPrompt} onClick=${generate}>
+          <${Icon} name="paper-plane-tilt" />${panel.images.length ? 'Generate versi baru' : 'Generate gambar'}
+        </button>
+        <a class="button" href=${projectHref('scene')} onClick=${() => selectPanel(panel.id)}>
+          <${Icon} name="film-slate" />Buka scene
+        </a>
+        ${image && !isActive
           ? html`
-              <label class="checkbox">
-                <input type="checkbox" checked=${activeOnly} onChange=${(event) => setActiveOnly(event.target.checked)} />
-                Hanya gambar aktif tiap panel
-              </label>
+              <button type="button" class="button" onClick=${() => attempt(() => setActiveImage(panel.id, image.id))}>
+                <${Icon} name="push-pin" />Jadikan gambar aktif
+              </button>
+            `
+          : null}
+        ${image
+          ? html`
+              <button type="button" class="button button-danger" onClick=${() => askDeleteImage(panel.id, image.id)}>
+                <${Icon} name="trash" />Hapus
+              </button>
             `
           : null}
       </div>
+      ${noPrompt ? html`<p class="meta">Isi prompt dulu.</p>` : null}
+    </section>
+  `;
+}
 
-      ${everything.length
-        ? html`
-            <ul class="gallery">
-              ${shown.map(
-                ({ scene, panel, image }) => html`
-                  <li class="gallery-item" key=${image.id}>
-                    <button
-                      type="button"
-                      class="gallery-open"
-                      onClick=${() => openDialog({ type: 'image', panelId: panel.id, imageId: image.id })}
-                    >
-                      <img
-                        src=${imageUrl(image)}
-                        alt=${`Gambar panel ${panel.title}, scene ${scene.title}. Buka ukuran penuh.`}
-                        loading="lazy"
-                      />
-                    </button>
-                    <div class="gallery-caption">
-                      <strong>${scene.title} / ${panel.title}</strong>
-                      <span class="slate numeric">
-                        ${image.modelName} · ${parametersLabel(image.parameters)} · ${formatTime(image.createdAt)}
-                      </span>
-                    </div>
-                  </li>
-                `,
-              )}
-            </ul>
-          `
-        : html`
-            <div class="empty">
-              <p class="prose">
-                Belum ada gambar. Buka tab Scene, pilih panel, lalu tekan Generate gambar. Hasilnya otomatis
-                tersimpan di komputer ini dan muncul di halaman ini.
-              </p>
-              <a class="button" href=${projectHref('scene')}>Buka tab Scene</a>
-            </div>
-          `}
+function EmptyGallery() {
+  return html`
+    <div class="empty">
+      <p class="prose">
+        Belum ada gambar. Buka tab Scene, pilih panel, lalu tekan Generate gambar. Hasilnya otomatis tersimpan di
+        komputer ini dan muncul di halaman ini.
+      </p>
+      <a class="button" href=${projectHref('scene')}>Buka tab Scene</a>
+    </div>
+  `;
+}
+
+export function GalleryView() {
+  const { project, selectedPanelId, selectionPicked } = useStore();
+  const [activeOnly, setActiveOnly] = useState(false);
+  // Gambar yang dipilih lewat kartu. Berlaku selama masih milik panel terpilih; selain itu gambar aktif panel.
+  const [pickedImageId, setPickedImageId] = useState(null);
+  const viewerRef = useRef(null);
+  const stripRef = useRef(null);
+  const gridRef = useRef(null);
+  // Pilihan yang berasal dari Galeri sendiri tidak menggulir kisi; hanya pilihan dari DAFTAR SCENE yang menggulir.
+  const ownPick = useRef(true);
+  const focusSlot = useRef(null);
+
+  const slots = stripSlots(project.scenes);
+  const current = slots.find((slot) => slot.panel.id === selectedPanelId) || null;
+  const panel = current?.panel || null;
+  const image = panel ? panel.images.find((item) => item.id === pickedImageId) || activeImage(panel) : null;
+
+  const everything = allImages();
+  const shown = activeOnly ? everything.filter(({ panel: p, image: i }) => p.activeImageId === i.id) : everything;
+  const sceneNum = new Map(project.scenes.map((scene, index) => [scene.id, pad2(index + 1)]));
+
+  useEffect(() => {
+    const strip = stripRef.current;
+    const slot = strip?.querySelector('[aria-current="true"]');
+    if (slot) {
+      // Geser strip saja, bukan halaman: scrollIntoView ikut menggulir halaman di layar sempit.
+      const box = strip.getBoundingClientRect();
+      const rect = slot.getBoundingClientRect();
+      if (rect.left < box.left) strip.scrollLeft -= box.left - rect.left + 4;
+      else if (rect.right > box.right) strip.scrollLeft += rect.right - box.right + 4;
+    }
+    if (focusSlot.current) {
+      strip?.querySelector(`[data-panel="${focusSlot.current}"]`)?.focus();
+      focusSlot.current = null;
+    }
+    if (ownPick.current) {
+      ownPick.current = false;
+      return;
+    }
+    if (window.matchMedia(WIDE).matches) {
+      gridRef.current?.querySelector(`[data-panel="${selectedPanelId}"]`)?.scrollIntoView({ block: 'nearest' });
+    } else {
+      viewerRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [selectedPanelId]);
+
+  // Sesudah efek gulir di atas (efek berjalan sesuai urutan), supaya pilihan bawaan tidak menggulir apa pun.
+  useEffect(() => {
+    if (selectionPicked) return;
+    const id = defaultPanelId(project.scenes);
+    if (id && id !== selectedPanelId) {
+      ownPick.current = true;
+      selectPanel(id, { picked: false });
+    }
+  }, []);
+
+  const pickPanel = (panelId) => {
+    ownPick.current = true;
+    setPickedImageId(null);
+    selectPanel(panelId);
+  };
+
+  const pickImage = (panelId, imageId) => {
+    ownPick.current = true;
+    setPickedImageId(imageId);
+    selectPanel(panelId);
+    if (!window.matchMedia(WIDE).matches) viewerRef.current?.scrollIntoView({ block: 'start' });
+  };
+
+  const step = (delta) => {
+    const next = stepPanel(slots, selectedPanelId, delta);
+    if (next) pickPanel(next);
+    return next;
+  };
+
+  // Panah kiri dan kanan hanya saat fokus di penampil atau strip, supaya tidak bentrok dengan isian teks.
+  const onKeyDown = (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    if (event.target.matches('input, textarea, select')) return;
+    event.preventDefault();
+    const next = step(event.key === 'ArrowLeft' ? -1 : 1);
+    if (next && event.target.classList.contains('slot')) focusSlot.current = next;
+  };
+
+  if (!current) {
+    return html`
+      <div class="zones galeri">
+        <div class="zone-main">
+          <h1 class="visually-hidden">Galeri</h1>
+          <section class="island"><${EmptyGallery} /></section>
+        </div>
+      </div>
+    `;
+  }
+
+  const { scene } = current;
+  const ratio = image?.parameters?.aspectRatio || panel.aspectRatio || project.settings.aspectRatio;
+
+  return html`
+    <div class="zones galeri">
+      <div class="zone-main galeri-penampil">
+        <h1 class="visually-hidden">Galeri</h1>
+        <section class="island viewer" ref=${viewerRef} aria-labelledby="galeri-penampil-judul" onKeyDown=${onKeyDown}>
+          <div class="galeri-head">
+            <${Icon} name="image" />
+            <h2 id="galeri-penampil-judul" class="galeri-title">${nameOf(scene, panel)}</h2>
+          </div>
+          <div class="viewer-frame" style=${{ width: `min(100%, calc(40dvh * (${cssAspect(ratio)})))` }}>
+            <${ViewerFrame} key=${image?.id || panel.id} scene=${scene} panel=${panel} image=${image} ratio=${ratio} />
+          </div>
+          <${JobError} panel=${panel} />
+          <ol class="strip" ref=${stripRef} aria-label="Panel proyek, satu slot per panel">
+            ${slots.map(
+              (slot) => html`
+                <${Slot} key=${slot.panel.id} slot=${slot} current=${slot === current} onPick=${pickPanel} />
+              `,
+            )}
+          </ol>
+          <div class="viewer-bar">
+            <button
+              type="button"
+              class="icon-button"
+              aria-label="Panel sebelumnya"
+              title="Panel sebelumnya"
+              onClick=${() => step(-1)}
+            >
+              <${Icon} name="caret-left" />
+            </button>
+            <button
+              type="button"
+              class="icon-button"
+              aria-label="Panel berikutnya"
+              title="Panel berikutnya"
+              onClick=${() => step(1)}
+            >
+              <${Icon} name="caret-right" />
+            </button>
+            ${everything.length
+              ? html`
+                  <label class="checkbox">
+                    <input
+                      type="checkbox"
+                      checked=${activeOnly}
+                      onChange=${(event) => setActiveOnly(event.target.checked)}
+                    />
+                    Hanya gambar aktif tiap panel
+                  </label>
+                `
+              : null}
+            <p class="meta numeric viewer-count">
+              ${everything.length
+                ? `${shown.length} dari ${everything.length} gambar, urut sesuai scene.`
+                : 'Semua gambar hasil generate terkumpul di sini.'}
+            </p>
+          </div>
+        </section>
+      </div>
+
+      <div class="zone-side">
+        <${ImageIsland} panel=${panel} image=${image} />
+      </div>
+
+      <div class="zone-main galeri-kisi">
+        <section class="island" aria-labelledby="galeri-kisi-judul">
+          <h2 id="galeri-kisi-judul" class="visually-hidden">Semua gambar</h2>
+          ${everything.length
+            ? html`
+                <ul class="cards" ref=${gridRef}>
+                  ${shown.map(
+                    ({ scene: s, panel: p, image: i }) => html`
+                      <li key=${i.id}>
+                        <button
+                          type="button"
+                          class="card"
+                          data-panel=${p.id}
+                          aria-current=${image && i.id === image.id ? 'true' : null}
+                          onClick=${() => pickImage(p.id, i.id)}
+                        >
+                          <img src=${imageUrl(i)} alt=${altOf(s, p)} loading="lazy" />
+                          <span class="card-body">
+                            <span class="card-title">${sceneNum.get(s.id)} ${p.title || 'Tanpa judul'}</span>
+                            <span class="card-meta numeric">${i.modelName} · ${parametersLabel(i.parameters)}</span>
+                          </span>
+                        </button>
+                      </li>
+                    `,
+                  )}
+                </ul>
+              `
+            : html`<${EmptyGallery} />`}
+        </section>
+      </div>
     </div>
   `;
 }
