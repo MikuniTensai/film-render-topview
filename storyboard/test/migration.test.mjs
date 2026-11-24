@@ -65,7 +65,7 @@ test('proyek lama muncul sebagai satu proyek dengan id baru dan isi utuh', () =>
   assert.equal(summary.coverFile, 'img_aaaaaaaaaaaa.png');
 
   const project = store.getProject(summary.id);
-  assert.equal(project.version, 2);
+  assert.equal(project.version, 3);
   assert.ok(project.createdAt && project.updatedAt);
   assert.deepEqual(project.settings, legacyProject.settings);
   assert.equal(project.scenes[0].lyrics, 'lirik');
@@ -88,8 +88,10 @@ test('project.json baru di disk sudah membawa id dan versi baru', () => {
   const [{ id }] = store.listProjects();
   const onDisk = JSON.parse(fs.readFileSync(path.join(dataDir, 'projects', id, 'project.json'), 'utf8'));
   assert.equal(onDisk.id, id);
-  assert.equal(onDisk.version, 2);
+  assert.equal(onDisk.version, 3);
   assert.equal(onDisk.scenes[0].panels.length, 4);
+  // Salinan versi lama dibuat sebelum dinaikkan.
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'projects', id, 'project.v1.json'), 'utf8')).version, 1);
 });
 
 test('pesanan yang terputus: antre dibuang, kirim ditandai gagal, yang berjalan dipertahankan', () => {

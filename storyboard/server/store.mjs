@@ -35,6 +35,27 @@ export class InputError extends Error {
   }
 }
 
+/** 409 dengan kode kontrak (docs/kontrak-claude.md bagian 3) dan isian tambahan untuk klien. */
+export class ConflictError extends Error {
+  constructor(code, message, extra = {}) {
+    super(message);
+    this.status = 409;
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
+export const PROJECT_VERSION = 3;
+
+// Isian teks scene yang bisa ditulis Claude, dengan batas panjangnya.
+export const SCENE_LIMITS = { title: 120, concept: 2000, lyrics: 4000, note: 2000, styleOverride: 2000 };
+export const SCENE_FIELDS = Object.keys(SCENE_LIMITS);
+export const ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
+export const VIDEO_TYPES = ['mv', 'cinema-studio', 'lainnya'];
+export const MAX_CLAUDE_SCENES = 30;
+
+export const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+
 /** Isi awal yang bisa dipilih saat membuat proyek. */
 export const TEMPLATES = {
   kosong: { label: 'Kosong', build: () => ({ stylePrompt: '', scenes: [] }) },
@@ -61,7 +82,14 @@ export function loadProjects() {
       log('error', `Proyek di folder ${entry.name} tidak bisa dibaca: ${err.message}`);
       continue;
     }
-    const upgraded = upgradeProject(project, entry.name, fs.statSync(file).mtime);
+    let upgraded;
+    try {
+      upgraded = upgradeProject(project, entry.name, file);
+    } catch (err) {
+      // Tanpa salinan versi lama, berkas tidak diubah dan proyek tidak dimuat.
+      log('error', `Proyek di folder ${entry.name} tidak dinaikkan versinya: ${err.message}`);
+      continue;
+    }
     fs.mkdirSync(imagesDir(project.id), { recursive: true });
     fs.mkdirSync(trashDir(project.id), { recursive: true });
     projects.set(project.id, project);
@@ -82,13 +110,32 @@ function migrateLegacyLayout() {
   log('info', 'Proyek dari versi sebelumnya dipindahkan ke folder proyeknya sendiri.', { projectId: id });
 }
 
-function upgradeProject(project, id, modifiedAt) {
-  if (project.version === 2 && project.id === id) return false;
+function upgradeProject(project, id, file) {
+  if (project.version === PROJECT_VERSION && project.id === id) return false;
+  const oldVersion = project.version ?? 1;
+  if (oldVersion < PROJECT_VERSION) {
+    // Salinan sebelum upgrade pertama, tidak pernah ditimpa.
+    try {
+      fs.copyFileSync(file, path.join(projectDir(id), `project.v${oldVersion}.json`), fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
+  const modifiedAt = fs.statSync(file).mtime.toISOString();
   project.id = id;
-  project.version = 2;
-  project.createdAt ??= modifiedAt.toISOString();
-  project.updatedAt ??= modifiedAt.toISOString();
+  project.version = PROJECT_VERSION;
+  project.createdAt ??= modifiedAt;
+  project.updatedAt ??= modifiedAt;
+  project.brief ??= null;
+  for (const scene of project.scenes) normalizeScene(scene);
   return true;
+}
+
+// Field versi 3 untuk scene dari versi lama atau dari template.
+function normalizeScene(scene) {
+  scene.concept ??= '';
+  scene.draft ??= null;
+  return scene;
 }
 
 // Job yang sudah punya nodeId dan taskId bisa dilanjutkan polling-nya setelah
@@ -177,17 +224,85 @@ function checkTitle(title) {
   return title.trim();
 }
 
-export function createProject({ title, template = 'kosong' }) {
+function checkText(value, label, max, { required = false } = {}) {
+  if (value === undefined || value === null) value = '';
+  if (typeof value !== 'string') throw new InputError(`Isian "${label}" harus berupa teks.`);
+  if (value.length > max) throw new InputError(`Isian "${label}" terlalu panjang (maksimal ${max} karakter).`);
+  if (required && !value.trim()) throw new InputError(`Isian "${label}" tidak boleh kosong.`);
+  return value;
+}
+
+function checkObject(value, label) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InputError(`Isian "${label}" harus berupa objek.`);
+  return value;
+}
+
+/** Jawaban survei yang disimpan sebagai brief proyek (kontrak 4.2 dan 4.3). */
+export function checkBrief(input) {
+  checkObject(input, 'brief');
+  if (!VIDEO_TYPES.includes(input.videoType)) throw new InputError('Jenis video harus mv, cinema-studio, atau lainnya.');
+  const videoTypeLabel = checkText(input.videoTypeLabel, 'videoTypeLabel', 200).trim();
+  if (input.videoType === 'lainnya' && (!videoTypeLabel || videoTypeLabel.length > 60)) {
+    throw new InputError('Sebutkan jenis videonya (1 sampai 60 karakter).');
+  }
+  if (input.videoType !== 'lainnya' && videoTypeLabel) throw new InputError('Label jenis video hanya untuk pilihan Lainnya.');
+  const sceneCount = input.sceneCount ?? null;
+  if (sceneCount !== null && !(Number.isInteger(sceneCount) && sceneCount >= 1 && sceneCount <= MAX_CLAUDE_SCENES)) {
+    throw new InputError(`Perkiraan jumlah scene harus bilangan bulat 1 sampai ${MAX_CLAUDE_SCENES}, atau kosong.`);
+  }
+  return {
+    videoType: input.videoType,
+    videoTypeLabel,
+    source: checkText(input.source, 'source', 8000),
+    story: checkText(input.story, 'story', 2000),
+    sceneCount,
+  };
+}
+
+export function checkAspectRatio(value) {
+  if (!ASPECT_RATIOS.includes(value)) throw new InputError(`Rasio gambar harus salah satu dari ${ASPECT_RATIOS.join(', ')}.`);
+  return value;
+}
+
+export { checkTitle };
+
+function checkClaudeScenes(scenes) {
+  if (!Array.isArray(scenes) || scenes.length < 1 || scenes.length > MAX_CLAUDE_SCENES) {
+    throw new InputError(`Daftar scene harus berisi 1 sampai ${MAX_CLAUDE_SCENES} scene.`);
+  }
+  return scenes.map((item) => {
+    checkObject(item, 'scenes');
+    const extra = Object.keys(item).filter((key) => !SCENE_FIELDS.includes(key));
+    if (extra.length) throw new InputError(`Isian scene tidak dikenal: ${extra.join(', ')}.`);
+    const fields = Object.fromEntries(SCENE_FIELDS.map((key) => [key, checkText(item[key], key, SCENE_LIMITS[key])]));
+    fields.title = checkText(fields.title.trim(), 'title', SCENE_LIMITS.title, { required: true });
+    return { id: newId('sc'), ...fields, panels: [], draft: null };
+  });
+}
+
+export function createProject({ title, template = 'kosong', brief, settings, scenes }) {
   const name = checkTitle(title);
-  if (!Object.hasOwn(TEMPLATES, template)) throw new InputError('Isi awal proyek tidak dikenal.');
-  const content = TEMPLATES[template].build(newId);
+  const fromClaude = template === 'claude';
+  if (!fromClaude && !Object.hasOwn(TEMPLATES, template)) throw new InputError('Isi awal proyek tidak dikenal.');
+  if (!fromClaude && scenes !== undefined) throw new InputError('Daftar scene hanya untuk isi awal dari Claude.');
+  const savedBrief = brief === undefined || brief === null ? null : { ...checkBrief(brief), createdAt: new Date().toISOString() };
+  const overrides = {};
+  if (settings !== undefined) {
+    checkObject(settings, 'settings');
+    const extra = Object.keys(settings).filter((key) => key !== 'aspectRatio' && key !== 'stylePrompt');
+    if (extra.length) throw new InputError(`Pengaturan tidak dikenal: ${extra.join(', ')}.`);
+    if ('aspectRatio' in settings) overrides.aspectRatio = checkAspectRatio(settings.aspectRatio);
+    if ('stylePrompt' in settings) overrides.stylePrompt = checkText(settings.stylePrompt, 'stylePrompt', 2000);
+  }
+  const content = fromClaude ? { stylePrompt: '', scenes: checkClaudeScenes(scenes) } : TEMPLATES[template].build(newId);
   const now = new Date().toISOString();
   const project = {
     id: newId('pr'),
-    version: 2,
+    version: PROJECT_VERSION,
     title: name,
     createdAt: now,
     updatedAt: now,
+    brief: savedBrief,
     settings: {
       canvasId: null,
       canvasName: null,
@@ -196,14 +311,16 @@ export function createProject({ title, template = 'kosong' }) {
       resolution: '1K',
       quality: null,
       stylePrompt: content.stylePrompt,
+      ...overrides,
     },
-    scenes: content.scenes,
+    scenes: content.scenes.map(normalizeScene),
   };
   fs.mkdirSync(imagesDir(project.id), { recursive: true });
   fs.mkdirSync(trashDir(project.id), { recursive: true });
   projects.set(project.id, project);
   persist(project);
-  log('info', `Proyek "${project.title}" dibuat (${TEMPLATES[template].label.toLowerCase()}).`, { projectId: project.id });
+  const label = fromClaude ? 'daftar scene dari Claude' : TEMPLATES[template].label.toLowerCase();
+  log('info', `Proyek "${project.title}" dibuat (${label}).`, { projectId: project.id });
   emit('projects', null);
   return project;
 }
@@ -319,10 +436,12 @@ export function addScene(projectId) {
   const scene = {
     id: newId('sc'),
     title: 'Scene baru',
+    concept: '',
     lyrics: '',
     note: '',
     styleOverride: '',
     panels: [],
+    draft: null,
   };
   project.scenes.push(scene);
   structureChanged(project);
@@ -333,12 +452,7 @@ export function updateScene(projectId, sceneId, patch) {
   const { project, scene } = findScene(projectId, sceneId);
   Object.assign(
     scene,
-    pickStrings(patch, ['title', 'lyrics', 'note', 'styleOverride'], {
-      title: 120,
-      lyrics: 4000,
-      note: 2000,
-      styleOverride: 2000,
-    }),
+    pickStrings(patch, SCENE_FIELDS, SCENE_LIMITS),
   );
   save(project);
   return scene;
@@ -461,4 +575,71 @@ export function addPanelImage(panelId, image) {
   emitPanel(project, panel);
   emit('projects', null);
   return panel;
+}
+
+// ---------- Draf tulisan Claude ----------
+// Draf terpisah dari isian scene. Hanya applyDrafts yang menulis ke isian scene.
+
+function emitDraft(project, scene) {
+  emit('draft', { projectId: project.id, sceneId: scene.id, draft: scene.draft });
+}
+
+/** Menyimpan draf baru (menggantikan draf lama scene itu). `fields` sudah divalidasi pemanggil. */
+export function setSceneDraft(projectId, sceneId, { jobId, requested, instruction, fields }) {
+  const { project, scene } = findScene(projectId, sceneId);
+  scene.draft = { id: newId('df'), jobId, createdAt: new Date().toISOString(), requested, instruction, fields };
+  save(project);
+  emitDraft(project, scene);
+  return scene.draft;
+}
+
+const sceneText = (scene) => Object.fromEntries(['id', ...SCENE_FIELDS, 'draft'].map((key) => [key, scene[key]]));
+
+/**
+ * Terapkan atau buang draf (kontrak 4.6). Semua item dicek dulu; satu gagal
+ * berarti tidak ada yang berubah. Isian yang berisi hanya diganti bila
+ * `confirm[field]` sama dengan sha256 teksnya sekarang.
+ */
+export function applyDrafts(projectId, items) {
+  const project = getProject(projectId);
+  if (!Array.isArray(items) || !items.length) throw new InputError('Daftar draf yang diterapkan kosong.');
+  const seen = new Set();
+  const plans = items.map((item) => {
+    checkObject(item, 'items');
+    const { scene } = findScene(projectId, item.sceneId);
+    if (seen.has(scene.id)) throw new InputError('Satu scene hanya boleh muncul sekali.');
+    seen.add(scene.id);
+    if (typeof item.draftId !== 'string') throw new InputError('draftId wajib diisi.');
+    const fields = item.fields;
+    if (!Array.isArray(fields) || new Set(fields).size !== fields.length || fields.some((field) => !SCENE_FIELDS.includes(field))) {
+      throw new InputError('Daftar isian yang diterapkan tidak valid.');
+    }
+    const confirm = item.confirm === undefined ? {} : checkObject(item.confirm, 'confirm');
+    return { scene, draftId: item.draftId, fields, confirm };
+  });
+
+  const stale = plans.filter((plan) => plan.scene.draft?.id !== plan.draftId).map((plan) => plan.scene.id);
+  if (stale.length) throw new ConflictError('draft-stale', 'Draf sudah berganti atau sudah dibuang. Muat ulang draf.', { sceneIds: stale });
+
+  const conflicts = [];
+  for (const { scene, fields, confirm } of plans) {
+    for (const field of fields) {
+      if (!Object.hasOwn(scene.draft.fields, field)) throw new InputError(`Draf scene ini tidak berisi isian "${field}".`);
+      const current = scene[field] ?? '';
+      if (!current.trim()) continue;
+      if (typeof confirm[field] !== 'string') conflicts.push({ sceneId: scene.id, field, reason: 'filled' });
+      else if (confirm[field] !== sha256(current)) conflicts.push({ sceneId: scene.id, field, reason: 'changed' });
+    }
+  }
+  if (conflicts.length) {
+    throw new ConflictError('draft-conflict', 'Isian yang sudah berisi butuh konfirmasi sebelum diganti.', { conflicts });
+  }
+
+  for (const { scene, fields } of plans) {
+    for (const field of fields) scene[field] = scene.draft.fields[field];
+    scene.draft = null;
+  }
+  save(project);
+  for (const { scene } of plans) emitDraft(project, scene);
+  return plans.map(({ scene }) => sceneText(scene));
 }

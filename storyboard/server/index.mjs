@@ -6,6 +6,7 @@ import { bus, log, recentLog } from './bus.mjs';
 import * as store from './store.mjs';
 import * as topview from './topview.mjs';
 import * as generate from './generate.mjs';
+import { handleClaudeApi } from './claude-routes.mjs';
 
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([ORIGIN, `http://127.0.0.1:${PORT}`]);
@@ -231,6 +232,7 @@ async function handleApi(req, res, url) {
   const route = `${method} /${parts.join('/')}`;
   const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
   const ok = (data = { ok: true }) => sendJson(res, 200, data);
+  if ((await handleClaudeApi({ method, parts, body, send: (status, data) => sendJson(res, status, data) })) !== null) return;
 
   // --- daftar proyek ---
   if (route === 'GET /projects') {
