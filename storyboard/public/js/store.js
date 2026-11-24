@@ -1,0 +1,407 @@
+import { useEffect, useRef, useState } from '/vendor/preact-htm.js';
+import { api } from './api.js';
+
+const state = {
+  // Halaman yang sedang dibuka: menu proyek, atau satu tab di dalam satu proyek.
+  route: { name: 'projects', projectId: null, tab: null },
+  projects: { status: 'loading', list: [], templates: [], error: null },
+  // Proyek yang sedang dibuka.
+  loading: false,
+  loadError: null,
+  project: null,
+  selectedSceneId: null,
+  log: [],
+  models: { status: 'idle', list: [], error: null },
+  // Koneksi Topview berlaku untuk semua proyek.
+  topview: { checking: true, connected: false, credit: null, error: null },
+  saveStatus: 'saved', // saved | saving | error
+  notice: null, // { kind: 'info' | 'error', text }
+  live: true, // sambungan event ke server
+  // Satu dialog terbuka pada satu waktu:
+  // { type: 'generate', panelIds } | { type: 'image', panelId, imageId } | { type: 'confirm', ... }
+  dialog: null,
+};
+
+const listeners = new Set();
+let version = 0;
+
+export function getState() {
+  return state;
+}
+
+export function setState(patch) {
+  Object.assign(state, patch);
+  version += 1;
+  for (const listener of listeners) listener();
+}
+
+function changed() {
+  setState({});
+}
+
+export function useStore() {
+  const [, rerender] = useState(0);
+  const renderedVersion = useRef(version);
+  renderedVersion.current = version;
+  useEffect(() => {
+    const listener = () => rerender((n) => n + 1);
+    listeners.add(listener);
+    // Efek berjalan setelah layar digambar. State yang berubah di sela itu
+    // (misalnya proyek selesai dimuat) tidak boleh terlewat.
+    if (renderedVersion.current !== version) listener();
+    return () => listeners.delete(listener);
+  }, []);
+  return state;
+}
+
+export function notify(kind, text) {
+  setState({ notice: { kind, text } });
+}
+
+export function clearNotice() {
+  setState({ notice: null });
+}
+
+export function openDialog(dialog) {
+  setState({ dialog });
+}
+
+export function closeDialog() {
+  setState({ dialog: null });
+}
+
+/** Menjalankan aksi dan menampilkan kegagalannya sebagai pesan, bukan diam-diam. */
+export async function attempt(action) {
+  try {
+    return await action();
+  } catch (err) {
+    notify('error', err.message);
+    return undefined;
+  }
+}
+
+// ---------- Alamat ----------
+
+export const PROJECTS_HREF = '#/';
+
+/** Alamat satu tab di proyek yang sedang dibuka. */
+export function projectHref(tab, projectId = state.project?.id) {
+  return `#/p/${projectId}/${tab}`;
+}
+
+export function imageUrl(image, projectId = state.project?.id) {
+  return `/images/${projectId}/${image.file}`;
+}
+
+function base() {
+  return `/api/projects/${state.project.id}`;
+}
+
+// ---------- Pencarian ----------
+
+export function findScene(sceneId) {
+  return state.project?.scenes.find((scene) => scene.id === sceneId) || null;
+}
+
+export function findPanel(panelId) {
+  for (const scene of state.project?.scenes || []) {
+    const panel = scene.panels.find((item) => item.id === panelId);
+    if (panel) return { scene, panel };
+  }
+  return null;
+}
+
+export function allImages() {
+  const out = [];
+  for (const scene of state.project?.scenes || []) {
+    for (const panel of scene.panels) {
+      for (const image of panel.images) out.push({ scene, panel, image });
+    }
+  }
+  return out;
+}
+
+// ---------- Simpan tertunda ----------
+// Ketikan langsung mengubah state lokal, lalu dikirim ke server setelah jeda.
+// Patch yang belum terkirim disimpan per entitas supaya bisa ditempel ulang
+// kalau server mengirim salinan proyek baru di tengah pengetikan. Alamat tujuan
+// dibekukan saat patch dibuat, jadi tetap menuju proyek yang benar walaupun
+// pengguna sudah pindah proyek sebelum jeda habis.
+
+const SAVE_DELAY = 500;
+const pending = new Map(); // key -> { path, patch, timer, apply }
+
+function queueSave(key, path, patch, apply) {
+  const entry = pending.get(key) || { path, patch: {}, timer: null, apply };
+  Object.assign(entry.patch, patch);
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => sendSave(key), SAVE_DELAY);
+  pending.set(key, entry);
+  if (state.saveStatus !== 'saving') setState({ saveStatus: 'saving' });
+}
+
+async function sendSave(key) {
+  const entry = pending.get(key);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  pending.delete(key);
+  try {
+    await api.patch(entry.path, entry.patch);
+    if (!pending.size) setState({ saveStatus: 'saved' });
+  } catch (err) {
+    setState({ saveStatus: 'error' });
+    notify('error', `Perubahan belum tersimpan: ${err.message}`);
+  }
+}
+
+export async function flushSaves() {
+  await Promise.all([...pending.keys()].map((key) => sendSave(key)));
+}
+
+function reapplyPending() {
+  for (const entry of pending.values()) entry.apply(entry.patch);
+}
+
+export function editScene(sceneId, patch) {
+  const scene = findScene(sceneId);
+  if (!scene) return;
+  Object.assign(scene, patch);
+  queueSave(`scene:${sceneId}`, `${base()}/scenes/${sceneId}`, patch, (p) => Object.assign(findScene(sceneId) || {}, p));
+  changed();
+}
+
+export function editPanel(panelId, patch) {
+  const found = findPanel(panelId);
+  if (!found) return;
+  Object.assign(found.panel, patch);
+  queueSave(`panel:${panelId}`, `${base()}/panels/${panelId}`, patch, (p) =>
+    Object.assign(findPanel(panelId)?.panel || {}, p),
+  );
+  changed();
+}
+
+export function editSettings(patch) {
+  const { id, settings } = state.project;
+  Object.assign(settings, patch);
+  queueSave(`settings:${id}`, `${base()}/settings`, patch, (p) => {
+    if (state.project?.id === id) Object.assign(state.project.settings, p);
+  });
+  changed();
+}
+
+export function editTitle(title) {
+  const { id } = state.project;
+  state.project.title = title;
+  if (title.trim()) {
+    queueSave(`title:${id}`, base(), { title }, (p) => {
+      if (state.project?.id === id) Object.assign(state.project, p);
+    });
+  }
+  changed();
+}
+
+// ---------- Menu proyek ----------
+
+export async function loadProjects() {
+  try {
+    const data = await api.get('/api/projects');
+    setState({ projects: { status: 'ready', list: data.projects, templates: data.templates, error: null } });
+  } catch (err) {
+    setState({ projects: { ...state.projects, status: 'error', error: err.message } });
+  }
+}
+
+export async function createProject(title, template) {
+  const { projectId } = await api.post('/api/projects', { title, template });
+  return projectId;
+}
+
+export async function deleteProject(projectId) {
+  await api.delete(`/api/projects/${projectId}`);
+  await loadProjects();
+}
+
+// ---------- Proyek yang dibuka ----------
+
+function applyProject(project) {
+  state.project = project;
+  reapplyPending();
+  if (!findScene(state.selectedSceneId)) {
+    state.selectedSceneId = project.scenes[0]?.id || null;
+  }
+  changed();
+}
+
+/** Membuka satu proyek. Perubahan proyek sebelumnya dikirim dulu supaya tidak tertinggal. */
+export async function openProject(projectId) {
+  await flushSaves();
+  setState({
+    loading: true,
+    loadError: null,
+    project: null,
+    selectedSceneId: null,
+    log: [],
+    models: { status: 'idle', list: [], error: null },
+    dialog: null,
+  });
+  try {
+    const [project, log] = await Promise.all([
+      api.get(`/api/projects/${projectId}`),
+      api.get(`/api/projects/${projectId}/log`),
+    ]);
+    // Pengguna bisa sudah pindah ke proyek lain selagi yang ini dimuat.
+    if (state.route.projectId !== projectId) return;
+    state.loading = false;
+    state.log = log;
+    applyProject(project);
+    loadModels();
+  } catch (err) {
+    if (state.route.projectId !== projectId) return;
+    setState({ loading: false, loadError: err.message });
+  }
+}
+
+/** Mengambil ulang proyek yang sedang dibuka tanpa mengubah scene terpilih. */
+async function reloadProject() {
+  const projectId = state.project?.id;
+  if (!projectId) return;
+  try {
+    const project = await api.get(`/api/projects/${projectId}`);
+    if (state.project?.id === projectId) applyProject(project);
+  } catch (err) {
+    notify('error', `Proyek tidak bisa dimuat ulang: ${err.message}`);
+  }
+}
+
+export async function closeProject() {
+  await flushSaves();
+  setState({ project: null, loading: false, loadError: null, selectedSceneId: null, log: [], dialog: null });
+}
+
+export function selectScene(sceneId) {
+  setState({ selectedSceneId: sceneId });
+}
+
+async function structural(call) {
+  await flushSaves();
+  const result = await call();
+  if (result?.project) applyProject(result.project);
+  return result;
+}
+
+export async function addScene() {
+  const result = await structural(() => api.post(`${base()}/scenes`));
+  if (result?.sceneId) selectScene(result.sceneId);
+}
+
+export const moveScene = (sceneId, direction) =>
+  structural(() => api.post(`${base()}/scenes/${sceneId}/move`, { direction }));
+export const deleteScene = (sceneId) => structural(() => api.delete(`${base()}/scenes/${sceneId}`));
+export const addPanel = (sceneId) => structural(() => api.post(`${base()}/scenes/${sceneId}/panels`));
+export const deletePanel = (panelId) => structural(() => api.delete(`${base()}/panels/${panelId}`));
+
+export async function setActiveImage(panelId, imageId) {
+  const found = findPanel(panelId);
+  if (!found) return;
+  found.panel.activeImageId = imageId;
+  changed();
+  await api.patch(`${base()}/panels/${panelId}`, { activeImageId: imageId });
+}
+
+export const deleteImage = (panelId, imageId) => api.delete(`${base()}/panels/${panelId}/images/${imageId}`);
+export const cancelQueued = (panelId) => api.post(`${base()}/panels/${panelId}/cancel`);
+export const resumeJob = (panelId) => api.post(`${base()}/panels/${panelId}/resume`);
+export const previewGeneration = (panelIds) => api.post(`${base()}/generate/preview`, { panelIds });
+export const startGeneration = (panelIds) => api.post(`${base()}/generate`, { panelIds });
+export const createCanvas = (name) => api.post(`${base()}/canvases`, { name });
+export const getCanvasLink = () => api.get(`${base()}/canvas-link`);
+
+// ---------- Topview ----------
+
+export async function refreshTopview() {
+  try {
+    const status = await api.get('/api/topview/status');
+    setState({ topview: { checking: false, error: null, ...status } });
+  } catch (err) {
+    setState({ topview: { checking: false, connected: false, credit: null, error: err.message } });
+  }
+}
+
+export async function loadModels({ refresh = false } = {}) {
+  const projectId = state.project?.id;
+  if (!state.topview.connected || !state.project?.settings.canvasId) {
+    setState({ models: { status: 'idle', list: [], error: null } });
+    return;
+  }
+  setState({ models: { ...state.models, status: 'loading', error: null } });
+  try {
+    const data = await api.get(`${base()}/models${refresh ? '?refresh=1' : ''}`);
+    if (state.project?.id !== projectId) return;
+    setState({ models: { status: 'ready', list: data.models, error: null } });
+  } catch (err) {
+    if (state.project?.id !== projectId) return;
+    setState({ models: { status: 'error', list: [], error: err.message } });
+  }
+}
+
+export function currentModel() {
+  return state.models.list.find((item) => item.model === state.project?.settings.model) || null;
+}
+
+// ---------- Event dari server ----------
+// Server menyiarkan perubahan semua proyek. Yang bukan milik proyek yang sedang
+// dibuka diabaikan.
+
+export function connectEvents() {
+  const source = new EventSource('/api/events');
+  const on = (type, handler) => source.addEventListener(type, (event) => handler(JSON.parse(event.data)));
+  const isOpen = (projectId) => state.project?.id === projectId;
+
+  on('project', (project) => {
+    if (isOpen(project.id)) applyProject(project);
+  });
+  on('panel', (data) => {
+    if (!isOpen(data.projectId)) return;
+    const found = findPanel(data.id);
+    if (!found) return;
+    found.panel.job = data.job;
+    found.panel.images = data.images;
+    found.panel.activeImageId = data.activeImageId;
+    changed();
+  });
+  on('settings', (data) => {
+    if (!isOpen(data.projectId)) return;
+    state.project.title = data.title;
+    state.project.settings = data.settings;
+    reapplyPending();
+    changed();
+  });
+  on('projects', () => {
+    if (state.route.name === 'projects') loadProjects();
+  });
+  on('topview', (data) => {
+    const wasConnected = state.topview.connected;
+    setState({ topview: { ...state.topview, checking: false, ...data } });
+    if (data.connected === false) setState({ models: { status: 'idle', list: [], error: null } });
+    else if (!wasConnected && state.project) loadModels();
+  });
+  on('log', (entry) => {
+    if (entry.projectId && !isOpen(entry.projectId)) return;
+    state.log = [...state.log, entry].slice(-500);
+    changed();
+  });
+
+  source.onopen = () => {
+    if (!state.live) {
+      // Sambungan sempat putus: ambil ulang supaya status gambar tidak tertinggal.
+      setState({ live: true });
+      if (state.route.name === 'projects') loadProjects();
+      else if (state.project) reloadProject();
+      else openProject(state.route.projectId);
+      refreshTopview();
+    }
+  };
+  source.onerror = () => {
+    if (state.live) setState({ live: false });
+  };
+}

@@ -1,0 +1,19 @@
+{
+  "name": "storyboard-great-to-grow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Papan storyboard lokal untuk MV Great To Grow. Gambar dibuat lewat MCP Topview.",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@fontsource/lato": "^5.3.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "htm": "^3.1.1"
+  }
+}

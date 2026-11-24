@@ -1,0 +1,400 @@
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
+import { AUTH_FILE, DATA_DIR, MCP_URL, MCP_SCOPE, REDIRECT_URL } from './config.mjs';
+import { emit, log } from './bus.mjs';
+
+export class TopviewError extends Error {
+  constructor(message, { code, retryable = false, status = 502, fieldErrors } = {}) {
+    super(message);
+    this.code = code;
+    this.retryable = retryable;
+    this.status = status;
+    this.fieldErrors = fieldErrors;
+  }
+}
+
+export class NotConnectedError extends TopviewError {
+  constructor(message = 'Topview belum terhubung. Hubungkan dulu di tab Pengaturan.') {
+    super(message, { code: 'NOT_CONNECTED', status: 401 });
+  }
+}
+
+// --- Penyimpanan kredensial OAuth (data/auth.json, di luar git) ---
+
+function readAuth() {
+  try {
+    return JSON.parse(fs.readFileSync(AUTH_FILE, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function writeAuth(next) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(AUTH_FILE, JSON.stringify(next, null, 2), { mode: 0o600 });
+}
+
+function patchAuth(patch) {
+  const next = { ...readAuth(), ...patch };
+  for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key];
+  writeAuth(next);
+}
+
+class FileOAuthProvider {
+  pendingAuthUrl = null;
+
+  get redirectUrl() {
+    return REDIRECT_URL;
+  }
+
+  get clientMetadata() {
+    return {
+      client_name: 'Storyboard Lokal',
+      redirect_uris: [REDIRECT_URL],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+      scope: MCP_SCOPE,
+    };
+  }
+
+  state() {
+    const value = crypto.randomBytes(16).toString('hex');
+    patchAuth({ state: value });
+    return value;
+  }
+
+  clientInformation() {
+    const saved = readAuth().client;
+    // Pendaftaran klien terikat ke redirect URI. Kalau port berubah, daftar ulang.
+    if (!saved || !saved.redirect_uris?.includes(REDIRECT_URL)) return undefined;
+    return saved;
+  }
+
+  saveClientInformation(client) {
+    patchAuth({ client });
+  }
+
+  tokens() {
+    return readAuth().tokens;
+  }
+
+  saveTokens(tokens) {
+    patchAuth({ tokens });
+  }
+
+  redirectToAuthorization(url) {
+    this.pendingAuthUrl = url.toString();
+  }
+
+  saveCodeVerifier(codeVerifier) {
+    patchAuth({ codeVerifier });
+  }
+
+  codeVerifier() {
+    const value = readAuth().codeVerifier;
+    if (!value) throw new Error('Code verifier OAuth tidak ada. Mulai ulang proses hubungkan.');
+    return value;
+  }
+
+  invalidateCredentials(scope) {
+    if (scope === 'all') writeAuth({});
+    else if (scope === 'client') patchAuth({ client: undefined, tokens: undefined });
+    else if (scope === 'tokens') patchAuth({ tokens: undefined });
+    else if (scope === 'verifier') patchAuth({ codeVerifier: undefined });
+  }
+}
+
+const provider = new FileOAuthProvider();
+let clientPromise = null;
+
+export function isConnected() {
+  return Boolean(provider.tokens()?.access_token);
+}
+
+async function dropClient() {
+  const pending = clientPromise;
+  clientPromise = null;
+  if (!pending) return;
+  try {
+    const client = await pending;
+    await client.close();
+  } catch {
+    // Klien yang gagal tersambung tidak perlu ditutup.
+  }
+}
+
+/** Menutup sambungan MCP tanpa menghapus token (dipakai saat server berhenti). */
+export const disconnectClient = dropClient;
+
+/** `returnTo` adalah alamat di aplikasi (hash) tempat browser dikembalikan setelah izin Topview. */
+export async function startLogin(returnTo) {
+  provider.pendingAuthUrl = null;
+  patchAuth({ returnTo });
+  const result = await auth(provider, { serverUrl: MCP_URL, scope: MCP_SCOPE });
+  if (result === 'AUTHORIZED') return { alreadyConnected: true };
+  if (!provider.pendingAuthUrl) throw new TopviewError('Topview tidak memberi alamat otorisasi.');
+  return { authUrl: provider.pendingAuthUrl };
+}
+
+export async function finishLogin(code, state) {
+  const expected = readAuth().state;
+  if (!expected || state !== expected) {
+    throw new TopviewError('Parameter state OAuth tidak cocok. Ulangi dari tombol Hubungkan Topview.', {
+      code: 'STATE_MISMATCH',
+      status: 400,
+    });
+  }
+  const result = await auth(provider, { serverUrl: MCP_URL, authorizationCode: code });
+  patchAuth({ state: undefined, codeVerifier: undefined });
+  if (result !== 'AUTHORIZED') throw new TopviewError('Otorisasi Topview belum selesai.');
+  await dropClient();
+  log('info', 'Topview terhubung.');
+  emit('topview', { connected: true });
+}
+
+/** Alamat kembali yang disimpan saat login dimulai. Dibaca sekali lalu dihapus. */
+export function takeReturnTo() {
+  const { returnTo } = readAuth();
+  patchAuth({ returnTo: undefined });
+  return returnTo;
+}
+
+export async function logout() {
+  await dropClient();
+  // Pendaftaran klien disimpan supaya login berikutnya tidak mendaftar ulang.
+  patchAuth({ tokens: undefined, state: undefined, codeVerifier: undefined, returnTo: undefined });
+  log('info', 'Topview diputus. Token dihapus dari komputer ini.');
+  emit('topview', { connected: false });
+}
+
+function getClient() {
+  if (!isConnected()) throw new NotConnectedError();
+  if (!clientPromise) {
+    clientPromise = (async () => {
+      const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), { authProvider: provider });
+      const client = new Client({ name: 'storyboard-lokal', version: '0.1.0' }, { capabilities: {} });
+      await client.connect(transport);
+      return client;
+    })();
+    clientPromise.catch(() => {
+      clientPromise = null;
+    });
+  }
+  return clientPromise;
+}
+
+// Teks hasil tool Topview berbentuk JSON atau deretan key=value.
+export function parseToolText(text) {
+  if (!text) return {};
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      // lanjut ke parser key=value
+    }
+  }
+  const out = {};
+  const pattern = /(\w+)=("(?:[^"\\]|\\.)*"|\S+)/g;
+  let match;
+  while ((match = pattern.exec(trimmed))) {
+    const raw = match[2];
+    out[match[1]] = raw.startsWith('"') ? raw.slice(1, -1) : raw;
+  }
+  return out;
+}
+
+export function normalizeToolResult(result) {
+  const text = (result.content || [])
+    .filter((part) => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n');
+  const structured = result.structuredContent;
+  const data = structured && Object.keys(structured).length ? structured : parseToolText(text);
+  return { data, text, isError: Boolean(result.isError) };
+}
+
+function toToolError(name, { data, text }) {
+  const message = data.message || data.errorMessage || text || `Tool ${name} gagal.`;
+  return new TopviewError(String(message).slice(0, 600), {
+    code: data.errorCode || data.code,
+    retryable: data.retryable === true || data.retryable === 'true',
+    fieldErrors: data.fieldErrors,
+  });
+}
+
+async function callOnce(name, args, timeout) {
+  const client = await getClient();
+  const result = await client.callTool({ name, arguments: args }, undefined, { timeout });
+  const normalized = normalizeToolResult(result);
+  if (normalized.isError || normalized.data.errorCode) throw toToolError(name, normalized);
+  return normalized;
+}
+
+/**
+ * Memanggil satu tool MCP Topview. Gagal sambung dicoba sekali lagi dengan
+ * koneksi baru: aman karena tool baca tidak berefek, dan submit berbayar
+ * membawa commandId yang membuat pengulangan dengan argumen sama idempoten.
+ */
+export async function callTool(name, args = {}, options) {
+  return (await callToolFull(name, args, options)).data;
+}
+
+async function callToolFull(name, args = {}, { timeout = 60_000 } = {}) {
+  try {
+    return await callOnce(name, args, timeout);
+  } catch (err) {
+    if (err instanceof TopviewError) throw err;
+    if (err instanceof UnauthorizedError) {
+      await dropClient();
+      patchAuth({ tokens: undefined });
+      emit('topview', { connected: false });
+      throw new NotConnectedError('Sesi Topview berakhir. Hubungkan ulang di tab Pengaturan.');
+    }
+    await dropClient();
+    try {
+      return await callOnce(name, args, timeout);
+    } catch (retryErr) {
+      if (retryErr instanceof TopviewError) throw retryErr;
+      if (retryErr instanceof UnauthorizedError) {
+        throw new NotConnectedError('Sesi Topview berakhir. Hubungkan ulang di tab Pengaturan.');
+      }
+      throw new TopviewError(`Tidak bisa menghubungi Topview: ${retryErr.message}`, {
+        code: 'TRANSPORT',
+        retryable: true,
+      });
+    }
+  }
+}
+
+// Tool lama Topview (topview_*) membungkus argumen di "req" dan hasil di "result".
+async function callLegacy(name, req) {
+  const data = await callTool(name, { req });
+  if (data.code && String(data.code) !== '200') {
+    throw new TopviewError(data.message || `Tool ${name} gagal (kode ${data.code}).`, { code: String(data.code) });
+  }
+  return data.result;
+}
+
+export async function getCredit() {
+  const result = await callLegacy('topview_get_credit', {});
+  return Number(result?.remainCredit ?? 0);
+}
+
+export async function estimateImageCredits({ model, aspectRatio, resolution, quality }) {
+  const req = { taskType: 'text_to_image', model, count: 1 };
+  if (aspectRatio) req.aspectRatio = aspectRatio;
+  if (resolution) req.resolution = resolution;
+  if (quality) req.quality = quality;
+  const result = await callLegacy('topview_estimate_task_credits', req);
+  return Number(result?.estimatedPayableCredits ?? result?.estimatedCredits ?? NaN);
+}
+
+export async function listCanvases() {
+  const data = await callTool('list_topview_canvases', { limit: 50 });
+  return { canvases: data.canvases || [], hasMore: Boolean(data.hasMore) };
+}
+
+export async function createCanvas(name) {
+  const data = await callTool('create_topview_canvas', { name });
+  const canvas = data.canvas || data;
+  if (!canvas.canvasId) throw new TopviewError('Topview tidak mengembalikan canvasId untuk canvas baru.');
+  return { canvasId: canvas.canvasId, name: canvas.name || name };
+}
+
+export async function getCanvasLink(canvasId) {
+  const data = await callTool('open_topview_canvas', { canvasId });
+  if (!data.webLink) throw new TopviewError('Topview tidak mengembalikan tautan canvas.');
+  return data.webLink;
+}
+
+// capabilityVersion berumur pendek, jadi hasilnya hanya disimpan sebentar.
+const CAPABILITY_TTL = 5 * 60_000;
+const capabilityCache = new Map();
+
+export async function getImageCapabilities(canvasId, { refresh = false } = {}) {
+  const cached = capabilityCache.get(canvasId);
+  if (!refresh && cached && Date.now() - cached.at < CAPABILITY_TTL) return cached.value;
+  const data = await callTool('get_topview_canvas_generation_capabilities', {
+    canvasId,
+    mediaType: 'image',
+    taskType: 'text_to_image',
+    include: [],
+    ...(refresh ? { refresh: true } : {}),
+  });
+  if (!data.capabilityVersion || !Array.isArray(data.capabilities)) {
+    throw new TopviewError('Daftar model gambar dari Topview tidak terbaca.');
+  }
+  const value = {
+    capabilityVersion: data.capabilityVersion,
+    models: data.capabilities
+      .filter((cap) => cap.mediaType === 'image' && cap.taskType === 'text_to_image')
+      .map((cap) => ({
+        model: cap.model,
+        displayName: cap.displayName || cap.model,
+        preferred: Boolean(cap.preferred),
+        required: cap.requiredParameters || [],
+        defaults: cap.defaults || {},
+        enums: cap.parameterEnums || {},
+      })),
+  };
+  capabilityCache.set(canvasId, { at: Date.now(), value });
+  return value;
+}
+
+export async function getCanvasNodeBoxes(canvasId) {
+  const data = await callTool('get_topview_canvas_state', { canvasId, fields: ['nodes.geometry', 'nodes.hierarchy'] });
+  return (data.nodes || [])
+    .filter((node) => !node.parentId)
+    .map((node) => ({
+      x: Number(node.x) || 0,
+      y: Number(node.y) || 0,
+      width: Number(node.width) || 0,
+      height: Number(node.height) || 0,
+    }));
+}
+
+export async function submitImage({ canvasId, capabilityVersion, model, prompt, parameters, commandId, layout }) {
+  const data = await callTool(
+    'submit_topview_canvas_generation_task',
+    {
+      canvasId,
+      mediaType: 'image',
+      taskType: 'text_to_image',
+      model,
+      prompt,
+      capabilityVersion,
+      parameters,
+      commandId,
+      layout,
+    },
+    { timeout: 120_000 },
+  );
+  if (!data.nodeId || !data.taskId) {
+    throw new TopviewError('Topview menerima permintaan tapi tidak mengembalikan nodeId dan taskId.');
+  }
+  return { nodeId: data.nodeId, taskId: String(data.taskId), status: data.status };
+}
+
+export async function refreshImageTask({ canvasId, nodeId, taskId }) {
+  const data = await callTool('refresh_topview_canvas_generation_task', { canvasId, nodeId, taskId });
+  return {
+    status: String(data.status || '').toLowerCase(),
+    errorMessage: data.errorMessage || data.message || null,
+  };
+}
+
+export async function getDownloadArtifact(canvasId, nodeId) {
+  const { data, text } = await callToolFull('download_topview_canvas_nodes', { canvasId, nodeIds: [nodeId] });
+  const artifacts = Array.isArray(data.downloadArtifacts) ? data.downloadArtifacts : [];
+  const artifact = artifacts.find((item) => item.nodeId === nodeId) || artifacts[0];
+  if (artifact?.url) return { url: artifact.url, fileName: artifact.fileName || '' };
+  // Tanpa structuredContent, teksnya berbentuk "artifacts=[nodeId fileName=… url=…]".
+  const url = /url=(https:\/\/[^\s\]]+)/.exec(text)?.[1];
+  if (!url) throw new TopviewError('Topview tidak memberi tautan unduh untuk gambar ini.');
+  return { url, fileName: /fileName=([^\s\]]+)/.exec(text)?.[1] || '' };
+}

@@ -1,0 +1,108 @@
+# Papan Storyboard
+
+Aplikasi lokal untuk menyusun scene dan panel MV per proyek, membuat gambar tiap panel lewat server MCP Topview, lalu menampilkan dan menyimpan hasilnya di komputer ini. Video dan audio belum termasuk.
+
+## Menjalankan
+
+```
+cd storyboard
+npm install     # sekali saja
+npm start
+```
+
+Buka http://localhost:4317. Server hanya menerima sambungan dari komputer ini.
+
+## Proyek
+
+Halaman awal adalah menu proyek: daftar proyek (yang terakhir diubah di atas), form proyek baru, dan tombol hapus. Tiap proyek punya scene, gambar, canvas Topview, model, dan gaya visualnya sendiri.
+
+- Proyek baru bisa kosong atau diisi 10 scene (12 panel) dari `Konsep Great To Grow.txt`. Pada isi awal itu, catatan adegan dan lirik memakai teks konsep apa adanya, sedangkan prompt panel adalah terjemahan catatan adegan ke bahasa Inggris dan masih draf.
+- Alamat tiap proyek tetap: `#/p/<id proyek>/scene`, `/galeri`, `/pengaturan`, `/log`. Muat ulang halaman tetap di proyek yang sama, dan dua proyek bisa dibuka di dua tab browser.
+- Di dalam proyek, judul di kiri atas ("Ganti proyek") kembali ke menu.
+- Menghapus proyek memindahkan foldernya ke `data/trash-projects/`. Canvas di Topview tidak ikut dihapus. Proyek yang sedang membuat gambar tidak bisa dihapus.
+- Koneksi Topview dan saldo kredit berlaku untuk semua proyek.
+
+## Pemakaian pertama di satu proyek
+
+1. Tab Pengaturan, tekan Hubungkan Topview (cukup sekali untuk semua proyek). Browser pindah ke halaman izin Topview, lalu kembali ke proyek yang sama.
+2. Pilih canvas tujuan atau buat canvas baru. Sebaiknya satu canvas untuk satu proyek.
+3. Pilih model, rasio, dan resolusi. Perkiraan kredit per gambar langsung tampil.
+4. Tab Scene, pilih scene, sunting prompt panel, tekan Generate gambar. Dialog menampilkan prompt akhir, parameter, biaya, dan sisa saldo. Kredit baru terpakai setelah tombol Generate di dialog itu ditekan.
+
+## Cara kerja generate
+
+Aplikasi menjadi klien MCP sendiri ke `https://mcp-browser.topview.ai` (OAuth dengan PKCE, klien terdaftar otomatis). Satu gambar melewati urutan tool berikut:
+
+| Langkah | Tool MCP | Berbayar |
+| --- | --- | --- |
+| Baca model dan parameter yang sah | `get_topview_canvas_generation_capabilities` | tidak |
+| Perkiraan biaya dan saldo | `topview_estimate_task_credits`, `topview_get_credit` | tidak |
+| Cari slot kosong di canvas | `get_topview_canvas_state` | tidak |
+| Pesan gambar | `submit_topview_canvas_generation_task` | ya |
+| Pantau sampai selesai | `refresh_topview_canvas_generation_task` | tidak |
+| Ambil tautan unduh, salin berkas | `download_topview_canvas_nodes` | tidak |
+
+Gambar tetap ada sebagai kartu di Canvas Topview (satu baris per scene), jadi nanti bisa dipakai sebagai `start_frame` untuk video tanpa unggah ulang. Tiap gambar di aplikasi menyimpan `nodeId` kartunya.
+
+Kalau pemantauan atau penyalinan gagal setelah gambar dipesan, panel menawarkan "Cek lagi tanpa kredit baru". Itu melanjutkan pesanan yang sama, tidak memesan ulang.
+
+## Data
+
+Semua ada di `storyboard/data/` (tidak ikut git):
+
+| Lokasi | Isi |
+| --- | --- |
+| `projects/<id>/project.json` | Scene, panel, pengaturan, dan daftar gambar satu proyek |
+| `projects/<id>/images/` | Hasil generate proyek itu |
+| `projects/<id>/trash/` | Gambar yang dihapus dari proyek (dipindah, tidak dimusnahkan) |
+| `trash-projects/` | Folder proyek yang dihapus |
+| `auth.json` | Pendaftaran klien dan token OAuth Topview. Rahasia. |
+| `log.jsonl` | Arsip log semua proyek |
+
+Data versi pertama (satu proyek langsung di `data/`) dipindahkan otomatis ke `projects/<id>/` saat server mulai.
+
+Port bawaan 4317. Mengganti port (`STORYBOARD_PORT`) membuat aplikasi mendaftar sebagai klien baru dan perlu login ulang, karena alamat kembali OAuth memuat port.
+
+## Tes
+
+```
+npm test
+```
+
+43 tes: 14 tes unit penyusunan permintaan, 4 tes pemindahan data versi lama, dan 25 tes integrasi yang menjalankan server sungguhan dan klien MCP sungguhan melawan server MCP tiruan (`test/fake-topview.mjs`). Tes tidak memakai kredit.
+
+Yang sudah terbukti (24 November 2026):
+
+- Lewat tes integrasi: menu proyek (buat, daftar, hapus), isolasi antarproyek, alur kirim, pantau, unduh, simpan, generate ulang, batch tiga panel, gagal di Topview, `capabilityVersion` kedaluwarsa, dan lanjut setelah unduhan gagal.
+- Dengan akun Topview asli, lewat aplikasi ini: login OAuth sampai token tersimpan, baca saldo, daftar canvas, daftar 33 model gambar, dan perkiraan biaya. Server MCP menerima klien ini tanpa header `X-Topview-Plugin-*` milik plugin resmi.
+- Pesanan gambar sampai ke Topview dan ditolak di sana: "Please subscribe to generate." Tidak ada kredit terpotong. Artinya akun belum berlangganan paket. Pesan itu tampil di panel beserta penjelasannya.
+- Antarmuka di Chrome pada lebar 360, 390, 1024, dan 1440px: tanpa overflow mendatar, tanpa error konsol, semua kontrol minimal 44px, Escape menutup dialog dan fokus kembali ke pemicunya.
+
+Yang belum terbukti, karena butuh akun yang sudah berlangganan:
+
+- Jawaban asli `submit` saat diterima, `refresh`, dan `download`. Parser mengikuti dokumen kontrak plugin, dengan cadangan membaca teks `key=value`.
+
+Kalau generate gagal, tab Log mencatat tahap dan pesan dari Topview.
+
+## Desain
+
+Arahnya lembar storyboard cetak: latar mutiara (mengikuti set MV Great To Grow), gambar di bingkai hitam seperti lembar kontak, label mono untuk nomor proyek, scene, dan panel. Satu aksen kuning hanya untuk tindakan membuat gambar dan penanda proses berjalan. Font Lato dilayani dari `node_modules`, tanpa CDN.
+
+Kontras WCAG 2.x, dihitung dari token `oklch` di `public/styles.css`:
+
+| Pasangan | Rasio | Batas |
+| --- | --- | --- |
+| Teks utama di latar halaman | 16,21:1 | 4,5:1 |
+| Teks sekunder di latar halaman | 5,86:1 | 4,5:1 |
+| Teks sekunder di permukaan | 6,26:1 | 4,5:1 |
+| Teks tombol nonaktif | 5,32:1 | 4,5:1 |
+| Teks di tombol aksen | 12,65:1 | 4,5:1 |
+| Teks sekunder di item terpilih | 9,04:1 | 4,5:1 |
+| Teks sekunder di bingkai hitam | 9,95:1 | 4,5:1 |
+| Teks bahaya di latar bahaya | 5,63:1 | 4,5:1 |
+| Garis isian terhadap permukaan | 3,78:1 | 3:1 |
+| Garis isian terhadap latar halaman | 3,54:1 | 3:1 |
+
+## Belum dibuat
+
+Karakter dan lokasi sebagai referensi tetap, audio, video, ekspor ZIP, dan menduplikasi proyek. Konsistensi wajah antarpanel belum ditangani: tiap gambar dibuat dari teks saja.
