@@ -51,7 +51,7 @@ function ConnectionSection({ topview }) {
 
   return html`
     <section class="settings-section" aria-labelledby="set-connection">
-      <h2 id="set-connection" class="section-title">Koneksi Topview</h2>
+      <h2 id="set-connection" class="label-caps">Koneksi Topview</h2>
       ${topview.checking
         ? html`<p class="meta" role="status">Memeriksa koneksi…</p>`
         : topview.connected
@@ -143,7 +143,7 @@ function CanvasSection({ settings, title }) {
 
   return html`
     <section class="settings-section" aria-labelledby="set-canvas">
-      <h2 id="set-canvas" class="section-title">Canvas tujuan</h2>
+      <h2 id="set-canvas" class="label-caps">Canvas tujuan</h2>
       <p class="prose meta">
         Tiap gambar proyek ini dibuat sebagai kartu di satu Canvas Topview, satu baris per scene. Kartu itu nanti
         bisa langsung dipakai sebagai bahan video di Topview. Sebaiknya satu canvas untuk satu proyek.
@@ -335,7 +335,7 @@ function ModelSection({ settings, models, ready }) {
 
   return html`
     <section class="settings-section" aria-labelledby="set-model">
-      <h2 id="set-model" class="section-title">Model dan ukuran</h2>
+      <h2 id="set-model" class="label-caps">Model dan ukuran</h2>
       ${body}
     </section>
   `;
@@ -350,43 +350,15 @@ export function SettingsView() {
     if (ready && models.status === 'idle') loadModels();
   }, [ready]);
 
+  // Dua kolom di 1240px ke atas (SPEK 2.5): kiri Koneksi, Canvas, Proyek; kanan Model, Gaya.
   return html`
-    <div class="view">
-      <div class="view-head">
-        <div>
-          <h1 class="page-title">Pengaturan</h1>
-          <p class="meta">Berlaku untuk semua scene di proyek ini. Perubahan tersimpan otomatis.</p>
-        </div>
-      </div>
-      <div class="settings">
+    <div class="settings">
+      <h1 class="visually-hidden">Pengaturan</h1>
+      <div class="settings-col">
         <${ConnectionSection} topview=${topview} />
         ${topview.connected ? html`<${CanvasSection} settings=${settings} title=${project.title} />` : null}
-        <${ModelSection} settings=${settings} models=${models} ready=${ready} />
-
-        <section class="settings-section" aria-labelledby="set-style">
-          <h2 id="set-style" class="section-title">Gaya visual default</h2>
-          <div class="field">
-            <div class="field-head">
-              <label class="field-label" for="style-prompt">Ditambahkan di belakang setiap prompt panel</label>
-              <span class="field-hint numeric">${(settings.stylePrompt || '').length} / ${STYLE_LIMIT}</span>
-            </div>
-            <textarea
-              id="style-prompt"
-              class="textarea textarea-prompt"
-              rows="7"
-              maxlength=${STYLE_LIMIT}
-              value=${settings.stylePrompt}
-              onInput=${(event) => editSettings({ stylePrompt: event.target.value })}
-            ></textarea>
-            <span class="field-hint">
-              Scene yang punya gaya khusus memakai gaya itu sebagai pengganti. Isi awalnya diambil dari prompt di
-              berkas konsep.
-            </span>
-          </div>
-        </section>
-
         <section class="settings-section" aria-labelledby="set-project">
-          <h2 id="set-project" class="section-title">Proyek</h2>
+          <h2 id="set-project" class="label-caps">Proyek</h2>
           <label class="field">
             <span class="field-label">Judul proyek</span>
             <input
@@ -398,6 +370,31 @@ export function SettingsView() {
             />
             ${project.title.trim() ? null : html`<span class="field-hint">Judul kosong tidak disimpan.</span>`}
           </label>
+        </section>
+      </div>
+      <div class="settings-col">
+        <${ModelSection} settings=${settings} models=${models} ready=${ready} />
+
+        <section class="settings-section" aria-labelledby="set-style">
+          <h2 id="set-style" class="label-caps">Gaya visual default</h2>
+          <div class="field">
+            <div class="field-head">
+              <label class="field-label" for="style-prompt">Ditambahkan di belakang setiap prompt panel</label>
+              <span class="field-hint numeric">${(settings.stylePrompt || '').length} / ${STYLE_LIMIT}</span>
+            </div>
+            <textarea
+              id="style-prompt"
+              class="textarea textarea-prompt"
+              rows="9"
+              maxlength=${STYLE_LIMIT}
+              value=${settings.stylePrompt}
+              onInput=${(event) => editSettings({ stylePrompt: event.target.value })}
+            ></textarea>
+            <span class="field-hint">
+              Scene yang punya gaya khusus memakai gaya itu sebagai pengganti. Isi awalnya diambil dari prompt di
+              berkas konsep.
+            </span>
+          </div>
         </section>
       </div>
     </div>
