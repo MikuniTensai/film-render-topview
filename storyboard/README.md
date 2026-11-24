@@ -84,6 +84,30 @@ Yang belum terbukti, karena butuh akun yang sudah berlangganan:
 
 Kalau generate gagal, tab Log mencatat tahap dan pesan dari Topview.
 
+## Data uji
+
+Untuk melihat semua keadaan Galeri dan Scene tanpa akun Topview dan tanpa kredit:
+
+```
+cd storyboard
+STORYBOARD_DATA_DIR=$(mktemp -d) STORYBOARD_PORT=4318 node scripts/data-uji.mjs --serve
+```
+
+Buka http://localhost:4318. Skrip mengisi folder itu dengan satu proyek "Data uji galeri" (10 scene, 12 panel dari Konsep Great To Grow), lalu menjalankan server bersama server MCP tiruan (`test/fake-topview.mjs`): Topview tampil terhubung dengan saldo 10 kredit dan canvas "Canvas lama" sudah terpilih. Tanpa `--serve`, skrip hanya mengisi folder. Menjalankan `--serve` lagi dengan folder yang sama memakai isi yang sudah ada.
+
+| Panel | Keadaan |
+| --- | --- |
+| 04 Segi lima dari atas | 3 versi, yang aktif versi 2 (12 gambar total, 10 gambar aktif) |
+| 05 Pose Box | gagal di tahap kirim: "Please subscribe to generate." |
+| 07 Satu sorot | kosong, tanpa gambar dan tanpa job |
+| sembilan panel lain | satu gambar aktif |
+
+Gambarnya SVG placeholder bertulisan "DATA UJI" dengan nomor scene dan panel, bukan foto dan bukan hasil generate.
+
+Keadaan antre dan sedang dibuat tidak bisa disimpan statis (server membuang job antre saat mulai). Untuk melihatnya, tekan Generate di panel kosong: server tiruan menjawab "sedang dibuat" selama sekitar 8 kali jeda cek (bawaan 4 detik, ubah dengan `STORYBOARD_POLL_MS`), lalu menyimpan PNG 1x1. Prompt yang memuat kata `GAGAL` berakhir gagal di tahap pantau.
+
+Pengaman: skrip menolak jalan bila `STORYBOARD_DATA_DIR` kosong, menunjuk ke `storyboard/data` atau isinya, atau menunjuk ke folder berisi yang bukan buatan skrip ini. Mode `--serve` menolak port 4317. Server tidak pernah menghubungi Topview asli.
+
 ## Desain
 
 Arahnya lembar storyboard cetak: latar mutiara (mengikuti set MV Great To Grow), gambar di bingkai hitam seperti lembar kontak, label mono untuk nomor proyek, scene, dan panel. Satu aksen kuning hanya untuk tindakan membuat gambar dan penanda proses berjalan. Font Lato dilayani dari `node_modules`, tanpa CDN.
