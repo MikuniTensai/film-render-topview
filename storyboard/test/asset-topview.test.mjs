@@ -90,7 +90,8 @@ after(async () => {
 
 test('G1: daftar model memuat task per model, storyboard tidak ikut, capabilities diminta untuk dua task', async () => {
   const { data } = await api('GET', inProject('/models'));
-  assert.deepEqual(data.models.map((item) => item.model), ['seedream-5.5', 'imagen-4']);
+  assert.deepEqual(data.models.map((item) => item.model), ['seedream-5.5', 'imagen-4', 'gpt-image-2']);
+  assert.deepEqual(data.models.filter((item) => item.preferred).map((item) => item.model), ['gpt-image-2']);
   const seedream = data.models[0];
   assert.deepEqual(Object.keys(seedream.tasks).sort(), ['image_edit', 'text_to_image']);
   assert.deepEqual(seedream.tasks.image_edit.roles, [{ role: 'reference_image', min: 1, max: 16 }]);
@@ -107,8 +108,9 @@ test('B2/G1: panel tanpa model dan tanpa aset mengirim argumen submit yang sama 
   const { args } = submits().at(-1);
   assert.deepEqual(Object.keys(args).sort(), ['canvasId', 'capabilityVersion', 'commandId', 'layout', 'mediaType', 'model', 'parameters', 'prompt', 'taskType']);
   assert.equal(args.taskType, 'text_to_image');
-  assert.equal(args.model, 'seedream-5.5');
-  assert.deepEqual(args.parameters, { aspectRatio: '16:9', resolution: '1K' });
+  // Proyek baru memakai GPT Image 2 (keputusan Ay 25 Nov 2026) dengan parameter wajibnya.
+  assert.equal(args.model, 'gpt-image-2');
+  assert.deepEqual(args.parameters, { aspectRatio: '16:9', resolution: '1K', quality: 'medium' });
   const [image] = saved.images;
   assert.equal(image.taskType, 'text_to_image');
   assert.deepEqual(image.assetIds, []);
@@ -253,8 +255,9 @@ test('B2: panel dengan Character terpasang dan Style: image_edit, satu acuan, to
   assert.equal(estimate.length, 1);
   assert.deepEqual(
     { taskType: estimate[0].args.req.taskType, inputImageCount: estimate[0].args.req.inputImageCount, model: estimate[0].args.req.model },
-    { taskType: 'image_edit', inputImageCount: 1, model: 'seedream-5.5' },
+    { taskType: 'image_edit', inputImageCount: 1, model: 'gpt-image-2' },
   );
+  assert.deepEqual([estimate[0].args.req.resolution, estimate[0].args.req.quality], ['1K', 'medium']);
 
   await api('POST', inProject('/generate'), { panelIds: [panel.id] });
   const saved = await waitForPanel(panel.id, done(1), 'panel beracuan selesai');
@@ -265,7 +268,8 @@ test('B2: panel dengan Character terpasang dan Style: image_edit, satu acuan, to
   ]);
   const [image] = saved.images;
   assert.equal(image.taskType, 'image_edit');
-  assert.equal(image.model, 'seedream-5.5');
+  assert.equal(image.model, 'gpt-image-2');
+  assert.deepEqual(args.parameters, { aspectRatio: '16:9', resolution: '1K', quality: 'medium' });
   assert.deepEqual(image.assetIds, [m1.id, style.id]);
   assert.deepEqual(image.referenceNodeIds, ['node_asset_1']);
 });
@@ -359,7 +363,7 @@ test('B2/G1: model panel tanpa image_edit menawarkan kirim tanpa acuan, tidak me
 });
 
 test('B2: acuan melebihi batas role dari capabilities menghentikan submit dengan pesan', async () => {
-  const edit = fake.state.models.find((item) => item.model === 'seedream-5.5' && item.taskType === 'image_edit');
+  const edit = fake.state.models.find((item) => item.model === 'gpt-image-2' && item.taskType === 'image_edit');
   edit.inputRoles[0].max = 1;
   // Capabilities di-cache 5 menit; tombol muat ulang daftar model memakai refresh=1.
   await api('GET', inProject('/models?refresh=1'));
@@ -369,7 +373,7 @@ test('B2: acuan melebihi batas role dari capabilities menghentikan submit dengan
     const panel = await panelAt(5);
     await api('PATCH', inProject(`/panels/${panel.id}`), { assetIds: [m1.id, twin.id] });
     const [item] = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items;
-    assert.match(item.problems.join(' '), /2 acuan gambar, Seedream 5\.5 menerima paling banyak 1/);
+    assert.match(item.problems.join(' '), /2 acuan gambar, GPT Image 2 menerima paling banyak 1/);
     const before = submits().length;
     assert.equal((await api('POST', inProject('/generate'), { panelIds: [panel.id] })).status, 400);
     assert.equal(submits().length, before);
@@ -389,7 +393,7 @@ test('G1: model panel yang tidak ada di capabilities ditandai masalah, tidak dig
   await api('PATCH', inProject(`/panels/${panel.id}`), { model: '' });
   assert.equal((await panelAt(6)).model, null);
   const [back] = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items;
-  assert.equal(back.model, 'seedream-5.5');
+  assert.equal(back.model, 'gpt-image-2');
   assert.equal(back.modelSource, 'project');
 });
 
@@ -400,4 +404,27 @@ test('B1: hapus aset yang terpasang hanya melepas pemetaan; tidak ada tool hapus
   assert.equal(status, 200);
   assert.ok(fake.state.nodes.some((node) => node.id === 'node_asset_1'), 'kartu tetap ada di canvas');
   assert.deepEqual(toolNames().filter((name) => /delete/.test(name)), []);
+});
+
+// ---------- Model gambar proyek baru (keputusan Ay 25 Nov 2026) ----------
+
+test('proyek baru mengikuti model preferred Topview dari daftar terakhir; proyek lama tidak berubah', async () => {
+  const setPreferred = (model) => {
+    for (const item of fake.state.models) if (item.mediaType === 'image') item.preferred = item.model === model;
+  };
+  setPreferred('imagen-4');
+  await api('GET', inProject('/models?refresh=1'));
+  try {
+    const id = (await api('POST', '/api/projects', { title: 'Ikut preferred' })).data.projectId;
+    const { settings } = (await api('GET', `/api/projects/${id}`)).data;
+    // Imagen 4 tidak punya pilihan resolusi dan kualitas.
+    assert.deepEqual([settings.model, settings.resolution, settings.quality], ['imagen-4', null, null]);
+    assert.equal((await project()).settings.model, 'gpt-image-2');
+  } finally {
+    setPreferred('gpt-image-2');
+    await api('GET', inProject('/models?refresh=1'));
+  }
+  const id = (await api('POST', '/api/projects', { title: 'GPT Image 2' })).data.projectId;
+  const { settings } = (await api('GET', `/api/projects/${id}`)).data;
+  assert.deepEqual([settings.model, settings.resolution, settings.quality], ['gpt-image-2', '1K', 'medium']);
 });

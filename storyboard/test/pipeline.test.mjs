@@ -108,6 +108,8 @@ test('buat proyek dari Konsep Great To Grow: 10 scene, 12 panel', async () => {
   assert.equal(data.scenes.length, 10);
   assert.equal(data.scenes.flatMap((scene) => scene.panels).length, 12);
   assert.match(data.settings.stylePrompt, /^Cinematic ultra-realistic/);
+  // Daftar model belum pernah terbaca: cadangan GPT Image 2 (keputusan Ay 25 Nov 2026).
+  assert.deepEqual([data.settings.model, data.settings.resolution, data.settings.quality], ['gpt-image-2', '1K', 'medium']);
 });
 
 test('buat proyek kosong: tanpa scene, tanpa gaya, pengaturan terpisah', async () => {
@@ -192,7 +194,13 @@ test('preview: rencana, biaya, dan saldo tampil tanpa memakai kredit', async () 
   assert.equal(data.readyCount, 1);
   assert.equal(data.total, 0.2);
   assert.equal(data.balance, 10);
-  assert.deepEqual(data.items[0].parameters, { aspectRatio: '16:9', resolution: '1K' });
+  assert.deepEqual(data.items[0].parameters, { aspectRatio: '16:9', resolution: '1K', quality: 'medium' });
+  assert.equal(data.items[0].modelName, 'GPT Image 2');
+  const [estimate] = fake.callsTo('topview_estimate_task_credits');
+  assert.deepEqual(
+    [estimate.args.req.taskType, estimate.args.req.model, estimate.args.req.resolution, estimate.args.req.quality],
+    ['text_to_image', 'gpt-image-2', '1K', 'medium'],
+  );
   assert.match(data.items[0].prompt, /^Low-angle tracking shot[\s\S]+No text, no captions, no logos, no watermark\.$/);
   assert.equal(submits().length, 0);
 });
@@ -206,8 +214,8 @@ test('generate satu panel: kirim, pantau, unduh, tersimpan di folder proyeknya',
   const panel = await waitForPanel(panelId, done, 'gambar pertama selesai');
   const [image] = panel.images;
   assert.equal(panel.activeImageId, image.id);
-  assert.equal(image.modelName, 'Seedream 5.5');
-  assert.deepEqual(image.parameters, { aspectRatio: '16:9', resolution: '1K' });
+  assert.equal(image.modelName, 'GPT Image 2');
+  assert.deepEqual(image.parameters, { aspectRatio: '16:9', resolution: '1K', quality: 'medium' });
   assert.ok(image.nodeId.startsWith('node_gen_'));
   assert.deepEqual(fs.readFileSync(path.join(dataDir, 'projects', mv, 'images', image.file)), PNG);
 
@@ -219,7 +227,7 @@ test('generate satu panel: kirim, pantau, unduh, tersimpan di folder proyeknya',
   const [submit] = submits();
   assert.equal(submit.args.mediaType, 'image');
   assert.equal(submit.args.taskType, 'text_to_image');
-  assert.equal(submit.args.model, 'seedream-5.5');
+  assert.equal(submit.args.model, 'gpt-image-2');
   assert.deepEqual(submit.args.layout, { x: 0, y: 0, width: 480, height: 270 });
   assert.equal('expectedRevision' in submit.args, false);
 });

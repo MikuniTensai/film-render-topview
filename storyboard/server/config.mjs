@@ -50,5 +50,9 @@ export const POLL_INTERVAL = Number(process.env.STORYBOARD_POLL_MS || 4000);
 // Batas dari schema submit_topview_canvas_generation_task (prompt maxLength 4000).
 export const PROMPT_MAX = 4000;
 
+// Model gambar proyek baru bila daftar model Topview belum pernah terbaca sejak server jalan
+// (keputusan Ay 25 Nov 2026: GPT Image 2, model `preferred` Topview untuk gambar saat itu).
+export const FALLBACK_IMAGE_SETTINGS = { model: 'gpt-image-2', resolution: '1K', quality: 'medium' };
+
 // Batas waktu satu panggilan `claude -p` (keputusan Ay no. 15: 3 menit).
 export const CLAUDE_TIMEOUT_MS = Number(process.env.STORYBOARD_CLAUDE_TIMEOUT_MS || 180_000);

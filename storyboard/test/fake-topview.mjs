@@ -64,6 +64,18 @@ const MODELS = [
     parameterEnums: { aspectRatio: ['9:16', '1:1', '16:9'] },
     inputRoles: [],
   },
+  // A0: GPT Image 2 model gambar `preferred` Topview (1K, medium). Isi enum di sini tiruan, belum disalin dari capabilities asli.
+  ...['text_to_image', 'image_edit'].map((taskType) => ({
+    taskType,
+    mediaType: 'image',
+    model: 'gpt-image-2',
+    displayName: 'GPT Image 2',
+    preferred: true,
+    defaults: { resolution: '1K', quality: 'medium' },
+    requiredParameters: ['aspectRatio', 'quality', 'resolution'],
+    parameterEnums: { aspectRatio: ['auto', '9:16', '1:1', '16:9'], resolution: ['1K', '2K'], quality: ['low', 'medium', 'high'] },
+    inputRoles: taskType === 'image_edit' ? [{ role: 'reference_image', mediaKinds: ['image'], min: 1, max: 16 }] : [],
+  })),
 ];
 
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => from + index);

@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
-import { AUTH_FILE, DATA_DIR, MCP_URL, MCP_SCOPE, REDIRECT_URL } from './config.mjs';
+import { AUTH_FILE, DATA_DIR, FALLBACK_IMAGE_SETTINGS, MCP_URL, MCP_SCOPE, REDIRECT_URL } from './config.mjs';
 import { emit, log } from './bus.mjs';
 
 export class TopviewError extends Error {
@@ -361,7 +361,27 @@ export async function getImageCapabilities(canvasId, { refresh = false } = {}) {
     }),
   };
   capabilityCache.set(canvasId, { at: Date.now(), value });
+  lastImageModels = value.models;
   return value;
+}
+
+let lastImageModels = null;
+
+/**
+ * Model, resolusi, dan kualitas untuk proyek baru: model `preferred` Topview dari daftar
+ * gambar terakhir yang terbaca, dengan nilai bawaan model itu. Proyek baru belum punya
+ * canvas, jadi daftar tidak bisa dibaca saat itu; sebelum pernah terbaca dipakai cadangan.
+ */
+export function newProjectImageSettings() {
+  const entry = lastImageModels?.find((item) => item.preferred);
+  if (!entry) return { ...FALLBACK_IMAGE_SETTINGS };
+  const pick = (key) => {
+    const options = entry.enums[key];
+    if (!options) return null;
+    const wanted = FALLBACK_IMAGE_SETTINGS[key];
+    return entry.defaults[key] ?? (options.includes(wanted) ? wanted : options[0]);
+  };
+  return { model: entry.model, resolution: pick('resolution'), quality: pick('quality') };
 }
 
 // --- Video (RENCANA-VIDEO V2, docs/kontrak-video.md) ---

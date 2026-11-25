@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   DELETED_PROJECTS_DIR,
+  FALLBACK_IMAGE_SETTINGS,
   LEGACY_IMAGES_DIR,
   LEGACY_PROJECT_FILE,
   LEGACY_TRASH_DIR,
@@ -301,7 +302,8 @@ function checkClaudeScenes(scenes) {
   });
 }
 
-export function createProject({ title, template = 'kosong', brief, settings, scenes }) {
+/** `image`: model, resolusi, kualitas bawaan (rute memberi `topview.newProjectImageSettings()`). */
+export function createProject({ title, template = 'kosong', brief, settings, scenes }, image = FALLBACK_IMAGE_SETTINGS) {
   const name = checkTitle(title);
   const fromClaude = template === 'claude';
   if (!fromClaude && !Object.hasOwn(TEMPLATES, template)) throw new InputError('Isi awal proyek tidak dikenal.');
@@ -327,10 +329,10 @@ export function createProject({ title, template = 'kosong', brief, settings, sce
     settings: {
       canvasId: null,
       canvasName: null,
-      model: 'seedream-5.5',
+      model: image.model,
       aspectRatio: '16:9',
-      resolution: '1K',
-      quality: null,
+      resolution: image.resolution,
+      quality: image.quality,
       stylePrompt: content.stylePrompt,
       songDurationSec: null,
       videoModel: null,
