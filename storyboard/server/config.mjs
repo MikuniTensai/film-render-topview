@@ -24,6 +24,8 @@ export const projectDir = (projectId) => path.join(PROJECTS_DIR, projectId);
 export const projectFile = (projectId) => path.join(PROJECTS_DIR, projectId, 'project.json');
 export const imagesDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'images');
 export const trashDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'trash');
+// Gambar aset disalin ke sini, terpisah dari gambar panel, supaya tetap ada walau gambar panelnya dihapus.
+export const assetsDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'assets');
 
 // Tata letak lama (satu proyek langsung di data/), dipindahkan saat server mulai.
 export const LEGACY_PROJECT_FILE = path.join(DATA_DIR, 'project.json');

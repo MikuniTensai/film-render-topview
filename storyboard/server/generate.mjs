@@ -14,7 +14,17 @@ import {
   setPanelJob,
 } from './store.mjs';
 import * as topview from './topview.mjs';
-import { cardSize, composePrompt, findFreeSlot, resolveParameters, validatePrompt } from './plan.mjs';
+import {
+  REFERENCE_SELECTION,
+  assetCharCount,
+  cardSize,
+  composePrompt,
+  findFreeSlot,
+  referenceStatus,
+  resolveParameters,
+  validatePrompt,
+} from './plan.mjs';
+import { refreshProjection } from './asset-topview.mjs';
 
 const POLL_TIMEOUT = 15 * 60_000;
 const POLL_MAX_FAILURES = 5;
@@ -29,26 +39,143 @@ function panelLabel(scene, panel) {
   return `${scene.title} / ${panel.title}`;
 }
 
-/** Menyusun rencana satu panel dari pengaturan proyeknya dan daftar model Topview. */
-function planPanel(projectId, panelId, capabilities) {
+const TEXT_ONLY_REASON = {
+  style: 'Aset Gaya hanya dikirim sebagai teks.',
+  'no-image': 'Aset belum punya gambar, dikirim sebagai teks.',
+  webp: 'Gambar WebP tidak bisa diunggah ke Topview, aset dikirim sebagai teks.',
+};
+const ISSUE_MESSAGE = {
+  'not-mounted': 'belum terpasang di canvas. Pasang ke canvas dulu, atau kirim tanpa acuan.',
+  'no-primary': 'gambar utamanya belum dikirim ke kartu di canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
+  pending: 'menunggu Topview selesai memproses kartunya. Coba lagi sebentar, atau kirim tanpa acuan.',
+};
+
+/**
+ * Aset panel dipilah: acuan yang siap dikirim, aset teks saja, dan aset yang
+ * seharusnya jadi acuan tapi belum siap (kontrak-aset.md bagian 7.4).
+ */
+function sortAssets(project, panel, canvasId) {
+  const references = [];
+  const textOnly = [];
+  const issues = [];
+  for (const id of panel.assetIds) {
+    const asset = project.assets.find((item) => item.id === id);
+    const status = referenceStatus(asset, canvasId);
+    const label = { assetId: asset.id, name: asset.name, kind: asset.kind };
+    if (status === 'ready') {
+      const { nodeId, shortCode } = asset.topview[canvasId];
+      references.push({ ...label, nodeId, shortCode });
+    } else if (TEXT_ONLY_REASON[status]) textOnly.push({ ...label, code: status, reason: TEXT_ONLY_REASON[status] });
+    else issues.push({ ...label, code: status, message: `Aset "${asset.name}" ${ISSUE_MESSAGE[status]}` });
+  }
+  return { references, textOnly, issues };
+}
+
+/**
+ * Menyusun rencana satu panel: model panel atau model proyek (G1, KV1), taskType
+ * dari ada tidaknya acuan (B2), parameter dari pengaturan proyek yang disesuaikan
+ * ke model itu. `withoutReferences` = Ay memilih "kirim tanpa acuan" di dialog.
+ */
+function planPanel(projectId, panelId, capabilities, { withoutReferences = false } = {}) {
   const { project, scene, panel } = findPanel(projectId, panelId);
-  const capability = capabilities.models.find((item) => item.model === project.settings.model);
-  const prompt = composePrompt(project, scene, panel);
-  const base = { panelId, sceneTitle: scene.title, panelTitle: panel.title, prompt };
+  const canvasId = project.settings.canvasId;
+  const modelId = panel.model || project.settings.model;
+  const modelSource = panel.model ? 'panel' : 'project';
+  const capability = capabilities.models.find((item) => item.model === modelId);
+  const assets = panel.assetIds
+    .map((id) => project.assets.find((asset) => asset.id === id))
+    .map(({ id, kind, name }) => ({ id, kind, name }));
+  const sorted = sortAssets(project, panel, canvasId);
+  const wantsReferences = sorted.references.length + sorted.issues.length > 0;
+  const base = {
+    panelId,
+    sceneTitle: scene.title,
+    panelTitle: panel.title,
+    assets,
+    modelSource,
+    textOnlyAssets: sorted.textOnly,
+    referenceIssues: sorted.issues,
+    withoutReferences: Boolean(withoutReferences && wantsReferences),
+    canSendWithoutReferences: false,
+  };
+  const problems = [];
+
   if (!capability) {
+    const where = modelSource === 'panel' ? 'Pilih model lain di panel ini.' : 'Pilih model lain di Pengaturan.';
+    const prompt = composePrompt(project, scene, panel);
     return {
       ...base,
-      modelName: project.settings.model,
+      prompt,
+      assetChars: assetCharCount(project, panel),
+      modelName: modelId,
+      taskType: null,
+      references: [],
+      inputs: [],
       parameters: {},
       notes: [],
-      problems: [`Model "${project.settings.model}" tidak ada di daftar Topview. Pilih model lain di Pengaturan.`],
+      problems: [`Model "${modelId}" tidak ada di daftar Topview. ${where}`],
     };
   }
-  const resolved = resolveParameters(capability, project.settings, panel);
-  const promptProblem = validatePrompt(panel, prompt);
-  if (promptProblem) resolved.problems.push(promptProblem);
-  if (hasActiveJob(panel)) resolved.problems.push('Panel ini masih membuat gambar.');
-  return { ...base, model: capability.model, modelName: capability.displayName, ...resolved };
+
+  let references = [];
+  if (wantsReferences && !withoutReferences) {
+    const role = capability.tasks.image_edit?.roles.find((item) => item.role === 'reference_image');
+    base.canSendWithoutReferences = true;
+    if (!role) {
+      problems.push(`${capability.displayName} tidak menerima gambar acuan. Kirim tanpa acuan (aset dikirim sebagai teks), atau pilih model lain.`);
+    } else {
+      for (const issue of sorted.issues) problems.push(issue.message);
+      references = sorted.references;
+      if (references.length > role.max) {
+        problems.push(`Panel ini punya ${references.length} acuan gambar, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset visual di panel ini.`);
+      }
+    }
+  }
+
+  const taskType = references.length ? 'image_edit' : 'text_to_image';
+  const task = capability.tasks[taskType];
+  const mentions = new Map(references.map((item) => [item.assetId, item.shortCode]));
+  const prompt = composePrompt(project, scene, panel, mentions);
+  const assetChars = assetCharCount(project, panel, mentions);
+  const inputs = references.map((item) => ({
+    role: 'reference_image',
+    source: { kind: 'canvas_node', nodeId: item.nodeId, ...(REFERENCE_SELECTION[item.kind] ? { selection: REFERENCE_SELECTION[item.kind] } : {}) },
+    mention: { shortCode: item.shortCode },
+  }));
+
+  let resolved = { parameters: {}, notes: [], problems: [] };
+  if (task) resolved = resolveParameters({ displayName: capability.displayName, ...task }, project.settings, panel);
+  else problems.push(`${capability.displayName} tidak bisa membuat gambar tanpa acuan. Pilih model lain.`);
+  const promptProblem = validatePrompt(panel, prompt, assetChars);
+  if (promptProblem) problems.push(promptProblem);
+  if (hasActiveJob(panel)) problems.push('Panel ini masih membuat gambar.');
+  return {
+    ...base,
+    prompt,
+    assetChars,
+    model: capability.model,
+    modelName: capability.displayName,
+    taskType,
+    references,
+    inputs,
+    parameters: resolved.parameters,
+    notes: resolved.notes,
+    problems: [...resolved.problems, ...problems],
+  };
+}
+
+function checkWithoutReferences(panelIds, value) {
+  if (value === undefined) return new Set();
+  if (!Array.isArray(value) || value.some((id) => !panelIds.includes(id))) {
+    throw new InputError('withoutReferences harus daftar id panel yang ikut dipilih.');
+  }
+  return new Set(value);
+}
+
+/** Status proyeksi kartu aset yang dipakai panel terpilih, dibaca ulang sebelum merencanakan. Hanya baca. */
+async function refreshPanelAssets(project, panelIds) {
+  const assetIds = [...new Set(panelIds.flatMap((id) => findPanel(project.id, id).panel.assetIds))];
+  if (assetIds.length) await refreshProjection(project.id, assetIds, project.settings.canvasId);
 }
 
 function requireCanvas(project) {
@@ -66,20 +193,26 @@ function checkPanelIds(projectId, panelIds) {
 }
 
 /** Rencana + perkiraan kredit, untuk dialog konfirmasi. Tidak mengirim apa pun yang berbayar. */
-export async function previewGeneration(projectId, panelIds) {
+export async function previewGeneration(projectId, panelIds, { withoutReferences } = {}) {
   const project = getProject(projectId);
   checkPanelIds(projectId, panelIds);
+  const textOnly = checkWithoutReferences(panelIds, withoutReferences);
   if (!topview.isConnected()) throw new topview.NotConnectedError();
   const canvasId = requireCanvas(project);
+  await refreshPanelAssets(project, panelIds);
   const capabilities = await topview.getImageCapabilities(canvasId);
-  const items = panelIds.map((id) => planPanel(projectId, id, capabilities));
+  const items = panelIds.map((id) => planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
 
   const estimates = new Map();
   for (const item of items) {
     if (item.problems.length) continue;
-    const key = JSON.stringify([item.model, item.parameters]);
+    const inputImageCount = item.inputs.length;
+    const key = JSON.stringify([item.taskType, item.model, inputImageCount, item.parameters]);
     if (!estimates.has(key)) {
-      estimates.set(key, await topview.estimateImageCredits({ model: item.model, ...item.parameters }));
+      estimates.set(
+        key,
+        await topview.estimateImageCredits({ taskType: item.taskType, model: item.model, inputImageCount, ...item.parameters }),
+      );
     }
     item.estimate = estimates.get(key);
   }
@@ -102,14 +235,16 @@ const queue = [];
 let inFlight = 0;
 let pumping = false;
 
-export async function enqueueGeneration(projectId, panelIds) {
+export async function enqueueGeneration(projectId, panelIds, { withoutReferences } = {}) {
   const project = getProject(projectId);
   checkPanelIds(projectId, panelIds);
+  const textOnly = checkWithoutReferences(panelIds, withoutReferences);
   if (!topview.isConnected()) throw new topview.NotConnectedError();
   const canvasId = requireCanvas(project);
+  await refreshPanelAssets(project, panelIds);
   const capabilities = await topview.getImageCapabilities(canvasId);
 
-  const plans = panelIds.map((id) => planPanel(projectId, id, capabilities));
+  const plans = panelIds.map((id) => planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
   const blocked = plans.find((plan) => plan.problems.length);
   if (blocked) throw new InputError(`${blocked.sceneTitle} / ${blocked.panelTitle}: ${blocked.problems[0]}`);
 
@@ -120,8 +255,11 @@ export async function enqueueGeneration(projectId, panelIds) {
       canvasId,
       model: plan.model,
       modelName: plan.modelName,
+      taskType: plan.taskType,
       parameters: plan.parameters,
       prompt: plan.prompt,
+      inputs: plan.inputs,
+      assetIds: plan.assets.map((asset) => asset.id),
     });
     queue.push(plan.panelId);
   }
@@ -196,10 +334,12 @@ async function submit(panelId, queuedJob) {
     const slot = findFreeSlot(boxes, Math.max(0, project.scenes.indexOf(scene)), size);
     const request = {
       canvasId: job.canvasId,
+      taskType: job.taskType || 'text_to_image',
       model: job.model,
       prompt: job.prompt,
       parameters: job.parameters,
       layout: { ...slot, ...size },
+      inputs: job.inputs,
     };
 
     let capabilities = await topview.getImageCapabilities(job.canvasId);
@@ -210,6 +350,10 @@ async function submit(panelId, queuedJob) {
       if (err.code !== 'CAPABILITY_VERSION_EXPIRED') throw err;
       // Submit pertama ditolak sebelum membuat node, jadi ini niat baru dengan commandId baru.
       capabilities = await topview.getImageCapabilities(job.canvasId, { refresh: true });
+      // Rencana yang sudah dikonfirmasi Ay tidak diganti diam-diam (RENCANA-VIDEO aturan 5).
+      if (!planStillValid(capabilities, request)) {
+        throw new Error('Pilihan model di Topview berubah sejak dialog konfirmasi. Buka dialog generate lagi; tidak ada kredit terpakai.');
+      }
       job = { ...job, commandId: newId('cmd_img') };
       setPanelJob(panelId, job);
       result = await topview.submitImage({ ...request, capabilityVersion: capabilities.capabilityVersion, commandId: job.commandId });
@@ -222,6 +366,14 @@ async function submit(panelId, queuedJob) {
     failJob(panelId, job, 'submit', err);
     return false;
   }
+}
+
+function planStillValid(capabilities, request) {
+  const task = capabilities.models.find((item) => item.model === request.model)?.tasks[request.taskType];
+  if (!task) return false;
+  const role = task.roles.find((item) => item.role === 'reference_image');
+  if (request.inputs?.length && (!role || request.inputs.length > role.max)) return false;
+  return Object.entries(request.parameters).every(([key, value]) => !task.enums[key] || task.enums[key].includes(value));
 }
 
 /** Memantau satu job yang sudah punya nodeId dan taskId sampai gambarnya tersimpan. */
@@ -307,8 +459,11 @@ async function download(panelId, runningJob) {
       bytes: bytes.length,
       model: job.model,
       modelName: job.modelName,
+      taskType: job.taskType || 'text_to_image',
       parameters: job.parameters,
       prompt: job.prompt,
+      assetIds: job.assetIds || [],
+      referenceNodeIds: (job.inputs || []).map((input) => input.source.nodeId),
       canvasId: job.canvasId,
       nodeId: job.nodeId,
       taskId: job.taskId,

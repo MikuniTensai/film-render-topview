@@ -17,12 +17,15 @@ import { SceneView } from './scene-view.js';
 import { GalleryView } from './gallery-view.js';
 import { SettingsView } from './settings-view.js';
 import { LogView } from './log-view.js';
+import { AssetTree, AssetView } from './aset-view.js';
 import { DialogHost } from './dialogs.js';
 import { APP_NAME, Notices, PlainTopbar, ProjectShell } from './kerangka.js';
 
+// `tree`: kolom kiri tab itu; tanpa isian kolom kiri adalah DAFTAR SCENE.
 const TABS = {
   scene: { label: 'Scene', view: SceneView },
   galeri: { label: 'Galeri', view: GalleryView },
+  aset: { label: 'Aset', view: AssetView, tree: AssetTree },
   pengaturan: { label: 'Pengaturan', view: SettingsView },
   log: { label: 'Log', view: LogView },
 };

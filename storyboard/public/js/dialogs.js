@@ -16,6 +16,7 @@ import {
 import { ConfirmDialog, Dialog, formatCredit, formatTime, parametersLabel } from './ui.js';
 import { Icon } from './icons.js';
 import { ClaudeWriteDialog } from './claude-view.js';
+import { AddAssetDialog, AssetGalleryDialog, GenerateAssets, MakeAssetDialog, PickAssetsDialog, makeAsset } from './aset-view.js';
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -25,16 +26,25 @@ function GenerateDialog({ panelIds }) {
   const [plan, setPlan] = useState(null);
   const [error, setError] = useState(null);
   const [sending, setSending] = useState(false);
+  // Panel yang Ay pilih "kirim tanpa acuan"; `round` naik saat aset baru dipasang, supaya preview diulang.
+  const [without, setWithout] = useState([]);
+  const [round, setRound] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    previewGeneration(panelIds)
+    setError(null);
+    // Rencana lama dibuang dulu supaya tombol Generate tidak mengirim pilihan yang belum dihitung ulang.
+    setPlan(null);
+    previewGeneration(panelIds, without)
       .then((data) => !cancelled && setPlan(data))
       .catch((err) => !cancelled && setError(err));
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [without, round]);
+
+  const toggleWithout = (panelId) =>
+    setWithout((list) => (list.includes(panelId) ? list.filter((id) => id !== panelId) : [...list, panelId]));
 
   const ready = plan ? plan.items.filter((item) => !item.problems.length) : [];
   const enough = plan ? plan.balance >= plan.total : false;
@@ -43,7 +53,8 @@ function GenerateDialog({ panelIds }) {
   const send = async () => {
     setSending(true);
     try {
-      await startGeneration(ready.map((item) => item.panelId));
+      const ids = ready.map((item) => item.panelId);
+      await startGeneration(ids, without.filter((id) => ids.includes(id)));
       closeDialog();
     } catch (err) {
       setError(err);
@@ -89,10 +100,30 @@ function GenerateDialog({ panelIds }) {
                         ? null
                         : html`<span class="numeric">${formatCredit(item.estimate)} kredit</span>`}
                     </div>
+                    ${item.problems.map((problem) => html`<p class="plan-problem">Dilewati: ${problem}</p>`)}
                     ${item.problems.length
-                      ? item.problems.map((problem) => html`<p class="plan-problem">Dilewati: ${problem}</p>`)
+                      ? html`<${GenerateAssets} item=${item} onChanged=${() => setRound((n) => n + 1)} />`
+                      : null}
+                    ${(item.canSendWithoutReferences && item.problems.length) || item.withoutReferences
+                      ? html`
+                          <div class="button-row">
+                            <button type="button" class="button" onClick=${() => toggleWithout(item.panelId)}>
+                              ${item.withoutReferences ? 'Kirim dengan gambar acuan' : 'Kirim tanpa acuan'}
+                            </button>
+                          </div>
+                          ${item.withoutReferences
+                            ? null
+                            : html`<p class="meta">Tanpa acuan, deskripsi aset tetap ikut prompt tapi gambarnya tidak dikirim.</p>`}
+                        `
+                      : null}
+                    ${item.problems.length
+                      ? null
                       : html`
-                          <p class="meta">${item.modelName} · ${parametersLabel(item.parameters)}</p>
+                          <p class="meta">
+                            ${item.modelName}${item.modelSource === 'panel' ? ' (model panel)' : ''} ·
+                            ${' '}${parametersLabel(item.parameters)}${item.withoutReferences ? ' · tanpa gambar acuan' : ''}
+                          </p>
+                          <${GenerateAssets} item=${item} onChanged=${() => setRound((n) => n + 1)} />
                           <details>
                             <summary>Lihat prompt yang dikirim</summary>
                             <pre class="plan-prompt">${item.prompt}</pre>
@@ -204,6 +235,9 @@ function ImageDialog({ panelId, imageId }) {
                   <${Icon} name="push-pin" />Jadikan gambar aktif
                 </button>`}
             <a class="button" href=${projectHref('scene')} onClick=${openScene}><${Icon} name="film-slate" />Buka scene</a>
+            <button type="button" class="button" onClick=${() => makeAsset(panel.id, image.id)}>
+              <${Icon} name="stack" />Jadikan aset
+            </button>
             <a class="button" href=${imageUrl(image)} target="_blank" rel="noopener">
               <${Icon} name="arrow-square-out" />Buka berkas asli
             </a>
@@ -225,6 +259,12 @@ export function DialogHost() {
   if (dialog.type === 'claude-write') {
     return html`<${ClaudeWriteDialog} sceneId=${dialog.sceneId} showJob=${Boolean(dialog.showJob)} />`;
   }
+  if (dialog.type === 'asset-add') return html`<${AddAssetDialog} kind=${dialog.kind} />`;
+  if (dialog.type === 'asset-make') {
+    return html`<${MakeAssetDialog} key=${dialog.imageId} panelId=${dialog.panelId} imageId=${dialog.imageId} />`;
+  }
+  if (dialog.type === 'asset-gallery') return html`<${AssetGalleryDialog} key=${dialog.assetId} assetId=${dialog.assetId} />`;
+  if (dialog.type === 'asset-pick') return html`<${PickAssetsDialog} key=${dialog.panelId} panelId=${dialog.panelId} />`;
   if (dialog.type === 'confirm') {
     return html`<${ConfirmDialog}
       key=${dialog.title}

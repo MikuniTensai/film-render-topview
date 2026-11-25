@@ -8,6 +8,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 export const DOWNLOAD_HOST = 'https://unduhan.test';
+// Alamat PUT bertanda tangan dari prepare_topview_canvas_media_upload. Tes menjawabnya lewat `fake.handlePut`.
+export const UPLOAD_HOST = 'https://unggah.test';
 
 const structured = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data });
 const jsonText = (data) => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
@@ -25,6 +27,33 @@ const MODELS = [
     parameterEnums: { aspectRatio: ['auto', '9:16', '1:1', '16:9'], resolution: ['1K', '2K'] },
     inputRoles: [],
   },
+  // A0 (Nisa, 2026-11-25): Seedream 5.5 mendukung image_edit dengan reference_image 1 sampai 16.
+  {
+    taskType: 'image_edit',
+    mediaType: 'image',
+    model: 'seedream-5.5',
+    displayName: 'Seedream 5.5',
+    defaults: { resolution: '1K' },
+    requiredParameters: ['aspectRatio'],
+    parameterEnums: {
+      aspectRatio: ['auto', '9:16', '3:4', '2:3', '1:1', '3:2', '4:3', '16:9', '21:9'],
+      resolution: ['1K', '2K'],
+    },
+    inputRoles: [{ role: 'reference_image', mediaKinds: ['image'], min: 1, max: 16 }],
+  },
+  // storyboard_to_video juga mediaType image; tidak boleh muncul sebagai model panel.
+  {
+    taskType: 'storyboard_to_video',
+    mediaType: 'image',
+    model: 'gpt-image-2',
+    displayName: 'GPT Image 2',
+    generationKind: 'scene_storyboard',
+    defaults: {},
+    requiredParameters: [],
+    parameterEnums: {},
+    inputRoles: [{ role: 'reference_image', mediaKinds: ['image'], min: 0, max: 16 }],
+  },
+  // Model tanpa image_edit, untuk uji "model tidak menerima acuan".
   {
     taskType: 'text_to_image',
     mediaType: 'image',
@@ -49,7 +78,48 @@ export async function startFakeTopview() {
     downloadFailuresLeft: 0,
     pollsUntilDone: 2, // jumlah refresh sampai task selesai
     authHeaders: [],
+    models: structuredClone(MODELS), // tes boleh mengubah batas acuan
+    assetProjection: 'projected', // status kartu aset baru; 'pending_projection' untuk uji menunggu
+    uploads: 0,
+    putKeys: new Set(), // objectKey yang PUT-nya berhasil
+    putFailuresLeft: 0,
   };
+
+  const findNode = (nodeId) => state.nodes.find((node) => node.id === nodeId);
+  const SHORT_PREFIX = { character: 'chr', object: 'obj', environment: 'env', style: 'sty', custom: 'cus', product: 'prd' };
+
+  /** Jawaban untuk PUT ke UPLOAD_HOST (dipanggil dari fetch tiruan di tes). */
+  function handlePut(url, init = {}) {
+    const key = new URL(url).searchParams.get('key');
+    if (init.method !== 'PUT' || !key) return new Response('', { status: 405 });
+    if (state.putFailuresLeft > 0) {
+      state.putFailuresLeft -= 1;
+      return new Response('', { status: 503 });
+    }
+    state.putKeys.add(key);
+    return new Response('', { status: 200 });
+  }
+
+  // Aturan reference-resolution.md: input bertipe canvas_node, jumlah sesuai role,
+  // dan tiap <<@shortCode>> di prompt punya input dengan mention yang sama.
+  function checkInputs(entry, args) {
+    const inputs = args.inputs || [];
+    const roles = entry.inputRoles || [];
+    if (!roles.length) return inputs.length ? 'inputs tidak diterima task ini' : null;
+    for (const role of roles) {
+      const count = inputs.filter((input) => input.role === role.role).length;
+      if (count < role.min || count > role.max) return `jumlah ${role.role} ${count} di luar ${role.min}..${role.max}`;
+    }
+    for (const input of inputs) {
+      if (!roles.some((role) => role.role === input.role)) return `role ${input.role} tidak dikenal`;
+      if (input.source?.kind !== 'canvas_node' || !findNode(input.source.nodeId)) return 'source bukan canvas_node yang ada';
+      if (input.mention && findNode(input.source.nodeId).shortCode !== input.mention.shortCode) return 'shortCode tidak cocok';
+    }
+    const tokens = [...args.prompt.matchAll(/<<@([^>]+)>>/g)].map((match) => match[1]).sort();
+    const mentions = inputs.map((input) => input.mention?.shortCode).filter(Boolean).sort();
+    if (JSON.stringify(tokens) !== JSON.stringify(mentions)) return 'token <<@...>> tidak cocok dengan inputs';
+    return null;
+  }
 
   function handleTool(name, args) {
     state.calls.push({ name, args });
@@ -57,12 +127,91 @@ export async function startFakeTopview() {
       case 'topview_get_credit':
         return jsonText({ code: '200', message: 'Success', result: { remainCredit: state.credit, expiredTime: null } });
       case 'topview_estimate_task_credits': {
-        const credits = args.req.resolution === '2K' ? 0.3 : 0.2;
+        const credits = args.req.taskType === 'image_edit' ? 0.4 : args.req.resolution === '2K' ? 0.3 : 0.2;
         return jsonText({
           code: '200',
           message: 'Success',
-          result: { taskType: 'text_to_image', billingMode: 'estimated', estimatedCredits: credits, estimatedPayableCredits: credits, count: 1 },
+          result: { taskType: args.req.taskType, billingMode: 'estimated', estimatedCredits: credits, estimatedPayableCredits: credits, count: 1 },
         });
+      }
+      case 'create_topview_canvas_asset_node': {
+        if (!SHORT_PREFIX[args.assetKind] || !args.title || args.height !== undefined) {
+          return failure('errorCode=PARAMETER_VALIDATION_FAILED message="assetKind/title/height" retryable=false');
+        }
+        const count = state.nodes.filter((node) => node.type === 'asset').length + 1;
+        const node = {
+          id: `node_asset_${count}`,
+          type: 'asset',
+          parentId: null,
+          x: args.x,
+          y: args.y,
+          // Tinggi dihitung server dan berbeda per jenis kartu.
+          width: 320,
+          height: args.assetKind === 'character' ? 460 : 380,
+          assetKind: args.assetKind,
+          title: args.title,
+          description: args.description,
+          mentionName: args.mentionName,
+          consistencyStatus: state.assetProjection,
+          code: `${SHORT_PREFIX[args.assetKind]}_${count}`,
+        };
+        node.shortCode = node.consistencyStatus === 'projected' ? node.code : undefined;
+        state.nodes.push(node);
+        return structured({
+          status: 'created',
+          nodeId: node.id,
+          shortCode: node.shortCode,
+          mentionToken: node.shortCode ? `@${node.shortCode}` : undefined,
+          consistencyStatus: node.consistencyStatus,
+          revision: state.nodes.length,
+          x: node.x,
+          y: node.y,
+          width: node.width,
+          height: node.height,
+        });
+      }
+      case 'update_topview_canvas_asset_node': {
+        const node = findNode(args.nodeId);
+        if (node?.type !== 'asset') return failure('errorCode=NOT_AN_ASSET_NODE message="Bukan kartu aset" retryable=false');
+        const children = args.patch.primaryReferenceIds || [];
+        if (children.some((id) => findNode(id)?.parentId !== node.id)) {
+          return failure('errorCode=PARAMETER_VALIDATION_FAILED message="primaryReferenceIds harus anak kartu" retryable=false');
+        }
+        Object.assign(node, args.patch);
+        return structured({ status: 'updated', nodeId: node.id, revision: state.nodes.length });
+      }
+      case 'get_topview_canvas_node_details':
+        return structured({
+          nodeDetails: args.nodeIds.filter(findNode).map((nodeId) => {
+            const node = findNode(nodeId);
+            return { nodeId, type: node.type, title: node.title, shortCode: node.shortCode, consistencyStatus: node.consistencyStatus };
+          }),
+        });
+      case 'prepare_topview_canvas_media_upload': {
+        const ext = /\.(png|jpe?g)$/i.exec(args.fileName || '')?.[1];
+        if (!ext || !(args.fileSize > 0)) return failure('errorCode=UNSUPPORTED_MEDIA message="Hanya JPG/PNG" retryable=false');
+        state.uploads += 1;
+        const objectKey = `canvas/upload/${state.uploads}.${ext.toLowerCase()}`;
+        return structured({
+          uploadUrl: `${UPLOAD_HOST}/put?key=${encodeURIComponent(objectKey)}&X-Amz-Signature=rahasia-unggah`,
+          requiredHeaders: { 'x-amz-acl': 'private' },
+          objectKey,
+        });
+      }
+      case 'create_topview_canvas_media_node': {
+        if (!state.putKeys.has(args.url)) return failure('errorCode=MEDIA_NOT_FOUND message="Berkas belum diunggah" retryable=false');
+        const node = { id: `node_media_${state.nodes.length + 1}`, type: 'image', parentId: null, x: args.x, y: args.y, width: 480, height: 270 };
+        state.nodes.push(node);
+        return structured({ status: 'created', nodeId: node.id, revision: state.nodes.length });
+      }
+      case 'set_topview_canvas_node_parent': {
+        const node = findNode(args.nodeId);
+        const parent = args.parentId ? findNode(args.parentId) : null;
+        if (!node || (args.parentId && parent?.type !== 'asset')) {
+          return failure('errorCode=INVALID_PARENT message="parentId must reference an asset node." retryable=false');
+        }
+        Object.assign(node, { parentId: args.parentId, x: args.x, y: args.y });
+        return structured({ status: 'updated', nodeId: node.id, revision: state.nodes.length });
       }
       case 'list_topview_canvases':
         return structured({ canvases: state.canvases, hasMore: false });
@@ -73,13 +222,26 @@ export async function startFakeTopview() {
       }
       case 'open_topview_canvas':
         return structured({ canvasId: args.canvasId, webLink: `https://www.topview.ai/canvas/${args.canvasId}` });
-      case 'get_topview_canvas_generation_capabilities':
-        return structured({ canvasId: args.canvasId, capabilityVersion: state.capabilityVersion, capabilities: MODELS });
+      case 'get_topview_canvas_generation_capabilities': {
+        const wanted = args.taskTypes || (args.taskType ? [args.taskType] : null);
+        const capabilities = state.models.filter(
+          (item) => item.mediaType === args.mediaType && (!wanted || wanted.includes(item.taskType)),
+        );
+        return structured({ canvasId: args.canvasId, capabilityVersion: state.capabilityVersion, capabilities });
+      }
       case 'get_topview_canvas_state':
         return structured({
           canvasId: args.canvasId,
           revision: state.nodes.length,
-          nodes: state.nodes.map((node) => ({ ...node, type: 'image', parentId: null })),
+          nodes: state.nodes.map(({ id, x, y, width, height, type, parentId }) => ({
+            id,
+            x,
+            y,
+            width,
+            height,
+            type: type || 'image',
+            parentId: parentId ?? null,
+          })),
         });
       case 'submit_topview_canvas_generation_task': {
         if (args.capabilityVersion !== state.capabilityVersion) {
@@ -87,14 +249,16 @@ export async function startFakeTopview() {
             `errorCode=CAPABILITY_VERSION_EXPIRED message="Capability version expired" canvasId=${args.canvasId} retryable=true nextAction=refetch_capabilities`,
           );
         }
-        const model = MODELS.find((item) => item.model === args.model);
+        const model = state.models.find((item) => item.model === args.model && item.taskType === args.taskType);
         const allowed = model ? Object.keys(model.parameterEnums) : [];
         const bad = Object.entries(args.parameters || {}).find(
           ([key, value]) => !allowed.includes(key) || !model.parameterEnums[key].includes(value),
         );
         if (!model || bad || !args.prompt || !args.commandId || args.expectedRevision !== undefined) {
-          return failure(`errorCode=PARAMETER_VALIDATION_FAILED message="Parameter tidak valid: ${bad ? bad[0] : 'model/prompt/commandId'}" retryable=false`);
+          return failure(`errorCode=PARAMETER_VALIDATION_FAILED message="Parameter tidak valid: ${bad ? bad[0] : 'model/taskType/prompt/commandId'}" retryable=false`);
         }
+        const inputProblem = checkInputs(model, args);
+        if (inputProblem) return failure(`errorCode=PARAMETER_VALIDATION_FAILED message="inputs: ${inputProblem}" retryable=false`);
         const known = state.commands.get(args.commandId);
         if (known) return structured({ status: 'running', ...known, commandId: args.commandId });
         const nodeId = `node_gen_${state.nodes.length + 1}`;
@@ -161,6 +325,7 @@ export async function startFakeTopview() {
   return {
     state,
     url: `http://127.0.0.1:${httpServer.address().port}/mcp`,
+    handlePut,
     callsTo: (name) => state.calls.filter((call) => call.name === name),
     close: () =>
       new Promise((resolve) => {

@@ -209,6 +209,7 @@ export function conform(value, schema) {
     const text = value.trim();
     if (schema.minLength !== undefined && text.length < schema.minLength) return null;
     if (schema.maxLength !== undefined && text.length > schema.maxLength) return null;
+    if (schema.enum && !schema.enum.includes(text)) return null;
     return text;
   }
   if (schema.type === 'integer') {

@@ -1,6 +1,8 @@
 // Schema keluaran, validasi jawaban survei, dan teks prompt untuk Claude.
 // Kontrak: docs/kontrak-claude.md bagian 4.2, 4.4, dan 6.
 import {
+  ASSET_KINDS,
+  ASSET_LIMITS,
   InputError,
   MAX_CLAUDE_SCENES,
   SCENE_FIELDS,
@@ -180,5 +182,99 @@ export function scenePrompt({ project, sceneId, fields, instruction }) {
       'Arahan tambahan:',
       orEmpty(instruction),
     ]),
+  ].join('\n');
+}
+
+// ---------- Aset (docs/kontrak-aset.md bagian 5) ----------
+
+export const MAX_ASSET_PROPOSALS = 20;
+
+const assetItemSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['kind', 'name', 'description'],
+  properties: {
+    kind: { type: 'string', enum: [...ASSET_KINDS] },
+    name: text(ASSET_LIMITS.name, 1),
+    description: text(ASSET_LIMITS.description),
+  },
+};
+
+export const ASSET_PROPOSAL_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['assets'],
+  properties: { assets: { type: 'array', minItems: 1, maxItems: MAX_ASSET_PROPOSALS, items: assetItemSchema } },
+};
+
+export const ASSET_DESCRIPTION_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['description'],
+  properties: { description: text(ASSET_LIMITS.description, 1) },
+};
+
+/** Validasi permintaan aset dari Claude: hanya `instruction` (maks 1000). */
+export function checkAssetInstruction(body) {
+  const { instruction = '' } = body;
+  if (typeof instruction !== 'string' || instruction.length > INSTRUCTION_MAX) {
+    throw new InputError(`Arahan tambahan maksimal ${INSTRUCTION_MAX} karakter.`);
+  }
+  return instruction;
+}
+
+const DESCRIPTION_RULE =
+  'description dalam bahasa Inggris, maksimal 600 karakter, karena ditambahkan apa adanya ke prompt gambar: ' +
+  'hanya ciri yang terlihat (wajah, rambut, pakaian, bahan, bentuk, warna, cahaya), tanpa nama orang, merek, atau teks di gambar.';
+
+/** Bahan proyek untuk aset: brief, gaya, scene beserta prompt panelnya, dan aset yang sudah ada. */
+function assetMaterial(project, { targetId = null, instruction }) {
+  const brief = project.brief;
+  const scenes = project.scenes.flatMap((scene, i) => [
+    `--- Scene ${String(i + 1).padStart(2, '0')} ---`,
+    `Judul: ${orEmpty(scene.title)}`,
+    `Konsep: ${orEmpty(scene.concept)}`,
+    `Lirik: ${orEmpty(scene.lyrics)}`,
+    `Catatan adegan: ${orEmpty(scene.note)}`,
+    `Gaya khusus: ${orEmpty(scene.styleOverride)}`,
+    ...scene.panels.map((panel) => `Prompt panel "${panel.title}": ${orEmpty(panel.prompt)}`),
+  ]);
+  const assets = project.assets.map(
+    (asset) => `- [${asset.kind}] ${asset.name}${asset.id === targetId ? ' (ASET SASARAN)' : ''}: ${orEmpty(asset.description)}`,
+  );
+  return bahan([
+    `Nama proyek: ${project.title}`,
+    `Jenis video: ${videoTypeText(brief)}`,
+    ...(brief ? ['Cerita dan suasana:', orEmpty(brief.story), 'Lirik atau naskah lengkap:', orEmpty(brief.source)] : []),
+    'Gaya visual default proyek:',
+    orEmpty(project.settings.stylePrompt),
+    ...scenes,
+    'Aset yang sudah ada:',
+    ...(assets.length ? assets : ['(belum ada)']),
+    'Arahan tambahan:',
+    orEmpty(instruction),
+  ]);
+}
+
+export function assetProposalPrompt(project, instruction) {
+  return [
+    `Usulkan aset yang dipakai ulang di banyak panel (1 sampai ${MAX_ASSET_PROPOSALS}), hanya dari bahan. Tiap aset:`,
+    '- kind: character (orang atau tokoh), prop (benda), environment (tempat), style (gaya visual), atau custom (lainnya);',
+    '- name: kode atau sebutan yang dipakai di bahan (misalnya kode member). Jangan mengarang nama orang;',
+    `- ${DESCRIPTION_RULE}`,
+    'Untuk style, description berisi gaya visual yang berlaku di banyak scene. Jangan mengusulkan aset yang sudah ada.',
+    'Kata dalam lirik dipakai sebagai kata biasa, bukan nama aset, kecuali bahan menyebutnya sebagai benda atau tokoh.',
+    '',
+    assetMaterial(project, { instruction }),
+  ].join('\n');
+}
+
+export function assetDescriptionPrompt(project, asset, instruction) {
+  return [
+    `Tulis description untuk aset yang ditandai ASET SASARAN di daftar aset (kategori ${asset.kind}), berdasarkan bahan.`,
+    `- ${DESCRIPTION_RULE}`,
+    'Aset lain dan scene hanya konteks. Bila arahan tambahan ada, ikuti selama tidak bertentangan dengan aturan.',
+    '',
+    assetMaterial(project, { targetId: asset.id, instruction }),
   ].join('\n');
 }

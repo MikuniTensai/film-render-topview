@@ -9,6 +9,7 @@ import {
   LEGACY_TRASH_DIR,
   PROJECTS_DIR,
   PROJECT_ID_PATTERN,
+  assetsDir,
   imagesDir,
   projectDir,
   projectFile,
@@ -45,7 +46,15 @@ export class ConflictError extends Error {
   }
 }
 
-export const PROJECT_VERSION = 3;
+/** 413 (berkas terlalu besar) dan 415 (jenis berkas ditolak) untuk unggah gambar aset. */
+export class UploadError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const PROJECT_VERSION = 4;
 
 // Isian teks scene yang bisa ditulis Claude, dengan batas panjangnya.
 export const SCENE_LIMITS = { title: 120, concept: 2000, lyrics: 4000, note: 2000, styleOverride: 2000 };
@@ -92,6 +101,7 @@ export function loadProjects() {
     }
     fs.mkdirSync(imagesDir(project.id), { recursive: true });
     fs.mkdirSync(trashDir(project.id), { recursive: true });
+    fs.mkdirSync(assetsDir(project.id), { recursive: true });
     projects.set(project.id, project);
     const recovered = recoverInterruptedJobs(project);
     if (upgraded || recovered) persist(project);
@@ -127,14 +137,16 @@ function upgradeProject(project, id, file) {
   project.createdAt ??= modifiedAt;
   project.updatedAt ??= modifiedAt;
   project.brief ??= null;
+  project.assets ??= [];
   for (const scene of project.scenes) normalizeScene(scene);
   return true;
 }
 
-// Field versi 3 untuk scene dari versi lama atau dari template.
+// Field versi 3 (scene) dan 4 (panel) dari versi lama atau dari template.
 function normalizeScene(scene) {
   scene.concept ??= '';
   scene.draft ??= null;
+  for (const panel of scene.panels) panel.assetIds ??= [];
   return scene;
 }
 
@@ -314,9 +326,11 @@ export function createProject({ title, template = 'kosong', brief, settings, sce
       ...overrides,
     },
     scenes: content.scenes.map(normalizeScene),
+    assets: [],
   };
   fs.mkdirSync(imagesDir(project.id), { recursive: true });
   fs.mkdirSync(trashDir(project.id), { recursive: true });
+  fs.mkdirSync(assetsDir(project.id), { recursive: true });
   projects.set(project.id, project);
   persist(project);
   const label = fromClaude ? 'daftar scene dari Claude' : TEMPLATES[template].label.toLowerCase();
@@ -488,6 +502,7 @@ export function addPanel(projectId, sceneId) {
     images: [],
     activeImageId: null,
     job: null,
+    assetIds: [],
   };
   scene.panels.push(panel);
   structureChanged(project);
@@ -496,7 +511,13 @@ export function addPanel(projectId, sceneId) {
 
 export function updatePanel(projectId, panelId, patch) {
   const { project, panel } = findPanel(projectId, panelId);
-  Object.assign(panel, pickStrings(patch, ['title', 'prompt', 'aspectRatio'], { title: 120, prompt: 3500 }));
+  const assetIds = 'assetIds' in patch ? checkPanelAssetIds(project, patch.assetIds) : null;
+  const fields = pickStrings(patch, ['title', 'prompt', 'aspectRatio', 'model'], { title: 120, prompt: 3500, model: 160 });
+  // Model panel (G1): tidak ada, null, atau kosong = ikut model proyek. Field ini resmi masuk skema di v5 (V1).
+  // Keberadaannya di Topview diperiksa saat preview, bukan di sini.
+  if ('model' in fields) fields.model = fields.model?.trim() || null;
+  Object.assign(panel, fields);
+  if (assetIds) panel.assetIds = assetIds;
   if ('activeImageId' in patch) {
     if (!panel.images.some((image) => image.id === patch.activeImageId)) throw new NotFoundError('Gambar');
     panel.activeImageId = patch.activeImageId;
@@ -530,9 +551,9 @@ export async function deleteImage(projectId, panelId, imageId) {
 }
 
 // Gambar dibuat dengan kredit, jadi "hapus" hanya memindahkannya ke folder trash proyek.
-async function trashImages(project, images) {
+async function trashImages(project, images, dir = imagesDir(project.id)) {
   for (const image of images) {
-    const from = path.join(imagesDir(project.id), image.file);
+    const from = path.join(dir, image.file);
     const to = path.join(trashDir(project.id), image.file);
     try {
       await fsp.rename(from, to);
@@ -642,4 +663,253 @@ export function applyDrafts(projectId, items) {
   save(project);
   for (const { scene } of plans) emitDraft(project, scene);
   return plans.map(({ scene }) => sceneText(scene));
+}
+
+// ---------- Aset proyek (skema versi 4, docs/kontrak-aset.md) ----------
+
+export const ASSET_KINDS = ['style', 'character', 'prop', 'environment', 'custom'];
+export const ASSET_LIMITS = { name: 80, description: 600, prompt: 3500 };
+export const MAX_ASSETS = 100;
+export const MAX_ASSET_IMAGES = 12;
+export const MAX_PANEL_ASSETS = 8;
+export const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+const ASSET_FIELDS = ['kind', 'name', 'description', 'prompt'];
+const EXTENSION_MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
+
+export function findAsset(projectId, assetId) {
+  const project = getProject(projectId);
+  const asset = project.assets.find((item) => item.id === assetId);
+  if (!asset) throw new NotFoundError('Aset');
+  return { project, asset };
+}
+
+// Hanya aset yang berubah yang dikirim, bukan seluruh proyek (pola emitPanel).
+function assetChanged(project, asset) {
+  asset.updatedAt = new Date().toISOString();
+  save(project);
+  emit('asset', { projectId: project.id, id: asset.id, asset });
+  return asset;
+}
+
+function checkAssetFields(input, allowed) {
+  const extra = Object.keys(input).filter((key) => !allowed.includes(key));
+  if (extra.length) throw new InputError(`Isian aset tidak dikenal: ${extra.join(', ')}.`);
+  const out = {};
+  if ('kind' in input) {
+    if (!ASSET_KINDS.includes(input.kind)) throw new InputError(`Kategori aset harus salah satu dari ${ASSET_KINDS.join(', ')}.`);
+    out.kind = input.kind;
+  }
+  if ('name' in input) {
+    const name = typeof input.name === 'string' ? input.name.trim() : input.name;
+    out.name = checkText(name, 'name', ASSET_LIMITS.name, { required: true });
+  }
+  for (const key of ['description', 'prompt']) {
+    if (key in input) out[key] = checkText(input[key], key, ASSET_LIMITS[key]);
+  }
+  return out;
+}
+
+function checkPanelAssetIds(project, value) {
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string') || new Set(value).size !== value.length) {
+    throw new InputError('assetIds harus daftar id aset tanpa duplikat.');
+  }
+  if (value.length > MAX_PANEL_ASSETS) throw new InputError(`Maksimal ${MAX_PANEL_ASSETS} aset per panel.`);
+  const unknown = value.filter((id) => !project.assets.some((asset) => asset.id === id));
+  if (unknown.length) throw new InputError(`Aset tidak ada di proyek ini: ${unknown.join(', ')}.`);
+  return [...value];
+}
+
+function checkImageRoom(asset) {
+  if (asset.images.length >= MAX_ASSET_IMAGES) throw new InputError(`Maksimal ${MAX_ASSET_IMAGES} gambar per aset.`);
+}
+
+function pushAssetImage(asset, image) {
+  asset.images.push({ ...image, createdAt: new Date().toISOString() });
+  asset.activeImageId ??= image.id;
+}
+
+/** Gambar panel disalin (bukan dipindah), jadi aset tetap utuh bila gambar panelnya dihapus. */
+async function copyPanelImage(project, asset, from) {
+  checkObject(from, 'fromImage');
+  const { panel } = findPanel(project.id, from.panelId);
+  const image = panel.images.find((item) => item.id === from.imageId);
+  if (!image) throw new NotFoundError('Gambar');
+  const extension = path.extname(image.file).slice(1).toLowerCase();
+  if (!EXTENSION_MIME[extension]) throw new InputError('Berkas gambar panel ini bukan PNG, JPEG, atau WebP.');
+  const id = newId('ai');
+  const file = `${id}.${extension}`;
+  const target = path.join(assetsDir(project.id), file);
+  await fsp.mkdir(assetsDir(project.id), { recursive: true });
+  try {
+    await fsp.copyFile(path.join(imagesDir(project.id), image.file), target, fs.constants.COPYFILE_EXCL);
+  } catch (err) {
+    if (err.code === 'ENOENT') throw new NotFoundError('Berkas gambar panel');
+    throw err;
+  }
+  const { size } = await fsp.stat(target);
+  pushAssetImage(asset, {
+    id,
+    file,
+    mime: EXTENSION_MIME[extension],
+    bytes: size,
+    source: 'panel',
+    from: { panelId: panel.id, imageId: image.id },
+    originalName: null,
+  });
+}
+
+/** Membuat aset. `fromImage: { panelId, imageId }` sekaligus menyalin gambar panel ("Jadikan aset"). */
+export async function createAsset(projectId, input) {
+  const project = getProject(projectId);
+  const { fromImage, ...rest } = checkObject(input, 'aset');
+  const fields = checkAssetFields(rest, ASSET_FIELDS);
+  if (!fields.kind || fields.name === undefined) throw new InputError('Kategori dan nama aset wajib diisi.');
+  if (project.assets.length >= MAX_ASSETS) throw new InputError(`Maksimal ${MAX_ASSETS} aset per proyek.`);
+  const now = new Date().toISOString();
+  const asset = {
+    id: newId('as'),
+    kind: fields.kind,
+    name: fields.name,
+    description: fields.description ?? '',
+    prompt: fields.prompt ?? '',
+    images: [],
+    activeImageId: null,
+    job: null,
+    draft: null,
+    topview: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (fromImage !== undefined) await copyPanelImage(project, asset, fromImage);
+  project.assets.push(asset);
+  log('info', `Aset "${asset.name}" dibuat.`, { projectId });
+  return assetChanged(project, asset);
+}
+
+export function updateAsset(projectId, assetId, patch) {
+  const { project, asset } = findAsset(projectId, assetId);
+  const { activeImageId, ...rest } = checkObject(patch, 'aset');
+  const fields = checkAssetFields(rest, ASSET_FIELDS);
+  if (activeImageId !== undefined && !asset.images.some((image) => image.id === activeImageId)) throw new NotFoundError('Gambar aset');
+  Object.assign(asset, fields);
+  if (activeImageId !== undefined) asset.activeImageId = activeImageId;
+  return assetChanged(project, asset);
+}
+
+/**
+ * Hapus aset. Aset yang dipakai panel butuh `confirm`; dengan konfirmasi id-nya
+ * dilepas dari panel itu. Kartu aset di canvas Topview tidak pernah dihapus (KA2).
+ */
+export async function deleteAsset(projectId, assetId, { confirm = false } = {}) {
+  const { project, asset } = findAsset(projectId, assetId);
+  if (asset.job && asset.job.status !== 'failed') throw new InputError('Aset ini sedang membuat gambar. Tunggu sampai selesai.');
+  const users = project.scenes.flatMap((scene) =>
+    scene.panels
+      .filter((panel) => panel.assetIds.includes(assetId))
+      .map((panel) => ({ sceneId: scene.id, panelId: panel.id, sceneTitle: scene.title, panelTitle: panel.title })),
+  );
+  if (users.length && !confirm) {
+    throw new ConflictError('asset-in-use', 'Aset ini dipakai di panel. Hapus lagi dengan konfirmasi untuk melepasnya dari panel itu.', { panels: users });
+  }
+  for (const scene of project.scenes) {
+    for (const panel of scene.panels) panel.assetIds = panel.assetIds.filter((id) => id !== assetId);
+  }
+  await trashImages(project, asset.images, assetsDir(project.id));
+  project.assets = project.assets.filter((item) => item.id !== assetId);
+  save(project);
+  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId) });
+  log('info', `Aset "${asset.name}" dihapus.`, { projectId });
+}
+
+export async function addAssetImageFromPanel(projectId, assetId, from) {
+  const { project, asset } = findAsset(projectId, assetId);
+  checkImageRoom(asset);
+  await copyPanelImage(project, asset, from);
+  return assetChanged(project, asset);
+}
+
+/** Jenis gambar dari byte awal. Hanya PNG dan JPEG, batas unggah Topview. */
+export function detectUploadType(bytes) {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return { mime: 'image/png', extension: 'png' };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { mime: 'image/jpeg', extension: 'jpg' };
+  return null;
+}
+
+// Nama berkas kiriman hanya teks tampilan. Path berkas selalu buatan server.
+function displayName(name) {
+  if (typeof name !== 'string') return null;
+  const base = name.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return base.slice(0, 120) || null;
+}
+
+export async function addAssetUpload(projectId, assetId, bytes, originalName) {
+  const { project, asset } = findAsset(projectId, assetId);
+  if (!bytes.length) throw new InputError('Berkas kosong.');
+  if (bytes.length > UPLOAD_MAX_BYTES) throw new UploadError(413, `Berkas lebih dari ${UPLOAD_MAX_BYTES / 1024 / 1024} MB.`);
+  const type = detectUploadType(bytes);
+  if (!type) throw new UploadError(415, 'Hanya gambar PNG atau JPEG yang bisa diunggah (batas unggah Topview).');
+  checkImageRoom(asset);
+  const id = newId('ai');
+  const file = `${id}.${type.extension}`;
+  await fsp.mkdir(assetsDir(project.id), { recursive: true });
+  await fsp.writeFile(path.join(assetsDir(project.id), file), bytes, { flag: 'wx' });
+  pushAssetImage(asset, { id, file, mime: type.mime, bytes: bytes.length, source: 'upload', from: null, originalName: displayName(originalName) });
+  return assetChanged(project, asset);
+}
+
+export async function deleteAssetImage(projectId, assetId, imageId) {
+  const { project, asset } = findAsset(projectId, assetId);
+  const image = asset.images.find((item) => item.id === imageId);
+  if (!image) throw new NotFoundError('Gambar aset');
+  await trashImages(project, [image], assetsDir(project.id));
+  asset.images = asset.images.filter((item) => item.id !== imageId);
+  if (asset.activeImageId === imageId) asset.activeImageId = asset.images.length ? asset.images[asset.images.length - 1].id : null;
+  return assetChanged(project, asset);
+}
+
+/**
+ * Menggabungkan `patch` ke pemetaan aset di satu canvas Topview (kontrak-aset.md
+ * bagian 7). Hanya pemetaan yang disimpan; kartu di canvas tidak pernah dihapus.
+ */
+export function setAssetTopview(projectId, assetId, canvasId, patch) {
+  const { project, asset } = findAsset(projectId, assetId);
+  asset.topview[canvasId] = { ...asset.topview[canvasId], ...patch, syncedAt: new Date().toISOString() };
+  return assetChanged(project, asset);
+}
+
+// ---------- Draf deskripsi aset dari Claude (pola draf scene) ----------
+
+export const ASSET_DRAFT_FIELDS = ['description'];
+
+export function setAssetDraft(projectId, assetId, { jobId, instruction, fields }) {
+  const { project, asset } = findAsset(projectId, assetId);
+  asset.draft = { id: newId('df'), jobId, createdAt: new Date().toISOString(), instruction, fields };
+  assetChanged(project, asset);
+  return asset.draft;
+}
+
+/** Terapkan atau buang draf aset. Isian yang berisi hanya diganti bila `confirm[field]` = sha256 teksnya sekarang. */
+export function applyAssetDraft(projectId, assetId, input) {
+  const { project, asset } = findAsset(projectId, assetId);
+  const { draftId, fields } = checkObject(input, 'draf');
+  if (typeof draftId !== 'string') throw new InputError('draftId wajib diisi.');
+  if (!Array.isArray(fields) || new Set(fields).size !== fields.length || fields.some((field) => !ASSET_DRAFT_FIELDS.includes(field))) {
+    throw new InputError('Daftar isian yang diterapkan tidak valid.');
+  }
+  const confirm = input.confirm === undefined ? {} : checkObject(input.confirm, 'confirm');
+  if (asset.draft?.id !== draftId) throw new ConflictError('draft-stale', 'Draf sudah berganti atau sudah dibuang. Muat ulang draf.', { assetIds: [assetId] });
+  const conflicts = [];
+  for (const field of fields) {
+    if (!Object.hasOwn(asset.draft.fields, field)) throw new InputError(`Draf aset ini tidak berisi isian "${field}".`);
+    const current = asset[field] ?? '';
+    if (!current.trim()) continue;
+    if (typeof confirm[field] !== 'string') conflicts.push({ assetId, field, reason: 'filled' });
+    else if (confirm[field] !== sha256(current)) conflicts.push({ assetId, field, reason: 'changed' });
+  }
+  if (conflicts.length) throw new ConflictError('draft-conflict', 'Isian yang sudah berisi butuh konfirmasi sebelum diganti.', { conflicts });
+  for (const field of fields) asset[field] = asset.draft.fields[field];
+  asset.draft = null;
+  return assetChanged(project, asset);
 }

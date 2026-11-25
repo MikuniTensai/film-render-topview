@@ -285,8 +285,9 @@ export async function getCredit() {
   return Number(result?.remainCredit ?? 0);
 }
 
-export async function estimateImageCredits({ model, aspectRatio, resolution, quality }) {
-  const req = { taskType: 'text_to_image', model, count: 1 };
+export async function estimateImageCredits({ taskType = 'text_to_image', model, inputImageCount, aspectRatio, resolution, quality }) {
+  const req = { taskType, model, count: 1 };
+  if (inputImageCount) req.inputImageCount = inputImageCount;
   if (aspectRatio) req.aspectRatio = aspectRatio;
   if (resolution) req.resolution = resolution;
   if (quality) req.quality = quality;
@@ -316,34 +317,133 @@ export async function getCanvasLink(canvasId) {
 const CAPABILITY_TTL = 5 * 60_000;
 const capabilityCache = new Map();
 
+export const IMAGE_TASKS = ['text_to_image', 'image_edit'];
+
+/**
+ * Model gambar per canvas, satu entri per model dengan `tasks[taskType]` untuk tiap
+ * task yang didukung (G1). `required`/`defaults`/`enums` di akar entri sama dengan
+ * task `text_to_image` (atau `image_edit` bila hanya itu), bentuk yang dipakai UI lama.
+ */
 export async function getImageCapabilities(canvasId, { refresh = false } = {}) {
   const cached = capabilityCache.get(canvasId);
   if (!refresh && cached && Date.now() - cached.at < CAPABILITY_TTL) return cached.value;
   const data = await callTool('get_topview_canvas_generation_capabilities', {
     canvasId,
     mediaType: 'image',
-    taskType: 'text_to_image',
+    taskTypes: IMAGE_TASKS,
     include: [],
     ...(refresh ? { refresh: true } : {}),
   });
   if (!data.capabilityVersion || !Array.isArray(data.capabilities)) {
     throw new TopviewError('Daftar model gambar dari Topview tidak terbaca.');
   }
+  const byModel = new Map();
+  for (const cap of data.capabilities) {
+    // storyboard_to_video juga mediaType image, tapi bukan gambar panel.
+    if (cap.mediaType !== 'image' || !IMAGE_TASKS.includes(cap.taskType) || cap.generationKind) continue;
+    if (!byModel.has(cap.model)) {
+      byModel.set(cap.model, { model: cap.model, displayName: cap.displayName || cap.model, preferred: false, tasks: {} });
+    }
+    const entry = byModel.get(cap.model);
+    entry.preferred ||= Boolean(cap.preferred);
+    entry.tasks[cap.taskType] = {
+      required: cap.requiredParameters || [],
+      defaults: cap.defaults || {},
+      enums: cap.parameterEnums || {},
+      roles: (cap.inputRoles || cap.inputs || []).map(({ role, min, max }) => ({ role, min: Number(min), max: Number(max) })),
+    };
+  }
   const value = {
     capabilityVersion: data.capabilityVersion,
-    models: data.capabilities
-      .filter((cap) => cap.mediaType === 'image' && cap.taskType === 'text_to_image')
-      .map((cap) => ({
-        model: cap.model,
-        displayName: cap.displayName || cap.model,
-        preferred: Boolean(cap.preferred),
-        required: cap.requiredParameters || [],
-        defaults: cap.defaults || {},
-        enums: cap.parameterEnums || {},
-      })),
+    models: [...byModel.values()].map((entry) => {
+      const { required, defaults, enums } = entry.tasks.text_to_image || entry.tasks.image_edit;
+      return { ...entry, required, defaults, enums };
+    }),
   };
   capabilityCache.set(canvasId, { at: Date.now(), value });
   return value;
+}
+
+// --- Kartu aset dan unggah (B1, docs/kontrak-aset.md bagian 7) ---
+
+// Jawaban tool tulis memuat identitas node; letaknya (akar, `node`, atau `geometry`)
+// tidak tertulis pasti di dokumen plugin, jadi dibaca dari ketiganya.
+function nodeIdentity(data) {
+  const node = data.node || {};
+  const geometry = data.geometry || node.geometry || {};
+  const pick = (key) => data[key] ?? node[key] ?? geometry[key];
+  const number = (key) => {
+    const value = pick(key);
+    return value === undefined || value === null || !Number.isFinite(Number(value)) ? null : Number(value);
+  };
+  return {
+    nodeId: data.nodeId || node.nodeId || node.id || null,
+    shortCode: pick('shortCode') || null,
+    mentionToken: pick('mentionToken') || null,
+    consistencyStatus: pick('consistencyStatus') || null,
+    x: number('x'),
+    y: number('y'),
+    width: number('width'),
+    height: number('height'),
+  };
+}
+
+export async function createAssetNode({ canvasId, assetKind, title, description, mentionName, x, y }) {
+  const args = { canvasId, assetKind, title, mentionName, x, y };
+  if (description) args.description = description;
+  const identity = nodeIdentity(await callTool('create_topview_canvas_asset_node', args));
+  if (!identity.nodeId) throw new TopviewError('Topview tidak mengembalikan nodeId untuk kartu aset.');
+  return identity;
+}
+
+export async function updateAssetNode({ canvasId, nodeId, patch }) {
+  await callTool('update_topview_canvas_asset_node', { canvasId, nodeId, patch });
+}
+
+/** shortCode dan consistencyStatus terbaru beberapa node, untuk menunggu `projected`. */
+export async function getNodeIdentities(canvasId, nodeIds) {
+  const data = await callTool('get_topview_canvas_node_details', { canvasId, nodeIds });
+  const details = Array.isArray(data.nodeDetails) ? data.nodeDetails : [];
+  return new Map(
+    details
+      .map((item) => nodeIdentity({ ...(item.data || {}), ...item }))
+      .filter((item) => item.nodeId)
+      .map((item) => [item.nodeId, item]),
+  );
+}
+
+/**
+ * prepare, lalu PUT berkas ke alamat bertanda tangan. Mengembalikan `objectKey` saja:
+ * `uploadUrl` tidak pernah disimpan, dicatat, atau ikut di pesan galat.
+ */
+export async function uploadImage({ canvasId, fileName, bytes, mime }) {
+  const data = await callTool('prepare_topview_canvas_media_upload', { canvasId, fileName, fileSize: bytes.length });
+  if (!data.uploadUrl || !data.objectKey) throw new TopviewError('Topview tidak memberi alamat unggah.');
+  let response;
+  try {
+    response = await fetch(data.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': mime, ...(data.requiredHeaders || {}) },
+      body: bytes,
+      signal: AbortSignal.timeout(120_000),
+    });
+  } catch {
+    throw new TopviewError('Unggah gambar ke Topview gagal tersambung. Coba lagi.', { code: 'UPLOAD_FAILED', retryable: true });
+  }
+  if (!response.ok) {
+    throw new TopviewError(`Unggah gambar ke Topview ditolak (HTTP ${response.status}). Coba lagi.`, { code: 'UPLOAD_FAILED', retryable: true });
+  }
+  return data.objectKey;
+}
+
+export async function createMediaNode({ canvasId, url, mimeType, title, x, y }) {
+  const identity = nodeIdentity(await callTool('create_topview_canvas_media_node', { canvasId, mediaType: 'image', url, mimeType, title, x, y }));
+  if (!identity.nodeId) throw new TopviewError('Topview tidak mengembalikan nodeId untuk gambar unggahan.');
+  return identity;
+}
+
+export async function setNodeParent({ canvasId, nodeId, parentId, x, y }) {
+  await callTool('set_topview_canvas_node_parent', { canvasId, nodeId, parentId, x, y });
 }
 
 export async function getCanvasNodeBoxes(canvasId) {
@@ -358,22 +458,11 @@ export async function getCanvasNodeBoxes(canvasId) {
     }));
 }
 
-export async function submitImage({ canvasId, capabilityVersion, model, prompt, parameters, commandId, layout }) {
-  const data = await callTool(
-    'submit_topview_canvas_generation_task',
-    {
-      canvasId,
-      mediaType: 'image',
-      taskType: 'text_to_image',
-      model,
-      prompt,
-      capabilityVersion,
-      parameters,
-      commandId,
-      layout,
-    },
-    { timeout: 120_000 },
-  );
+export async function submitImage({ canvasId, capabilityVersion, taskType = 'text_to_image', model, prompt, parameters, commandId, layout, inputs }) {
+  const args = { canvasId, mediaType: 'image', taskType, model, prompt, capabilityVersion, parameters, commandId, layout };
+  // Panel tanpa acuan mengirim argumen yang sama persis dengan sebelum B2.
+  if (inputs?.length) args.inputs = inputs;
+  const data = await callTool('submit_topview_canvas_generation_task', args, { timeout: 120_000 });
   if (!data.nodeId || !data.taskId) {
     throw new TopviewError('Topview menerima permintaan tapi tidak mengembalikan nodeId dan taskId.');
   }
