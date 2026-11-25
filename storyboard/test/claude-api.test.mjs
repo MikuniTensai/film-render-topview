@@ -334,7 +334,10 @@ test('prompt scene: konteks semua scene, sasaran ditandai, panel tidak ikut, lab
   const { data: added } = await api('POST', `/api/projects/${made.id}/scenes/${made.scenes[1].id}/panels`);
   await api('PATCH', `/api/projects/${made.id}/panels/${added.panelId}`, { prompt: 'PANEL-PROMPT-RAHASIA' });
   const body = { sceneIds: [made.scenes[1].id], fields: ['lyrics'], instruction: 'Lebih banyak close-up' };
-  await waitJob((await api('POST', `/api/projects/${made.id}/claude/scenes`, body)).data.job.id);
+  const started = (await api('POST', `/api/projects/${made.id}/claude/scenes`, body)).data.job;
+  // "Coba lagi" dari Lihat penjelasan membaca arahan dari snapshot job.
+  assert.equal(started.instruction, 'Lebih banyak close-up');
+  assert.equal((await waitJob(started.id)).instruction, 'Lebih banyak close-up');
   const [call] = fakeCalls(logFile);
   assert.match(call.stdin, /--- Scene 02 \(SCENE SASARAN\) ---/);
   assert.match(call.stdin, /Scene 1/);

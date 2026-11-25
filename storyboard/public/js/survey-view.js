@@ -284,11 +284,6 @@ export function NewProjectSurvey({ templates, first }) {
     else if (canCreate) create();
   };
 
-  const templateOptions = [
-    ...templates.filter((item) => item.id !== 'claude'),
-    { id: 'claude', label: 'Disusun Claude dari jawaban survei' },
-  ];
-
   return html`
     <form class="island survey" onSubmit=${submit} aria-labelledby="survey-title">
       <div class="survey-head">
@@ -491,7 +486,7 @@ export function NewProjectSurvey({ templates, first }) {
             <div class="survey-body">
               <fieldset class="choice-group">
                 <legend class="field-label">Isi awal</legend>
-                ${templateOptions.map(
+                ${templates.map(
                   (item) => html`
                     <label key=${item.id} class="choice">
                       <input

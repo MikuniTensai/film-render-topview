@@ -91,10 +91,10 @@ after(async () => {
 
 // ---------- Menu proyek ----------
 
-test('menu proyek: mulai kosong, dengan dua pilihan isi awal', async () => {
+test('menu proyek: mulai kosong, dengan tiga pilihan isi awal', async () => {
   const { data } = await api('GET', '/api/projects');
   assert.deepEqual(data.projects, []);
-  assert.deepEqual(data.templates.map((item) => item.id), ['kosong', 'great-to-grow']);
+  assert.deepEqual(data.templates.map((item) => item.id), ['kosong', 'great-to-grow', 'claude']);
 });
 
 test('buat proyek dari Konsep Great To Grow: 10 scene, 12 panel', async () => {

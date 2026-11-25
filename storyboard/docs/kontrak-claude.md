@@ -197,6 +197,8 @@ Aturan per `kind` (400 bila tidak terpenuhi):
   `title` tidak boleh kosong. Scene dibuat dengan `panels: []` dan `draft: null` (mockup: panel dan prompt gambar belum
   dibuat). Template lain menolak `scenes` dengan 400.
 - Balasan tetap `{ "projectId": "pr_..." }`.
+- `GET /api/projects` menyebut pilihan ini di `templates` sebagai `{ "id": "claude", "label": "Disusun Claude dari jawaban
+  survei" }`, sesudah `kosong` dan `great-to-grow` (ditambahkan di P7).
 
 ### 4.4 `POST /api/projects/<id>/claude/scenes`
 
@@ -259,7 +261,8 @@ Menerima `concept` (maks 2000) selain field yang sudah ada. Tidak menerima `draf
 
 ## 5. Job dan event SSE
 
-Snapshot job (tidak pernah memuat prompt atau teks pengguna):
+Snapshot job (tidak pernah memuat prompt, jawaban survei, atau isi scene; satu-satunya teks pengguna adalah `instruction`
+job `scenes`, yang juga sudah tersimpan di `draft.instruction`):
 
 ```json
 {
@@ -271,6 +274,7 @@ Snapshot job (tidak pernah memuat prompt atau teks pengguna):
   "finishedAt": null,
   "timeoutMs": 180000,
   "fields": ["note", "styleOverride"],
+  "instruction": "",
   "items": [
     { "sceneId": "sc_...", "status": "queued" | "running" | "done" | "failed" | "skipped" | "cancelled",
       "startedAt": null, "finishedAt": null, "error": null }
@@ -280,7 +284,8 @@ Snapshot job (tidak pernah memuat prompt atau teks pengguna):
 }
 ```
 
-- `items` dan `fields` hanya untuk `scenes`; job survei: `items: []`, `fields: []`, `projectId: null`.
+- `items`, `fields`, dan `instruction` hanya untuk `scenes`; job survei: `items: []`, `fields: []`, `instruction: ""`,
+  `projectId: null`. `instruction` dipakai UI untuk "Coba lagi" setelah dialog ditutup (ditambahkan di P7).
 - `result` hanya untuk job survei yang `done` (bentuk di 4.2).
 - `status` job `scenes`: `done` bila antrean habis tanpa galat yang menghentikan (item `invalid-output` boleh ada; UI
   menampilkan jumlah item gagal); `failed` bila dihentikan galat (bagian 4.4), `error` = galat itu; `cancelled` bila

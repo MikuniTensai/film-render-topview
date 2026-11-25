@@ -354,12 +354,12 @@ export function ClaudeWriteDialog({ sceneId, showJob }) {
     fields: FIELD_ORDER.filter((field) => fields.includes(field)),
     instruction: instruction.trim(),
   });
-  // Dibuka dari "Lihat penjelasan" tidak punya permintaan terakhir; arahan tambahan tidak ada di snapshot job.
+  // Dibuka dari "Lihat penjelasan" tidak punya permintaan terakhir, jadi permintaan dibangun ulang dari snapshot job.
   const retryRequest = () =>
     lastRequest || {
       sceneIds: showing.items.map((item) => item.sceneId).filter((id) => findScene(id)),
       fields: showing.fields,
-      instruction: '',
+      instruction: showing.instruction || '',
     };
 
   const problemBlock = problem

@@ -392,6 +392,9 @@ export function currentModel() {
 // Semua penulisan Claude berjalan sebagai job di server; layar hanya memegang snapshot terakhir.
 
 export function trackJob(job) {
+  // Job yang gagal seketika (mis. claude tidak terpasang) bisa tiba lewat SSE sebelum balasan POST yang masih "running".
+  const known = state.claudeJobs[job.id];
+  if (known && known.status !== 'running' && job.status === 'running') return;
   state.claudeJobs = { ...state.claudeJobs, [job.id]: job };
   if (job.kind === 'scenes' && job.projectId && job.projectId === state.project?.id) state.sceneJobId = job.id;
   changed();
