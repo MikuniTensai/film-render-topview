@@ -721,6 +721,36 @@ export async function startSceneJob(request) {
   return job;
 }
 
+/** Deskripsi yang belum terkirim disimpan dulu, supaya Claude membaca teks yang sama dengan yang tampil. */
+export async function startAssetDescriptionJob(assetId) {
+  await flushSaves();
+  const { job } = await api.post(`${base()}/claude/asset-description`, { assetId });
+  trackJob(job);
+  return job;
+}
+
+/** Job tulis deskripsi terakhir untuk aset ini, atau null. */
+export function assetDescriptionJob(assetId) {
+  const found = Object.values(state.claudeJobs).filter((job) => job.kind === 'asset-description' && job.assetId === assetId);
+  return found.at(-1) || null;
+}
+
+/**
+ * Terapkan (`discard` false) atau buang draf deskripsi aset. `confirm` memakai sidik teks yang sedang tampil,
+ * setelah ketikan tertunda terkirim, jadi server menolak bila deskripsi berubah di tempat lain.
+ */
+export async function applyAssetDraft(assetId, draftId, discard = false) {
+  await flushSaves();
+  const projectId = state.project.id;
+  const current = findAsset(assetId)?.description || '';
+  const body = discard
+    ? { draftId, fields: [] }
+    : { draftId, fields: ['description'], confirm: { description: await sha256Hex(current) } };
+  const { asset } = await api.post(`${base()}/assets/${assetId}/draft/apply`, body);
+  if (state.project?.id === projectId) putAsset(asset);
+  return asset;
+}
+
 export async function cancelJob(jobId) {
   try {
     const { job } = await api.post(`/api/claude/jobs/${jobId}/cancel`);

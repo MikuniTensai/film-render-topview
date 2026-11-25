@@ -81,6 +81,18 @@ test('argv tetap, prompt hanya lewat stdin, cwd folder kosong baru, tanpa API ke
   assert.notEqual(fakeCalls(logFile)[1].cwd, call.cwd);
 });
 
+test('readDir: hanya tool Read ditambah folder itu, sisa argv tetap', async () => {
+  const dir = path.join(dataDir, 'gambar');
+  assert.equal((await run('Lihat gambar.', { readDir: dir })).ok, true);
+  const [call] = fakeCalls(logFile);
+  assert.deepEqual(call.argv, [
+    '-p', '--output-format', 'json', '--tools', 'Read', '--add-dir', dir, '--no-session-persistence', '--safe-mode',
+    '--strict-mcp-config', '--disable-slash-commands', '--permission-prompts', 'none', '--json-schema', JSON.stringify(schema),
+    '--system-prompt', 'Sistem uji.',
+  ]);
+  assert.ok(!call.argv.includes('--allowedTools'), 'Read tidak diizinkan di luar cwd dan readDir');
+});
+
 test('keluaran sukses di-trim dan membawa nama model', async () => {
   process.env.FAKE_CLAUDE_OUTPUT = JSON.stringify({ note: '  catatan  ' });
   const result = await run();

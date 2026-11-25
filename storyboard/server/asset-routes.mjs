@@ -73,7 +73,11 @@ export async function handleAssetApi({ method, parts, body, req, url, send }) {
     if (method === 'DELETE' && rest[2] === 'images' && rest[3] && rest.length === 4) {
       return ok({ asset: await store.deleteAssetImage(projectId, assetId, rest[3]) });
     }
-    if (tail === 'POST /draft/apply') return ok({ asset: store.applyAssetDraft(projectId, assetId, body) });
+    if (tail === 'POST /draft/apply') {
+      const asset = store.applyAssetDraft(projectId, assetId, body);
+      // Sama dengan PATCH deskripsi: kartu Topview ikut diperbarui. fields kosong berarti draf dibuang.
+      return ok({ asset: body.fields.length ? await assetTopview.syncAssetText(projectId, assetId) : asset });
+    }
     if (tail === 'POST /faces') {
       store.findAsset(projectId, assetId); // 404 sebelum membaca berkas
       const bytes = await readUpload(req);

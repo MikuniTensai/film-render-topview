@@ -7,10 +7,8 @@ import path from 'node:path';
 import { CLAUDE_TIMEOUT_MS } from './config.mjs';
 import { log } from './bus.mjs';
 
+const HEAD_ARGS = ['-p', '--output-format', 'json'];
 const BASE_ARGS = [
-  '-p',
-  '--output-format', 'json',
-  '--tools', '',
   '--no-session-persistence',
   '--safe-mode',
   '--strict-mcp-config',
@@ -245,17 +243,24 @@ export function conform(value, schema) {
 let queue = Promise.resolve();
 
 /**
+ * Tanpa `readDir`: tanpa tool sama sekali. Dengan `readDir`: hanya Read, dan folder itu satu-satunya
+ * tambahan di luar cwd kosong. Baca di luar keduanya butuh izin, yang ditolak `--permission-prompts none`.
+ */
+const toolArgs = (readDir) => (readDir ? ['--tools', 'Read', '--add-dir', readDir] : ['--tools', '']);
+
+/**
  * Satu panggilan `claude -p`. `prompt` berisi teks pengguna dan hanya dikirim
- * lewat stdin. `meta` hanya untuk log: { jobId, kind, projectId, sceneId }.
+ * lewat stdin. `readDir`: folder gambar yang boleh dibaca Claude (lihat toolArgs).
+ * `meta` hanya untuk log: { jobId, kind, projectId, sceneId }.
  * Hasil: { ok: true, output, model, ms } atau { ok: false, error, ms }.
  */
-export function runClaude({ schema, systemPrompt, prompt, signal, meta = {}, timeoutMs = CLAUDE_TIMEOUT_MS }) {
-  const turn = queue.then(() => runOnce({ schema, systemPrompt, prompt, signal, meta, timeoutMs }));
+export function runClaude({ schema, systemPrompt, prompt, signal, readDir = null, meta = {}, timeoutMs = CLAUDE_TIMEOUT_MS }) {
+  const turn = queue.then(() => runOnce({ schema, systemPrompt, prompt, signal, readDir, meta, timeoutMs }));
   queue = turn.catch(() => {});
   return turn;
 }
 
-async function runOnce({ schema, systemPrompt, prompt, signal, meta, timeoutMs }) {
+async function runOnce({ schema, systemPrompt, prompt, signal, readDir, meta, timeoutMs }) {
   const started = Date.now();
   let result;
   let stderr = '';
@@ -268,7 +273,7 @@ async function runOnce({ schema, systemPrompt, prompt, signal, meta, timeoutMs }
     } else {
       // Folder kosong baru: tidak ada CLAUDE.md proyek atau berkas Ay di sekitarnya.
       const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-claude-'));
-      const args = [...BASE_ARGS, '--json-schema', JSON.stringify(schema), '--system-prompt', systemPrompt];
+      const args = [...HEAD_ARGS, ...toolArgs(readDir), ...BASE_ARGS, '--json-schema', JSON.stringify(schema), '--system-prompt', systemPrompt];
       const run = await runProcess(bin, args, { input: prompt, timeoutMs, signal, cwd });
       stderr = run.stderr || '';
       result = classify(run);

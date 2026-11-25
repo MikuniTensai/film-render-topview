@@ -470,3 +470,17 @@
 .scene-claude .button {
   justify-self: start;
 }
+
+/* Bagian Claude di detail aset: kolomnya sempit, jadi perbandingan selalu bertumpuk. */
+.asset-claude {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.asset-claude > .button {
+  justify-self: start;
+}
+
+.asset-claude .diff-cols {
+  grid-template-columns: minmax(0, 1fr);
+}

@@ -58,6 +58,7 @@ import {
   uploadProblem,
 } from './aset.js';
 import { parseMentions, unmention } from './mention.js';
+import { AssetClaude } from './claude-view.js';
 
 const WIDE = '(min-width: 1240px)';
 const UPLOAD_HINT = `JPG atau PNG, paling besar ${UPLOAD_MAX_BYTES / 1024 / 1024} MB. Gambar pertama jadi gambar utama aset.`;
@@ -1245,6 +1246,7 @@ function AssetDetail({ asset, state }) {
         onInput=${(description) => editAsset(asset.id, { description })}
         hint="Ikut prompt setiap panel yang memakai aset ini, jadi ditulis dalam bahasa Inggris."
       />
+      <${AssetClaude} key=${asset.id} asset=${asset} />
       <div class="field">
         <span class="field-label">${users.length ? `Dipakai di ${users.length} panel` : 'Belum dipakai di panel'}</span>
         ${users.length

@@ -3,7 +3,9 @@
 // Tombol Claude sengaja abu biasa: kuning dan kata "Generate" berarti pesanan berbayar ke Topview.
 import { html, useEffect, useState } from '/vendor/preact-htm.js';
 import {
+  applyAssetDraft,
   applyDrafts,
+  assetDescriptionJob,
   attempt,
   cancelJob,
   checkClaude,
@@ -16,6 +18,7 @@ import {
   openDialog,
   openReview,
   reloadProject,
+  startAssetDescriptionJob,
   startSceneJob,
   useStore,
 } from './store.js';
@@ -59,6 +62,7 @@ function sceneName(sceneId) {
 const TAIL = {
   survey: 'Jawaban survei tetap ada dan kamu bisa lanjut mengisi sendiri.',
   scene: 'Isian scene tidak berubah.',
+  asset: 'Deskripsi aset tidak berubah.',
 };
 
 export function errorTitle(error, timeoutMs = 180000) {
@@ -819,6 +823,145 @@ export function ReviewView() {
           </button>
         </div>
       </div>
+    </div>
+  `;
+}
+
+// ---------- Deskripsi aset (docs/kontrak-aset.md bagian 5.2) ----------
+
+function seeingText(main, faces) {
+  const parts = [main && 'gambar utama', faces && `${faces} detail wajah`].filter(Boolean);
+  return parts.length
+    ? `Claude melihat ${listText(parts)} aset ini, lalu menulis hanya ciri yang terlihat.`
+    : 'Tanpa gambar, Claude menebak dari konteks proyek.';
+}
+
+/** Tombol, status, dan tinjauan draf di bawah isian Deskripsi untuk prompt. Deskripsi berubah hanya lewat Terapkan. */
+export function AssetClaude({ asset }) {
+  const { claudeSeen } = useStore();
+  const job = assetDescriptionJob(asset.id);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+  const running = job?.status === 'running';
+  const hasMain = asset.images.some((image) => image.id === asset.activeImageId);
+  const faces = asset.kind === 'character' ? asset.faceImages?.length || 0 : 0;
+
+  const act = async (work) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await work();
+    } catch (err) {
+      setProblem(err);
+    }
+    setBusy(false);
+  };
+  const start = () =>
+    act(async () => {
+      if (job) markJobSeen(job.id);
+      await startAssetDescriptionJob(asset.id);
+    });
+  const apply = (discard) =>
+    act(async () => {
+      try {
+        await applyAssetDraft(asset.id, asset.draft.id, discard);
+      } catch (err) {
+        if (err.code !== 'draft-conflict' && err.code !== 'draft-stale') throw err;
+        await reloadProject();
+        throw new Error(
+          err.code === 'draft-conflict'
+            ? 'Deskripsi berubah sejak perbandingan ini tampil. Periksa lagi, lalu terapkan.'
+            : 'Draf ini sudah berganti. Yang tampil sekarang draf terbaru.',
+        );
+      }
+      notify('info', discard ? 'Draf Claude dibuang. Deskripsi tidak berubah.' : 'Deskripsi diganti tulisan Claude.');
+    });
+
+  const problemBlock = problem
+    ? problem.code === 'busy'
+      ? html`
+          <div class="message" role="alert">
+            <p>Claude masih mengerjakan permintaan lain. Tunggu sampai selesai, atau batalkan permintaan itu.</p>
+            <div class="button-row job-actions">
+              <button type="button" class="button" onClick=${() => act(() => cancelJob(problem.data?.jobId))}>
+                Batalkan permintaan itu
+              </button>
+            </div>
+          </div>
+        `
+      : html`<p class="message message-error" role="alert">${problem.message}</p>`
+    : null;
+
+  if (running) {
+    return html`
+      <div class="asset-claude">
+        <${RunBox} title="Claude sedang menulis deskripsi" since=${job.startedAt}>
+          <p class="meta">${job.imageCount ? `Claude melihat ${job.imageCount} gambar aset ini.` : seeingText(false, 0)}</p>
+        <//>
+        <button type="button" class="button" disabled=${busy} onClick=${() => act(() => cancelJob(job.id))}>
+          ${busy ? 'Membatalkan…' : 'Batalkan penulisan'}
+        </button>
+        ${problemBlock}
+      </div>
+    `;
+  }
+
+  if (asset.draft) {
+    const current = asset.description;
+    const proposed = asset.draft.fields.description;
+    const headId = `aset-draf-${asset.id}`;
+    const filled = Boolean(current.trim());
+    return html`
+      <section class="asset-claude" aria-labelledby=${headId}>
+        <h3 id=${headId} class="field-label">Tulisan Claude, periksa dulu</h3>
+        ${filled
+          ? html`<${DiffBoxes} current=${current} proposed=${proposed} labels=${['Sekarang', 'Tulisan Claude']} />`
+          : html`
+              <div class="diff-box">
+                <span class="diff-box-label">Tulisan Claude</span>
+                <p class="diff-text">${proposed}</p>
+              </div>
+            `}
+        <p class="meta">
+          ${filled
+            ? 'Terapkan mengganti deskripsi yang sekarang. Aplikasi tidak menyimpan teks lamanya.'
+            : 'Deskripsi masih kosong sampai kamu menerapkan tulisan ini.'}
+        </p>
+        ${problemBlock}
+        <div class="button-row">
+          <button type="button" class="button" disabled=${busy} onClick=${() => apply(true)}>Buang draf</button>
+          <button type="button" class="button" disabled=${busy} onClick=${() => apply(false)}>
+            ${busy ? 'Menerapkan…' : filled ? 'Ganti dengan tulisan Claude' : 'Terapkan'}
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  if (job && !claudeSeen[job.id] && (job.status === 'failed' || job.status === 'cancelled')) {
+    const close = html`<button type="button" class="button" onClick=${() => markJobSeen(job.id)}>Tutup</button>`;
+    return html`
+      <div class="asset-claude">
+        ${job.status === 'cancelled'
+          ? html`
+              <p class="message" role="status">Penulisan dibatalkan. Deskripsi aset tidak berubah.</p>
+              <div class="button-row">${close}</div>
+            `
+          : html`<${ClaudeError} error=${job.error} context="asset" timeoutMs=${job.timeoutMs} onRetry=${start}>${close}<//>`}
+        ${problemBlock}
+      </div>
+    `;
+  }
+
+  return html`
+    <div class="asset-claude">
+      <button type="button" class="button" disabled=${busy} onClick=${start}>
+        ${busy ? 'Memulai…' : 'Tulis deskripsi dengan Claude'}
+      </button>
+      <p class="meta">
+        ${seeingText(hasMain, faces)} Hasilnya draf yang kamu tinjau dulu, dan tidak memotong kredit Topview.
+      </p>
+      ${problemBlock}
     </div>
   `;
 }

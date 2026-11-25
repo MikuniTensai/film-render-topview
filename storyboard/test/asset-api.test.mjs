@@ -370,6 +370,43 @@ test('tulis deskripsi aset: draf tersimpan, draft-exists 409, terapkan dengan sh
   assert.equal((await api('POST', inProject(mv, '/claude/asset-description'), { assetId: 'as_000000000000' })).status, 404);
 });
 
+test('tulis deskripsi aset dengan gambar: Claude hanya membaca folder aset, path gambar utama dan wajah disebut', async () => {
+  const asset = await newAsset({ kind: 'character', name: 'M5' });
+  await upload(mv, asset.id, PNG, { name: 'utama.png' });
+  for (const name of ['wajah-a.png', 'wajah-b.jpg']) {
+    const bytes = name.endsWith('.png') ? PNG : JPEG;
+    const type = name.endsWith('.png') ? 'image/png' : 'image/jpeg';
+    const response = await realFetch(`${BASE}${inProject(mv, `/assets/${asset.id}/faces?name=${name}`)}`, { method: 'POST', headers: { 'Content-Type': type }, body: bytes });
+    assert.equal(response.status, 200);
+  }
+  const saved = (await project()).assets.find((item) => item.id === asset.id);
+  const dir = path.join(dataDir, 'projects', mv, 'assets');
+  const { data } = await api('POST', inProject(mv, '/claude/asset-description'), { assetId: asset.id });
+  assert.equal(data.job.imageCount, 3);
+  assert.equal((await waitJob(data.job.id)).status, 'done');
+  const [call] = fakeCalls(logFile);
+  const tools = call.argv.indexOf('--tools');
+  assert.deepEqual(call.argv.slice(tools, tools + 4), ['--tools', 'Read', '--add-dir', dir]);
+  const main = saved.images.find((image) => image.id === saved.activeImageId);
+  assert.ok(call.stdin.includes(`Gambar utama: ${path.join(dir, main.file)}`));
+  saved.faceImages.forEach((face, i) => assert.ok(call.stdin.includes(`Detail wajah ${i + 1}: ${path.join(dir, face.file)}`)));
+  assert.ok(call.stdin.includes('Jangan menebak ciri yang tidak terlihat di gambar'));
+  // Path ada di luar blok bahan: bukan teks pengguna.
+  assert.ok(call.stdin.indexOf(path.join(dir, main.file)) < call.stdin.indexOf('<bahan>'));
+});
+
+test('tulis deskripsi aset tanpa gambar tetap jalan tanpa tool', async () => {
+  const asset = await newAsset({ kind: 'character', name: 'M6' });
+  const { data } = await api('POST', inProject(mv, '/claude/asset-description'), { assetId: asset.id });
+  assert.equal(data.job.imageCount, 0);
+  assert.equal((await waitJob(data.job.id)).status, 'done');
+  const [call] = fakeCalls(logFile);
+  const tools = call.argv.indexOf('--tools');
+  assert.equal(call.argv[tools + 1], '');
+  assert.ok(!call.argv.includes('--add-dir'));
+  assert.ok(call.stdin.includes('belum punya gambar'));
+});
+
 test('galat Claude untuk aset memakai kode kontrak P0', async () => {
   const asset = await newAsset({ kind: 'prop', name: 'Galat' });
   process.env.FAKE_CLAUDE_MODES = 'usage-limit';

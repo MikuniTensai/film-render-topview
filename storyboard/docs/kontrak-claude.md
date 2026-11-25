@@ -29,6 +29,10 @@ spawn(bin, [
 child.stdin.end(promptText)                  // semua teks pengguna hanya lewat stdin
 ```
 
+- Pengecualian satu-satunya (2026-11-25, tulis deskripsi aset, kontrak-aset 5.2): bila aset punya gambar,
+  `--tools ''` diganti `--tools Read --add-dir <data/projects/<id>/assets>` dan path absolut gambar disebut di prompt
+  (di luar blok `<bahan>`). Tanpa `--allowedTools`, jadi Read di luar cwd kosong dan folder itu butuh izin yang ditolak
+  `--permission-prompts none`. Belum diuji dengan `claude` asli; tes memakai tiruan.
 - Tidak ada `--model`: model bawaan akun (spike: `claude-opus-5-5`). Tidak ada `--bare` (mode itu tidak membaca login OAuth).
 - `env`: salinan `process.env` tanpa `ANTHROPIC_API_KEY` dan `ANTHROPIC_AUTH_TOKEN`, supaya selalu memakai login Claude Code
   yang ada dan tidak pernah API key (keputusan no. 12).

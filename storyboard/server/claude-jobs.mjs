@@ -1,6 +1,8 @@
 // Job Claude: survei proyek baru dan tulis isi scene (kontrak 4.2, 4.4, 4.5, 5).
 // Job hanya di memori; tidak ada yang memotong kredit, jadi job yang hilang saat aplikasi ditutup tidak perlu dipulihkan.
-import { CLAUDE_TIMEOUT_MS } from './config.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CLAUDE_TIMEOUT_MS, assetsDir } from './config.mjs';
 import { emit, log } from './bus.mjs';
 import * as store from './store.mjs';
 import { claudeError, getStatus, runClaude } from './claude-runner.mjs';
@@ -208,6 +210,18 @@ export function startAssetProposals(projectId, body) {
   return snapshot(job);
 }
 
+/** Gambar utama aktif dan detail wajah (Karakter), hanya yang berkasnya masih ada supaya Read tidak gagal. */
+function assetImagesForClaude(projectId, asset) {
+  const main = asset.images.find((image) => image.id === asset.activeImageId);
+  const faces = asset.kind === 'character' ? asset.faceImages : [];
+  return [
+    ...(main ? [{ label: 'Gambar utama', file: main.file }] : []),
+    ...faces.map((face, i) => ({ label: `Detail wajah ${i + 1}`, file: face.file })),
+  ]
+    .map((image) => ({ ...image, file: path.join(assetsDir(projectId), image.file) }))
+    .filter((image) => fs.existsSync(image.file));
+}
+
 /** Draf deskripsi satu aset, disimpan di `asset.draft` dan diterapkan dengan pola sha256. */
 export function startAssetDescription(projectId, body) {
   const { project, asset } = store.findAsset(projectId, body.assetId);
@@ -216,9 +230,11 @@ export function startAssetDescription(projectId, body) {
   if (asset.draft && !body.replaceDraft) {
     throw new store.ConflictError('draft-exists', 'Aset ini punya draf yang belum ditinjau.', { assetIds: [asset.id] });
   }
-  const prompt = assetDescriptionPrompt(project, asset, instruction);
+  const images = assetImagesForClaude(projectId, asset);
+  const prompt = assetDescriptionPrompt(project, asset, instruction, images);
   const job = createJob('asset-description', { projectId });
   job.assetId = asset.id;
+  job.imageCount = images.length;
   launch(job, async () => {
     const check = await preflight();
     if (check.error) return finish(job, 'failed', check.error);
@@ -227,6 +243,7 @@ export function startAssetDescription(projectId, body) {
       systemPrompt: SYSTEM_PROMPT,
       prompt,
       signal: job.controller.signal,
+      readDir: images.length ? assetsDir(projectId) : null,
       meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
     });
     if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);

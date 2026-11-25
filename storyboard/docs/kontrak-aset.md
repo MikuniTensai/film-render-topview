@@ -200,7 +200,11 @@ arahan tambahan. Gambar tidak dikirim. Teks pengguna (termasuk nama aset) hanya 
 
 - `assetId` wajib (tidak ada: 404); `instruction` maks 1000; `replaceDraft` boolean.
 - Aset yang punya draf belum ditinjau dan `replaceDraft` bukan `true`: `409 { code: "draft-exists", assetIds }`.
-- Job `kind: "asset-description"`, membawa `assetId`. Schema: `{ description: string 1..600 }`.
+- Job `kind: "asset-description"`, membawa `assetId` dan `imageCount`. Schema: `{ description: string 1..600 }`.
+- Gambar yang dilihat Claude: gambar utama aktif, ditambah `faceImages` untuk Karakter (maks 4), hanya yang berkasnya ada.
+  Ada gambar: Claude hanya boleh memakai Read ke folder aset proyek (kontrak-claude bagian 1) dan diminta tidak menebak
+  ciri yang tidak terlihat. Tanpa gambar: tanpa tool, `imageCount: 0`, Claude menulis dari bahan proyek.
+- Menerapkan draf dengan `fields: ["description"]` memperbarui kartu Topview seperti `PATCH` deskripsi.
 - Selesai: `asset.draft = { id: "df_…", jobId, createdAt, instruction, fields: { description } }`, lewat event `asset`.
   Aset dihapus selagi job berjalan: job `failed` dengan `code: "failed"`.
 - `POST assets/<aid>/draft/apply`:
