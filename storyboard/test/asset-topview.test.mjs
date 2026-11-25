@@ -94,7 +94,8 @@ test('G1: daftar model memuat task per model, storyboard tidak ikut, capabilitie
   assert.deepEqual(data.models.filter((item) => item.preferred).map((item) => item.model), ['gpt-image-2']);
   const seedream = data.models[0];
   assert.deepEqual(Object.keys(seedream.tasks).sort(), ['image_edit', 'text_to_image']);
-  assert.deepEqual(seedream.tasks.image_edit.roles, [{ role: 'reference_image', min: 1, max: 16 }]);
+  // Capabilities tiruan menyebut 16; tabel batas yang diketahui (reference-limits.mjs) menurunkannya ke 10.
+  assert.deepEqual(seedream.tasks.image_edit.roles, [{ role: 'reference_image', min: 1, max: 10 }]);
   // Bentuk lama untuk UI tetap ada dan sama dengan text_to_image.
   assert.deepEqual(seedream.enums, seedream.tasks.text_to_image.enums);
   assert.deepEqual(Object.keys(data.models[1].tasks), ['text_to_image']);

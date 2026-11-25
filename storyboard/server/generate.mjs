@@ -26,6 +26,7 @@ import {
   validatePrompt,
 } from './plan.mjs';
 import { refreshProjection } from './asset-topview.mjs';
+import { learnReferenceLimit, referenceLimit } from './reference-limits.mjs';
 
 const POLL_TIMEOUT = 15 * 60_000;
 const POLL_MAX_FAILURES = 5;
@@ -121,8 +122,9 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
 
   let references = [];
   let droppedFaces = 0;
+  // `max` sudah batas efektif (reference-limits.mjs), bukan selalu angka capabilities.
+  const role = capability.tasks.image_edit?.roles.find((item) => item.role === 'reference_image');
   if (wantsReferences && !withoutReferences) {
-    const role = capability.tasks.image_edit?.roles.find((item) => item.role === 'reference_image');
     base.canSendWithoutReferences = true;
     if (!role) {
       problems.push(`${capability.displayName} tidak menerima gambar acuan. Kirim tanpa acuan (aset dikirim sebagai teks), atau pilih model lain.`);
@@ -139,7 +141,9 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
       }
       if (over > 0) {
         const faces = droppedFaces ? ' tanpa detail wajah' : '';
-        problems.push(`Panel ini punya ${references.length} acuan gambar${faces}, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset visual di panel ini.`);
+        problems.push(
+          `Panel ini punya ${references.length} acuan gambar${faces}, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.`,
+        );
       }
     }
   }
@@ -167,6 +171,7 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
     taskType,
     references,
     droppedFaces,
+    referenceMax: role?.max ?? null,
     inputs,
     parameters: resolved.parameters,
     notes: resolved.notes,
@@ -354,6 +359,14 @@ function failJob(panelId, job, stage, err) {
     projectId: found.project.id,
     detail: Object.keys(detail).length ? detail : undefined,
   });
+  // Tidak dikirim ulang otomatis (berbayar): batasnya hanya dipakai rencana berikutnya.
+  const learned = learnReferenceLimit(job.model, message);
+  if (learned) {
+    log('info', `Batas gambar acuan ${job.modelName || job.model} disimpan: ${learned}. Generate berikutnya memangkas detail wajah ke batas ini.`, {
+      projectId: found.project.id,
+    });
+    emit('models', { model: job.model });
+  }
 }
 
 async function submit(panelId, queuedJob) {
@@ -375,6 +388,11 @@ async function submit(panelId, queuedJob) {
       inputs: job.inputs,
     };
 
+    // Job yang antre sebelum batas acuan dipelajari dari galat panel lain akan ditolak Topview juga.
+    const limit = referenceLimit(job.model);
+    if (limit && job.inputs?.length > limit) {
+      throw new Error(`${job.inputs.length} gambar acuan, batas ${job.modelName || job.model} ${limit}. Buka dialog Generate lagi supaya acuan dipangkas; tidak ada kredit terpakai.`);
+    }
     let capabilities = await topview.getImageCapabilities(job.canvasId);
     let result;
     try {

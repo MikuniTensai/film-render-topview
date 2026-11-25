@@ -167,6 +167,7 @@ export async function startFakeTopview() {
     calls: [], // { name, args }
     downloadFailuresLeft: 0,
     pollsUntilDone: 2, // jumlah refresh sampai task selesai
+    failMessage: 'Konten ditolak oleh model', // errorMessage task yang gagal (prompt memuat GAGAL)
     authHeaders: [],
     clientHeaders: [], // { client, version } dari X-Topview-Plugin-* per permintaan MCP
     expiredTokens: new Set(), // access token yang ditolak seperti token kedaluwarsa
@@ -419,7 +420,7 @@ export async function startFakeTopview() {
         task.polls += 1;
         const head = `nodeId=${args.nodeId} taskId=${args.taskId} revision=${state.nodes.length}`;
         if (task.polls < state.pollsUntilDone) return plainText(`status=running ${head} updated=false`);
-        if (task.outcome === 'fail') return plainText(`status=fail ${head} updated=true errorMessage="Konten ditolak oleh model"`);
+        if (task.outcome === 'fail') return plainText(`status=fail ${head} updated=true errorMessage="${state.failMessage}"`);
         if (task.video) {
           return structured({
             status: 'success',

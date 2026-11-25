@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matchAssets, mentionQuery, shiftMentions, syncAssetIds, toDisplay, toStored, unmention } from '../public/js/mention.js';
-import { ASSET_KINDS, finalPrompt, referenceImageCount, referenceStatus } from '../public/js/aset.js';
+import { ASSET_KINDS, finalPrompt, referenceImageCount, referenceStatus, sentFaces } from '../public/js/aset.js';
 import { composePrompt, referenceStatus as serverStatus } from '../server/plan.mjs';
 
 const M1 = 'as_111111111111';
@@ -72,4 +72,30 @@ test('status no-faces dan prompt akhir klien sama dengan server', () => {
   const mentions = new Map([[M1, 'chr_1']]);
   assert.equal(finalPrompt(project, scene, panel, mentions).prompt, composePrompt(project, scene, panel, mentions));
   assert.equal(referenceImageCount(project, mentions), 3);
+});
+
+test('sentFaces memangkas seperti server: detail wajah aset terakhir dulu, prompt akhir panel sama dengan prompt yang dikirim', () => {
+  const character = (id, name, faces) => ({
+    id,
+    kind: 'character',
+    name,
+    description: `${name}.`,
+    images: [image],
+    activeImageId: image.id,
+    faceImages: Array.from({ length: faces }, (_, n) => face(n + 1)),
+  });
+  const A = 'as_a00000000000';
+  const B = 'as_b00000000000';
+  const C = 'as_c00000000000';
+  const project = { settings: { stylePrompt: '' }, assets: [character(A, 'A', 4), character(B, 'B', 1), character(C, 'C', 1)] };
+  const mentions = new Map([[A, 'chr_1'], [B, 'chr_2'], [C, 'chr_3']]);
+  assert.deepEqual([...sentFaces(project, mentions, 6)], [[A, 3], [B, 0], [C, 0]]);
+  assert.deepEqual([...sentFaces(project, mentions, 9)], [[A, 4], [B, 1], [C, 1]]);
+  assert.deepEqual([...sentFaces(project, mentions, null)], [[A, 4], [B, 1], [C, 1]]);
+  assert.deepEqual([...sentFaces(project, mentions, 2)], [[A, 0], [B, 0], [C, 0]], 'gambar utama tidak pernah dibuang');
+
+  const panel = { prompt: `@{${A}} @{${B}} @{${C}}`, assetIds: [A, B, C] };
+  const faces = sentFaces(project, mentions, 6);
+  assert.equal(finalPrompt(project, { styleOverride: '' }, panel, mentions, faces).prompt, composePrompt(project, { styleOverride: '' }, panel, mentions, faces));
+  assert.match(finalPrompt(project, { styleOverride: '' }, panel, mentions, faces).prompt, /Face close-up references for A: 3 images\./);
 });

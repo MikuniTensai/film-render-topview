@@ -6,6 +6,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { AUTH_FILE, DATA_DIR, FALLBACK_IMAGE_SETTINGS, MCP_URL, MCP_SCOPE, REDIRECT_URL, ROOT } from './config.mjs';
 import { emit, log } from './bus.mjs';
+import { withReferenceLimits } from './reference-limits.mjs';
 
 export class TopviewError extends Error {
   constructor(message, { code, retryable = false, status = 502, fieldErrors } = {}) {
@@ -462,7 +463,7 @@ export const IMAGE_TASKS = ['text_to_image', 'image_edit'];
  */
 export async function getImageCapabilities(canvasId, { refresh = false } = {}) {
   const cached = capabilityCache.get(canvasId);
-  if (!refresh && cached && Date.now() - cached.at < CAPABILITY_TTL) return cached.value;
+  if (!refresh && cached && Date.now() - cached.at < CAPABILITY_TTL) return withReferenceLimits(cached.value);
   const data = await callTool('get_topview_canvas_generation_capabilities', {
     canvasId,
     mediaType: 'image',
@@ -498,7 +499,8 @@ export async function getImageCapabilities(canvasId, { refresh = false } = {}) {
   };
   capabilityCache.set(canvasId, { at: Date.now(), value });
   lastImageModels = value.models;
-  return value;
+  // Batas dipasang saat dibaca, bukan di cache, supaya batas yang baru dipelajari langsung berlaku.
+  return withReferenceLimits(value);
 }
 
 let lastImageModels = null;

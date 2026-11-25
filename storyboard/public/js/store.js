@@ -846,6 +846,10 @@ export function connectEvents() {
       loadModels();
     }
   });
+  // Server mempelajari batas acuan baru dari galat Topview: hitungan "N dari M" di panel ikut batas itu.
+  on('models', () => {
+    if (state.project) loadModels();
+  });
   // Hanya bagian klip yang berubah, supaya prompt yang sedang diketik tidak tertimpa.
   on('clip', (data) => {
     if (!isOpen(data.projectId)) return;

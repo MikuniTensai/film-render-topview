@@ -66,6 +66,23 @@ export function referenceMax(model) {
   return model?.tasks?.image_edit?.roles?.find((role) => role.role === 'reference_image')?.max ?? null;
 }
 
+/**
+ * Detail wajah yang ikut dikirim per aset acuan (id aset -> jumlah) setelah batas `max`, salinan pemangkasan
+ * planPanel di server: kelebihan dibuang dari detail wajah aset urutan terakhir dulu, gambar utama tidak pernah.
+ */
+export function sentFaces(project, mentions, max) {
+  const faces = new Map();
+  for (const id of mentions.keys()) faces.set(id, faceImagesOf((project.assets || []).find((item) => item.id === id) || {}).length);
+  let over = mentions.size + [...faces.values()].reduce((sum, n) => sum + n, 0) - (max ?? Infinity);
+  for (const id of [...faces.keys()].reverse()) {
+    if (over <= 0) break;
+    const cut = Math.min(faces.get(id), over);
+    faces.set(id, faces.get(id) - cut);
+    over -= cut;
+  }
+  return faces;
+}
+
 /** Jumlah gambar acuan yang dikirim: kartu aset ditambah detail wajahnya (kontrak 6.3). */
 export function referenceImageCount(project, mentions) {
   let count = 0;
@@ -165,9 +182,9 @@ const ROLE_SENTENCE = { character: 'Identity reference', environment: 'Environme
 /**
  * Prompt akhir, salinan server/plan.mjs composePrompt dan assetCharCount (kontrak-aset.md 4 dan 8.2).
  * `mentions`: id aset -> shortCode untuk aset yang dikirim sebagai acuan. Dialog Generate tetap memakai prompt
- * dari server; ini hanya pratinjau di panel.
+ * dari server; ini hanya pratinjau di panel. `sent` (id aset -> jumlah, dari sentFaces): detail wajah yang ikut setelah batas acuan.
  */
-export function finalPrompt(project, scene, panel, mentions = null) {
+export function finalPrompt(project, scene, panel, mentions = null, sent = null) {
   const subject = [];
   const styleAssets = [];
   const inline = new Set(parseMentions(panel.prompt));
@@ -177,7 +194,7 @@ export function finalPrompt(project, scene, panel, mentions = null) {
     const text = asset.description.trim();
     const code = asset.kind !== 'style' ? mentions?.get(id) : undefined;
     if (code) {
-      const faces = faceImagesOf(asset).length;
+      const faces = sent?.get(id) ?? faceImagesOf(asset).length;
       const faceText = faces ? ` Face close-up references for ${asset.name}: ${faces} image${faces > 1 ? 's' : ''}.` : '';
       const who = inline.has(id) ? asset.name : `<<@${code}>>`;
       subject.push(`${ROLE_SENTENCE[asset.kind]} ${who}${text ? `: ${text}` : '.'}${faceText}`);

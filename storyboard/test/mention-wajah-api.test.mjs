@@ -327,7 +327,9 @@ test('batas acuan: sebagian detail wajah aset terakhir dibuang dari belakang; ga
     await api('GET', inProject('/models?refresh=1'));
     const blocked = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
     assert.ok(
-      blocked.problems.includes('Panel ini punya 4 acuan gambar tanpa detail wajah, GPT Image 2 menerima paling banyak 3. Kurangi aset visual di panel ini.'),
+      blocked.problems.includes(
+        'Panel ini punya 4 acuan gambar tanpa detail wajah, GPT Image 2 menerima paling banyak 3. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.',
+      ),
       blocked.problems.join(' | '),
     );
     const submitCount = submits().length;
@@ -337,6 +339,116 @@ test('batas acuan: sebagian detail wajah aset terakhir dibuang dari belakang; ga
     edit.inputRoles[0].max = 16;
     await api('GET', inProject('/models?refresh=1'));
   }
+});
+
+// ---------- Batas acuan efektif: tabel yang diketahui dan belajar dari galat ----------
+
+const limitsFile = () => path.join(dataDir, 'reference-limits.json');
+const REFUSED = (n) => `The parameter \`image\` specified in the request are not valid: number of reference images cannot exceed ${n}. credits have been refunded`;
+
+test('kasus Ay: Seedream 5.5 dibatasi 10 walau capabilities menyebut 16; 14 acuan jadi 10, detail wajah urutan terakhir dibuang, gambar utama dan Gaya tetap', async () => {
+  const panel = await panelAt(3);
+  const afris = await character('Afris', 4);
+  const others = [];
+  for (const name of ['Bima', 'Citra', 'Dewi', 'Eka']) others.push(await character(name, 1));
+  const { data } = await api('POST', inProject('/assets'), { kind: 'environment', name: 'Koridor', description: 'Long corridor.' });
+  const koridor = (await upload(inProject(`/assets/${data.asset.id}/images`), PNG, 'koridor.png')).data.asset;
+  const visual = [afris, ...others, koridor];
+  for (const asset of visual) assert.equal((await api('POST', inProject(`/assets/${asset.id}/topview`))).status, 200);
+  const gaya = (await api('POST', inProject('/assets'), { kind: 'style', name: 'Gaya', description: 'Pastel film look.' })).data.asset;
+  const prompt = [...visual, gaya].map((asset) => token(asset.id)).join(' ') + ' di koridor.';
+  assert.equal((await api('PATCH', inProject(`/panels/${panel.id}`), { model: 'seedream-5.5', prompt })).status, 200);
+
+  const seedream = (await api('GET', inProject('/models'))).data.models.find((item) => item.model === 'seedream-5.5');
+  assert.equal(seedream.tasks.image_edit.roles[0].max, 10, 'GET models menyajikan batas efektif');
+
+  const estimatesBefore = calls('topview_estimate_task_credits').length;
+  const item = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
+  assert.deepEqual(item.problems, []);
+  assert.equal(item.referenceMax, 10);
+  assert.equal(item.droppedFaces, 4);
+  assert.equal(item.inputs.length, 10);
+  assert.deepEqual(item.references.map((ref) => [ref.name, ref.faceNodeIds.length]), [['Afris', 4], ['Bima', 0], ['Citra', 0], ['Dewi', 0], ['Eka', 0], ['Koridor', 0]]);
+  assert.deepEqual(item.textOnlyAssets.map((entry) => entry.name), ['Gaya']);
+  assert.match(item.prompt, /Face close-up references for Afris: 4 images\./);
+  assert.doesNotMatch(item.prompt, /Face close-up references for (Bima|Citra|Dewi|Eka)/);
+  assert.match(item.prompt, /Pastel film look\./);
+  assert.equal(calls('topview_estimate_task_credits').slice(estimatesBefore)[0].args.req.inputImageCount, 10);
+
+  const submitCount = submits().length;
+  assert.equal((await api('POST', inProject('/generate'), { panelIds: [panel.id] })).status, 200);
+  await waitForPanel(panel.id, (value) => !value.job && value.images.length === 1, 'panel Seedream 10 acuan selesai');
+  const { args } = submits().at(-1);
+  assert.equal(submits().length, submitCount + 1);
+  assert.equal(args.inputs.length, 10);
+  assert.equal(args.inputs.filter((input) => input.mention).length, 6, 'keenam gambar utama terkirim');
+});
+
+test('belajar dari galat: "cannot exceed 8" dari GPT Image 2 disimpan di data app, tanpa kirim ulang; generate berikutnya memangkas ke 8', async () => {
+  const panel = await panelAt(4);
+  const names = cast.map((asset) => token(asset.id)).join(' dan ');
+  await api('PATCH', inProject(`/panels/${panel.id}`), { prompt: `GAGAL ${names} berpose.` });
+  assert.equal((await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0].inputs.length, 16);
+
+  fake.state.failMessage = REFUSED(8);
+  events.length = 0;
+  const submitCount = submits().length;
+  try {
+    assert.equal((await api('POST', inProject('/generate'), { panelIds: [panel.id] })).status, 200);
+    const failed = await waitForPanel(panel.id, (value) => value.job?.status === 'failed', 'panel ditolak batas acuan');
+    assert.equal(failed.job.stage, 'generate');
+  } finally {
+    fake.state.failMessage = 'Konten ditolak oleh model';
+  }
+  assert.equal(submits().length, submitCount + 1, 'tidak dikirim ulang otomatis');
+  assert.equal(JSON.parse(fs.readFileSync(limitsFile(), 'utf8'))['gpt-image-2'].max, 8);
+  assert.ok(events.some((event) => event.type === 'models'), 'klien diberi tahu untuk memuat ulang daftar model');
+  assert.ok(events.some((event) => event.type === 'log' && /Batas gambar acuan GPT Image 2 disimpan: 8/.test(event.data.message)));
+
+  const gpt = (await api('GET', inProject('/models'))).data.models.find((item) => item.model === 'gpt-image-2');
+  assert.equal(gpt.tasks.image_edit.roles[0].max, 8);
+  await api('PATCH', inProject(`/panels/${panel.id}`), { prompt: `${names} berpose.` });
+  const item = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
+  assert.deepEqual(item.problems, []);
+  assert.equal(item.referenceMax, 8);
+  assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [4, 0, 0, 0]);
+  assert.equal((await api('POST', inProject('/generate'), { panelIds: [panel.id] })).status, 200);
+  await waitForPanel(panel.id, (value) => !value.job && value.images.length === 1, 'panel 8 acuan selesai');
+  assert.equal(submits().at(-1).args.inputs.length, 8);
+});
+
+test('batas yang dipelajari hanya turun; gambar utama yang tidak muat setelah semua detail wajah dibuang ditolak sebelum submit', async () => {
+  const limits = await import('../server/reference-limits.mjs');
+  assert.equal(limits.learnReferenceLimit('gpt-image-2', REFUSED(12)), null);
+  assert.equal(limits.learnReferenceLimit('gpt-image-2', 'Konten ditolak oleh model'), null);
+  assert.equal(limits.referenceLimit('gpt-image-2'), 8);
+
+  const panel = await panelAt(4);
+  const names = cast.map((asset) => token(asset.id)).join(' dan ');
+  await api('PATCH', inProject(`/panels/${panel.id}`), { prompt: `GAGAL ${names} berpose.` });
+  fake.state.failMessage = REFUSED(3);
+  try {
+    await api('POST', inProject('/generate'), { panelIds: [panel.id] });
+    await waitForPanel(panel.id, (value) => value.job?.status === 'failed', 'panel ditolak batas 3');
+  } finally {
+    fake.state.failMessage = 'Konten ditolak oleh model';
+  }
+  assert.equal(limits.referenceLimit('gpt-image-2'), 3);
+
+  await api('PATCH', inProject(`/panels/${panel.id}`), { prompt: `${names} berpose.` });
+  const blocked = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
+  assert.ok(
+    blocked.problems.includes(
+      'Panel ini punya 4 acuan gambar tanpa detail wajah, GPT Image 2 menerima paling banyak 3. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.',
+    ),
+    blocked.problems.join(' | '),
+  );
+  assert.equal(blocked.canSendWithoutReferences, true);
+  const submitCount = submits().length;
+  const refused = await api('POST', inProject('/generate'), { panelIds: [panel.id] });
+  assert.equal(refused.status, 400);
+  assert.match(refused.data.error, /menerima paling banyak 3/);
+  assert.equal(submits().length, submitCount, 'tidak ada submit berbayar');
 });
 
 // ---------- Hapus aset yang disebut ----------

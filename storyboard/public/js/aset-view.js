@@ -55,6 +55,7 @@ import {
   referenceMax,
   referenceStatus,
   refState,
+  sentFaces,
   uploadProblem,
 } from './aset.js';
 import { parseMentions, unmention } from './mention.js';
@@ -1588,13 +1589,16 @@ export function PanelAssets({ project, scene, panel }) {
   const described = picked.filter((asset) => asset.description.trim()).length;
   const model = modelForPanel(panel);
   const mentions = panelMentions(project, panel, model);
-  const { prompt, assetChars } = finalPrompt(project, scene, panel, mentions);
+  const refMax = referenceMax(model);
+  // Sama dengan yang dikirim server: detail wajah di atas batas acuan sudah dibuang.
+  const faces = sentFaces(project, mentions, refMax);
+  const { prompt, assetChars } = finalPrompt(project, scene, panel, mentions, faces);
   const canvasId = project.settings.canvasId;
   const waiting = picked.filter((asset) => ['not-mounted', 'pending', 'no-primary', 'no-faces'].includes(referenceStatus(asset, canvasId)));
   const over = prompt.length > FINAL_PROMPT_MAX;
   const mentioned = new Set(parseMentions(panel.prompt));
-  const refMax = referenceMax(model);
-  const refCount = referenceImageCount(project, mentions);
+  const refCount = mentions.size + [...faces.values()].reduce((sum, n) => sum + n, 0);
+  const droppedFaces = referenceImageCount(project, mentions) - refCount;
   // Aset yang masih disebut dilepas bersama sebutannya, yang berubah jadi nama biasa (kontrak bagian 3).
   const release = (asset) =>
     editPanel(panel.id, {
@@ -1602,8 +1606,10 @@ export function PanelAssets({ project, scene, panel }) {
       assetIds: panel.assetIds.filter((id) => id !== asset.id),
     });
   const readyLine = (asset) => {
-    const faces = faceImagesOf(asset).length;
-    return { tone: 'ready', short: faces ? `Gambar utama dan ${faces} detail wajah dikirim sebagai acuan` : 'Gambar dikirim sebagai acuan' };
+    const sent = faces.get(asset.id);
+    const cut = faceImagesOf(asset).length - sent;
+    const short = sent ? `Gambar utama dan ${sent} detail wajah dikirim sebagai acuan` : 'Gambar dikirim sebagai acuan';
+    return { tone: 'ready', short: cut ? `${short}, ${cut} detail wajah tidak ikut karena batas acuan` : short };
   };
 
   return html`
@@ -1646,6 +1652,14 @@ export function PanelAssets({ project, scene, panel }) {
                 Batas ${model.displayName} di Topview. Gambar utama dan detail wajah dihitung satu per satu.
               </span>
             </div>
+            ${droppedFaces
+              ? html`<p class="message" role="status">${droppedFaces} detail wajah tidak ikut dikirim: batas ${refMax} acuan. Yang dibuang dari urutan terakhir.</p>`
+              : null}
+            ${refCount > refMax
+              ? html`<p class="message message-error" role="alert">
+                  ${mentions.size} gambar utama aset tidak muat di batas ${refMax}, jadi Generate ditolak. Kurangi aset yang di-@ atau dipilih di panel ini.
+                </p>`
+              : null}
           `
         : null}
       <div class="button-row">
@@ -1715,7 +1729,8 @@ export function GenerateAssets({ item, onChanged }) {
 
   const faceCount = new Map((item.references || []).map((ref) => [ref.assetId, (ref.faceNodeIds || []).length]));
   const inputCount = (item.inputs || []).length;
-  const max = referenceMax(getState().models.list.find((model) => model.model === item.model));
+  // Batas efektif dari server ikut rencana ini; daftar model di klien bisa belum memuat batas yang baru dipelajari.
+  const max = item.referenceMax ?? referenceMax(getState().models.list.find((model) => model.model === item.model));
 
   const line = (entry) => {
     if (sent.has(entry.id)) {
