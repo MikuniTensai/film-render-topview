@@ -7,6 +7,7 @@ import * as store from './store.mjs';
 import * as topview from './topview.mjs';
 import * as generate from './generate.mjs';
 import { handleClaudeApi } from './claude-routes.mjs';
+import { assetImageFile, handleAssetApi, isUploadRequest } from './asset-routes.mjs';
 
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([ORIGIN, `http://127.0.0.1:${PORT}`]);
@@ -230,9 +231,10 @@ async function handleApi(req, res, url) {
   const { method } = req;
   const parts = url.pathname.split('/').filter(Boolean).slice(1); // buang "api"
   const route = `${method} /${parts.join('/')}`;
-  const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
+  const body = method === 'GET' || method === 'DELETE' || isUploadRequest(method, url.pathname) ? {} : await readBody(req);
   const ok = (data = { ok: true }) => sendJson(res, 200, data);
   if ((await handleClaudeApi({ method, parts, body, send: (status, data) => sendJson(res, status, data) })) !== null) return;
+  if ((await handleAssetApi({ method, parts, body, req, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
 
   // --- daftar proyek ---
   if (route === 'GET /projects') {
@@ -291,7 +293,15 @@ async function handleRequest(req, res) {
           return;
         }
         const hasBody = Number(req.headers['content-length'] || 0) > 0;
-        if (hasBody && !(req.headers['content-type'] || '').startsWith('application/json')) {
+        const type = req.headers['content-type'] || '';
+        // Unggah aset menerima berkas mentah. Tipe yang diizinkan bukan tipe "simple request", jadi
+        // browser lintas origin tetap harus preflight. Jenis berkasnya dicek dari byte awal.
+        if (isUploadRequest(req.method, pathname)) {
+          if (!/^(image\/[a-z0-9.+-]+|application\/octet-stream)\s*(;|$)/i.test(type)) {
+            sendJson(res, 415, { error: 'Unggah gambar harus memakai Content-Type image/* atau application/octet-stream.' });
+            return;
+          }
+        } else if (hasBody && !type.startsWith('application/json')) {
           sendJson(res, 415, { error: 'Content-Type harus application/json.' });
           return;
         }
@@ -325,6 +335,15 @@ async function handleRequest(req, res) {
         return;
       }
       // Nama berkas gambar unik per hasil generate, jadi aman di-cache lama.
+      sendFile(res, file, 'max-age=31536000, immutable');
+      return;
+    }
+    if (pathname.startsWith('/asset-images/')) {
+      const file = assetImageFile(pathname);
+      if (!file) {
+        sendJson(res, 400, { error: 'Path tidak valid.' });
+        return;
+      }
       sendFile(res, file, 'max-age=31536000, immutable');
       return;
     }

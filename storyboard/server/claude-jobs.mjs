@@ -5,6 +5,7 @@ import { emit, log } from './bus.mjs';
 import * as store from './store.mjs';
 import { claudeError, getStatus, runClaude } from './claude-runner.mjs';
 import { SURVEY_KINDS, SURVEY_SCHEMAS, SYSTEM_PROMPT, checkAnswers, checkSceneRequest, checkSurveyKind, sceneSchema, scenePrompt, surveyPrompt } from './claude-content.mjs';
+import { ASSET_DESCRIPTION_SCHEMA, ASSET_PROPOSAL_SCHEMA, assetDescriptionPrompt, assetProposalPrompt, checkAssetInstruction } from './claude-content.mjs';
 
 const KEEP_FINISHED = 20;
 // Galat yang menghentikan sisa antrean "tulis semua". invalid-output hanya menggagalkan scene itu.
@@ -173,6 +174,64 @@ async function writeScene(job, item, request, cliVersion) {
 function stopQueue(job, error) {
   for (const item of job.items) if (item.status === 'queued') item.status = 'skipped';
   finish(job, error.code === 'cancelled' ? 'cancelled' : 'failed', error);
+}
+
+// ---------- Aset (docs/kontrak-aset.md bagian 5) ----------
+// Claude hanya menulis teks: tidak membuat aset, gambar, kartu canvas, atau generate.
+
+/** Usulan aset dari konsep. Hasil hanya di `job.result`; aset baru dibuat saat Ay menerapkannya lewat POST /assets. */
+export function startAssetProposals(projectId, body) {
+  const project = store.getProject(projectId);
+  const instruction = checkAssetInstruction(body);
+  const prompt = assetProposalPrompt(project, instruction);
+  const job = createJob('assets', { projectId });
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema: ASSET_PROPOSAL_SCHEMA,
+      systemPrompt: SYSTEM_PROMPT,
+      prompt,
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    job.result = result.output;
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+/** Draf deskripsi satu aset, disimpan di `asset.draft` dan diterapkan dengan pola sha256. */
+export function startAssetDescription(projectId, body) {
+  const { project, asset } = store.findAsset(projectId, body.assetId);
+  const instruction = checkAssetInstruction(body);
+  if (body.replaceDraft !== undefined && typeof body.replaceDraft !== 'boolean') throw new store.InputError('replaceDraft harus true atau false.');
+  if (asset.draft && !body.replaceDraft) {
+    throw new store.ConflictError('draft-exists', 'Aset ini punya draf yang belum ditinjau.', { assetIds: [asset.id] });
+  }
+  const prompt = assetDescriptionPrompt(project, asset, instruction);
+  const job = createJob('asset-description', { projectId });
+  job.assetId = asset.id;
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema: ASSET_DESCRIPTION_SCHEMA,
+      systemPrompt: SYSTEM_PROMPT,
+      prompt,
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    try {
+      store.setAssetDraft(projectId, asset.id, { jobId: job.id, instruction, fields: result.output });
+    } catch {
+      return finish(job, 'failed', claudeError('failed', { detail: 'Aset atau proyeknya dihapus selagi Claude menulis.' }));
+    }
+    finish(job, 'done');
+  });
+  return snapshot(job);
 }
 
 // ---------- Batal ----------

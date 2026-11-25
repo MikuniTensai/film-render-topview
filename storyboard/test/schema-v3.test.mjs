@@ -46,22 +46,23 @@ before(async () => {
 
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
+// Sejak skema 4 versi 2 naik langsung ke versi terbaru; field versi 4 diuji di schema-v4.test.mjs.
 test('versi 2 naik ke 3 dengan nilai bawaan, isi lama tidak berubah', () => {
   const project = store.getProject(V2_ID);
-  assert.equal(project.version, 3);
+  assert.equal(project.version, store.PROJECT_VERSION);
   assert.equal(project.brief, null);
   const old = v2(V2_ID);
   assert.deepEqual(project.settings, old.settings);
   assert.equal(project.createdAt, old.createdAt);
   assert.equal(project.scenes.length, 10);
   project.scenes.forEach((scene, i) => {
-    const { concept, draft, ...rest } = scene;
+    const { concept, draft, panels, ...rest } = scene;
     assert.equal(concept, '');
     assert.equal(draft, null);
-    assert.deepEqual(rest, old.scenes[i]);
+    assert.deepEqual({ ...rest, panels: panels.map(({ assetIds, ...panel }) => panel) }, old.scenes[i]);
   });
   const onDisk = JSON.parse(fs.readFileSync(projectPath(V2_ID), 'utf8'));
-  assert.equal(onDisk.version, 3);
+  assert.equal(onDisk.version, store.PROJECT_VERSION);
   assert.equal(onDisk.scenes[0].panels[0].images[0].nodeId, 'node_1');
 });
 
@@ -165,7 +166,7 @@ test('buat proyek dari Claude: brief, pengaturan, scene tanpa panel', () => {
     settings: { aspectRatio: '9:16', stylePrompt: 'Clean studio' },
     scenes: [{ title: ' Pembuka ', concept: 'K', lyrics: '', note: 'N', styleOverride: '' }],
   });
-  assert.equal(project.version, 3);
+  assert.equal(project.version, store.PROJECT_VERSION);
   assert.equal(project.brief.videoTypeLabel, 'Video profil');
   assert.ok(project.brief.createdAt);
   assert.equal(project.settings.aspectRatio, '9:16');

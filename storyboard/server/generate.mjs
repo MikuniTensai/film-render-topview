@@ -14,7 +14,7 @@ import {
   setPanelJob,
 } from './store.mjs';
 import * as topview from './topview.mjs';
-import { cardSize, composePrompt, findFreeSlot, resolveParameters, validatePrompt } from './plan.mjs';
+import { assetCharCount, cardSize, composePrompt, findFreeSlot, resolveParameters, validatePrompt } from './plan.mjs';
 
 const POLL_TIMEOUT = 15 * 60_000;
 const POLL_MAX_FAILURES = 5;
@@ -34,7 +34,11 @@ function planPanel(projectId, panelId, capabilities) {
   const { project, scene, panel } = findPanel(projectId, panelId);
   const capability = capabilities.models.find((item) => item.model === project.settings.model);
   const prompt = composePrompt(project, scene, panel);
-  const base = { panelId, sceneTitle: scene.title, panelTitle: panel.title, prompt };
+  const assetChars = assetCharCount(project, panel);
+  const assets = panel.assetIds
+    .map((id) => project.assets.find((asset) => asset.id === id))
+    .map(({ id, kind, name }) => ({ id, kind, name }));
+  const base = { panelId, sceneTitle: scene.title, panelTitle: panel.title, prompt, assets, assetChars };
   if (!capability) {
     return {
       ...base,
@@ -45,7 +49,7 @@ function planPanel(projectId, panelId, capabilities) {
     };
   }
   const resolved = resolveParameters(capability, project.settings, panel);
-  const promptProblem = validatePrompt(panel, prompt);
+  const promptProblem = validatePrompt(panel, prompt, assetChars);
   if (promptProblem) resolved.problems.push(promptProblem);
   if (hasActiveJob(panel)) resolved.problems.push('Panel ini masih membuat gambar.');
   return { ...base, model: capability.model, modelName: capability.displayName, ...resolved };

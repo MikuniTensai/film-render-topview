@@ -5,9 +5,32 @@ import { PROMPT_MAX } from './config.mjs';
 
 const KNOWN_PARAMETERS = ['aspectRatio', 'resolution', 'quality'];
 
+/**
+ * Deskripsi aset terpilih panel, urut `panel.assetIds`. Aset Style masuk ke
+ * bagian gaya, sisanya sesudah prompt panel. Aset tanpa deskripsi dilewati.
+ */
+export function assetTexts(project, panel) {
+  const subject = [];
+  const style = [];
+  for (const id of panel.assetIds || []) {
+    const asset = (project.assets || []).find((item) => item.id === id);
+    const text = asset ? asset.description.trim() : '';
+    if (text) (asset.kind === 'style' ? style : subject).push(text);
+  }
+  return { subject, style };
+}
+
+/** Prompt panel, deskripsi aset, gaya visual, lalu deskripsi aset Style. Satu baris kosong di antaranya. */
 export function composePrompt(project, scene, panel) {
   const style = (scene.styleOverride || '').trim() || (project.settings.stylePrompt || '').trim();
-  return [panel.prompt.trim(), style].filter(Boolean).join('\n\n');
+  const assets = assetTexts(project, panel);
+  return [panel.prompt.trim(), ...assets.subject, style, ...assets.style].filter(Boolean).join('\n\n');
+}
+
+/** Jumlah karakter yang ditambahkan deskripsi aset ke prompt akhir, termasuk pemisahnya. */
+export function assetCharCount(project, panel) {
+  const { subject, style } = assetTexts(project, panel);
+  return [...subject, ...style].reduce((sum, text) => sum + text.length + 2, 0);
 }
 
 /**
@@ -62,9 +85,12 @@ function pickMiddle(options) {
   return options.includes('medium') ? 'medium' : options[0];
 }
 
-export function validatePrompt(panel, prompt) {
+export function validatePrompt(panel, prompt, assetChars = 0) {
   if (!panel.prompt.trim()) return 'Prompt panel masih kosong.';
   if (prompt.length > PROMPT_MAX) {
+    if (assetChars) {
+      return `Prompt akhir ${prompt.length} karakter, batas Topview ${PROMPT_MAX}. Deskripsi aset menyumbang ${assetChars} karakter. Pendekkan prompt panel, gaya visual, atau deskripsi aset, atau kurangi aset di panel ini.`;
+    }
     return `Prompt akhir ${prompt.length} karakter, batas Topview ${PROMPT_MAX}. Pendekkan prompt panel atau gaya visual.`;
   }
   return null;
