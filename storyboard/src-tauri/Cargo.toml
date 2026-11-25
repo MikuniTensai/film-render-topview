@@ -1,0 +1,24 @@
+[package]
+name = "nitemovie"
+version = "0.1.0"
+description = "NiteMovie: Papan Storyboard dalam jendela desktop Tauri"
+edition = "2021"
+publish = false
+
+# Versi dipatok ke rilis stabil yang sudah lebih dari dua minggu saat dipilih (25 Nov 2026):
+# tauri 2.12.5 dan tauri-build 2.7.4 rilis 21 Okt 2026, single-instance 2.5.5 rilis 28 Okt 2026.
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = [] }
+tauri-plugin-single-instance = "=2.5.5"
+# Sudah ikut di pohon dependensi Tauri; dipakai langsung untuk SIGTERM dan PR_SET_PDEATHSIG.
+libc = "0.2"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

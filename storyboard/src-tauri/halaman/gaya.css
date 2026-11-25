@@ -1,0 +1,40 @@
+/* Warna sama dengan public/styles.css (ink-950, ink-100, ink-300, marker-500). */
+:root {
+  color-scheme: dark;
+  --bg: #0a0902;
+  --text: #dedbd3;
+  --text-secondary: #a3a097;
+  --accent: #f9d630;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+main {
+  max-width: 36rem;
+  padding: 24px 16px;
+}
+
+h1 {
+  margin: 0 0 12px;
+  font-size: 1.25rem;
+  border-left: 4px solid var(--accent);
+  padding-left: 12px;
+}
+
+p {
+  margin: 0 0 12px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+#tutup {
+  color: var(--text-secondary);
+}

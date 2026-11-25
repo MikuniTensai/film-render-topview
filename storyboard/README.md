@@ -12,7 +12,43 @@ npm start
 
 Buka http://localhost:4317. Server hanya menerima sambungan dari komputer ini.
 
-## Aplikasi desktop (NiteMovie)
+## Aplikasi desktop NiteMovie (Tauri)
+
+Keputusan Ay no. 23: NiteMovie dibungkus Tauri (Rust). Server Node dan tampilan `public/` tidak berubah; Tauri hanya membuka jendela dan menjalankan server sebagai proses anak. Versi Electron di bawah tetap ada sebagai cadangan sampai Ay menyetujui versi Tauri.
+
+Build paket (butuh Rust/cargo, `webkit2gtk-4.1`, dan jaringan saat build pertama karena Tauri mengunduh linuxdeploy):
+
+```
+cd storyboard
+npm install
+npm run tauri:build
+```
+
+Hasilnya `src-tauri/target/release/bundle/appimage/NiteMovie_0.1.0_amd64.AppImage`. `tauri build` lebih dulu menjalankan `scripts/siapkan-tauri.mjs`, yang menyalin `server/`, `public/`, dan dependensi produksi ke `src-tauri/aplikasi-node/`; salinan itu ikut di dalam AppImage, jadi paket tidak bergantung pada folder repo. Untuk `cargo build` biasa di `src-tauri/`, jalankan `npm run tauri:siapkan` dulu.
+
+- Versi dipatok: `tauri` 2.12.5, `tauri-build` 2.7.4, `tauri-plugin-single-instance` 2.5.5, `@tauri-apps/cli` 2.12.4 (devDependency npm). Semua rilis stabil yang sudah lebih dari dua minggu pada 25 November 2026. CLI lewat npm karena berupa biner jadi (satu paket npm), sedangkan `cargo install tauri-cli` harus mengompilasi ratusan crate.
+- Node tidak ikut di dalam paket. Aplikasi memakai `node` dari PATH, lalu `~/.local/bin/node`, `/usr/local/bin/node`, `/usr/bin/node`. Bila tidak ketemu, jendela menampilkan pesan.
+- Data: `~/.local/share/NiteMovie` (atau `$XDG_DATA_HOME/NiteMovie`), kecuali `STORYBOARD_DATA_DIR` diset. Saat pertama jalan, bila folder itu kosong dan `~/.copilot/jalur/film-render-topview/integrasi/storyboard/data` ada, isinya disalin sekali (folder lama tidak diubah atau dihapus). Folder data dibuat dengan izin 700 karena berisi token Topview.
+- Port tetap 4317 (`STORYBOARD_PORT` untuk uji). Bila port dipakai, jendela menampilkan pesan "Port sedang dipakai" dan server tidak dijalankan.
+- Satu instans: membuka lagi hanya memunculkan jendela yang ada. Menutup jendela mengirim SIGTERM ke server (sempat menyimpan `project.json`), lalu aplikasi keluar. Bila NiteMovie mati mendadak, server ikut berhenti (`PR_SET_PDEATHSIG`).
+- Jendela hanya membuka halaman bawaan dan `http://localhost:<port>`. Alamat lain dan semua tab baru dibuka dengan `xdg-open` di browser bawaan. Halaman tidak diberi izin API Tauri apa pun (tanpa capability, `withGlobalTauri` mati); permintaan izin kamera, mikrofon, lokasi, dan notifikasi ditolak. CSP Tauri hanya berlaku untuk halaman bawaan (`src-tauri/halaman/`); halaman aplikasi dilayani server Node seperti sebelumnya.
+- Ikon: ikon tema Adwaita `video-x-generic` (CC-BY-SA-3.0 atau LGPL-3.0) sampai ada logo resmi.
+
+### Pasang AppImage di menu aplikasi
+
+Tingkat pengguna, tanpa sudo. Perintah ini menimpa `~/.local/share/applications/nitemovie.desktop` (menu versi Electron), jadi jalankan setelah Ay setuju pindah ke Tauri. Tutup NiteMovie versi Electron dulu, supaya port 4317 bebas dan salinan data pertama memuat perubahan terakhir.
+
+```
+mkdir -p ~/Applications ~/.local/share/applications
+cp src-tauri/target/release/bundle/appimage/NiteMovie_0.1.0_amd64.AppImage ~/Applications/NiteMovie.AppImage
+chmod +x ~/Applications/NiteMovie.AppImage
+sed "s|@APPIMAGE@|$HOME/Applications/NiteMovie.AppImage|" src-tauri/nitemovie.desktop > ~/.local/share/applications/nitemovie.desktop
+update-desktop-database ~/.local/share/applications
+```
+
+Kembali ke Electron: jalankan lagi perintah `sed` di bagian "Pasang di menu aplikasi" di bawah.
+
+## Aplikasi desktop NiteMovie (Electron, cadangan)
 
 Server yang sama bisa jalan di dalam jendela Electron, tanpa browser:
 

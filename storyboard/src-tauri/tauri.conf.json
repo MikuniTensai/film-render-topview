@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NiteMovie",
+  "version": "0.1.0",
+  "identifier": "com.nitedreamworks.nitemovie",
+  "build": {
+    "frontendDist": "halaman",
+    "beforeBuildCommand": "node scripts/siapkan-tauri.mjs"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "category": "Video",
+    "shortDescription": "Scene, panel, dan generate gambar lewat Topview",
+    "icon": ["icons/icon.png"],
+    "resources": {
+      "aplikasi-node/": "aplikasi-node/"
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}

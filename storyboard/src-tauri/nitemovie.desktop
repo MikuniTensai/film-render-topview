@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=NiteMovie
+GenericName=Storyboard MV
+Comment=Scene, panel, dan generate gambar lewat Topview
+Keywords=storyboard;mv;video;topview;
+Exec="@APPIMAGE@"
+Icon=video-x-generic
+Terminal=false
+Categories=AudioVideo;Video;
+StartupNotify=true
+StartupWMClass=Nitemovie

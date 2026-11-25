@@ -1,0 +1,407 @@
+// NiteMovie versi Tauri: server Node Papan Storyboard berjalan sebagai proses anak,
+// jendela hanya menampilkan halaman lokalnya (keputusan Ay no. 23, menggantikan Electron).
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tauri::webview::{NewWindowResponse, PermissionResponse};
+use tauri::window::Color;
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+const WINDOW: &str = "utama";
+const SERVER_START_TIMEOUT: Duration = Duration::from_secs(30);
+const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+// Data Electron/npm start tempat Ay membuat proyek "Great To Grow"; disalin sekali, tidak dipindah.
+const LEGACY_DATA: &str = ".copilot/jalur/film-render-topview/integrasi/storyboard/data";
+
+struct Server(Mutex<Option<Child>>);
+
+fn main() {
+    tauri::Builder::default()
+        // Harus plugin pertama: instans kedua berhenti sebelum sempat menjalankan server.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window(WINDOW) {
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
+        .manage(Server(Mutex::new(None)))
+        .setup(|app| {
+            let port = port();
+            let origin = format!("http://localhost:{port}");
+            let win = build_window(app.handle(), &origin)?;
+            match start_server(app.handle(), port) {
+                Ok(()) => {
+                    let handle = app.handle().clone();
+                    thread::spawn(move || wait_for_server(&handle, &win, port, &origin));
+                }
+                Err((title, message)) => show_error(&win, &title, &message),
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("NiteMovie gagal dibuka")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                stop_server(app);
+            }
+        });
+}
+
+// Port harus tetap (redirect OAuth Topview terdaftar ke port ini). Nilai yang sama
+// dikirim ke server supaya keduanya tidak pernah berbeda.
+fn port() -> u16 {
+    env::var("STORYBOARD_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(4317)
+}
+
+fn build_window(app: &AppHandle, origin: &str) -> tauri::Result<WebviewWindow> {
+    let app_origin = Url::parse(origin).expect("origin valid").origin();
+    let nav_origin = app_origin.clone();
+    WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("index.html".into()))
+        .title("NiteMovie")
+        .inner_size(1440.0, 900.0)
+        .min_inner_size(360.0, 320.0)
+        .background_color(Color(0x0A, 0x09, 0x02, 0xFF)) // warna latar tema, supaya tidak berkedip putih
+        // Navigasi hanya di halaman bawaan (memuat/galat) dan server lokal. Alamat luar
+        // (login Topview, canvas) dibuka di browser bawaan; login tetap selesai karena
+        // Topview kembali ke localhost:PORT/oauth/callback dan server memberi tahu jendela lewat /api/events.
+        .on_navigation(move |url| {
+            if url.scheme() == "tauri" || url.origin() == nav_origin {
+                return true;
+            }
+            open_external(url);
+            false
+        })
+        // Tab baru (gambar asli, canvas Topview) selalu ke browser bawaan, sama seperti versi Electron.
+        .on_new_window(|url, _features| {
+            open_external(&url);
+            NewWindowResponse::Deny
+        })
+        .on_permission_request(|_webview, _kind| PermissionResponse::Deny)
+        // Halaman menamai dirinya "Papan Storyboard"; judul jendela memakai nama aplikasi tanpa mengubah public/.
+        .on_document_title_changed(|win, title| {
+            let _ = win.set_title(&title.replace("Papan Storyboard", "NiteMovie"));
+        })
+        .build()
+}
+
+fn open_external(url: &Url) {
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(url.as_str()).stdin(Stdio::null());
+    clean_appimage_env(&mut cmd);
+    match cmd.spawn() {
+        // Ditunggu di thread sendiri supaya tidak jadi proses zombie.
+        Ok(mut child) => {
+            thread::spawn(move || child.wait());
+        }
+        Err(err) => eprintln!("xdg-open gagal untuk {url}: {err}"),
+    }
+}
+
+// Variabel lingkungan dari AppRun AppImage menunjuk ke pustaka di dalam paket. Program
+// sistem (node, browser) harus memakai pustaka sistemnya sendiri.
+fn clean_appimage_env(cmd: &mut Command) {
+    if env::var_os("APPIMAGE").is_none() {
+        return;
+    }
+    for key in [
+        "LD_LIBRARY_PATH",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GI_TYPELIB_PATH",
+        "GIO_EXTRA_MODULES",
+        "GIO_MODULE_DIR",
+        "GSETTINGS_SCHEMA_DIR",
+        "GTK_DATA_PREFIX",
+        "GTK_EXE_PREFIX",
+        "GTK_IM_MODULE_FILE",
+        "GTK_PATH",
+        "GTK_THEME",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PERLLIB",
+        "QT_PLUGIN_PATH",
+    ] {
+        cmd.env_remove(key);
+    }
+    if let Some(appdir) = env::var_os("APPDIR") {
+        for key in ["PATH", "XDG_DATA_DIRS"] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, without_appdir(&value, Path::new(&appdir)));
+            }
+        }
+    }
+}
+
+fn without_appdir(value: &OsString, appdir: &Path) -> OsString {
+    let kept: Vec<PathBuf> = env::split_paths(value).filter(|p| !p.starts_with(appdir)).collect();
+    env::join_paths(kept).unwrap_or_else(|_| value.clone())
+}
+
+fn start_server(app: &AppHandle, port: u16) -> Result<(), (String, String)> {
+    // Cek port sebelum server dijalankan supaya pesannya jelas. Bila program lain merebut
+    // port setelah cek ini, server keluar dan wait_for_server menampilkan galat server berhenti.
+    if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+        return Err((
+            "Port sedang dipakai".into(),
+            format!(
+                "Port {port} sudah dipakai program lain, kemungkinan NiteMovie versi Electron atau Papan Storyboard \
+                 yang dijalankan dengan \"npm start\" di terminal lain.\n\nAplikasi tidak pindah port, karena alamat \
+                 kembali login Topview terdaftar ke port {port}. Tutup program itu, lalu buka NiteMovie lagi. \
+                 Untuk melihat siapa yang memakainya: ss -ltnp | grep {port}"
+            ),
+        ));
+    }
+
+    let data = data_dir().map_err(|err| ("Folder data tidak bisa disiapkan".to_string(), format!("{err}")))?;
+    let app_dir = app
+        .path()
+        .resource_dir()
+        .map(|dir| dir.join("aplikasi-node"))
+        .map_err(|err| ("Berkas aplikasi tidak ditemukan".to_string(), format!("{err}")))?;
+    let node = node_bin();
+
+    let mut cmd = Command::new(&node);
+    cmd.arg(app_dir.join("server/index.mjs"))
+        .current_dir(&app_dir)
+        .env("STORYBOARD_PORT", port.to_string())
+        .env("STORYBOARD_DATA_DIR", &data)
+        .stdin(Stdio::null());
+    clean_appimage_env(&mut cmd);
+    // Server ikut berhenti (SIGTERM, sempat menyimpan project.json) bila NiteMovie mati mendadak.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().map_err(|err| {
+        (
+            "Node.js tidak bisa dijalankan".to_string(),
+            format!(
+                "NiteMovie butuh Node.js 20 atau lebih baru ({}): {err}\n\nPasang dengan: sudo pacman -S nodejs",
+                node.display()
+            ),
+        )
+    })?;
+    *app.state::<Server>().0.lock().unwrap() = Some(child);
+    Ok(())
+}
+
+fn wait_for_server(app: &AppHandle, win: &WebviewWindow, port: u16, origin: &str) {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let started = Instant::now();
+    loop {
+        let exited = match app.state::<Server>().0.lock().unwrap().as_mut() {
+            Some(child) => child.try_wait().ok().flatten(),
+            None => return, // aplikasi sedang ditutup
+        };
+        if let Some(status) = exited {
+            return show_error(
+                win,
+                "Server NiteMovie berhenti",
+                &format!(
+                    "Server lokal keluar sebelum siap ({status}). Bila jalan dari terminal, pesan galatnya ada di \
+                     terminal itu. Penyebab yang umum: port {port} direbut program lain."
+                ),
+            );
+        }
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+            let _ = win.navigate(Url::parse(origin).expect("origin valid"));
+            return;
+        }
+        if started.elapsed() > SERVER_START_TIMEOUT {
+            return show_error(
+                win,
+                "Server NiteMovie tidak menjawab",
+                &format!(
+                    "Server lokal belum mendengarkan port {port} setelah {} detik.",
+                    SERVER_START_TIMEOUT.as_secs()
+                ),
+            );
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn show_error(win: &WebviewWindow, title: &str, message: &str) {
+    eprintln!("{title}: {message}");
+    let mut url = Url::parse("tauri://localhost/index.html").expect("url halaman bawaan");
+    url.query_pairs_mut()
+        .append_pair("judul", title)
+        .append_pair("pesan", message);
+    let _ = win.navigate(url);
+}
+
+/// SIGTERM lalu tunggu: server menutup koneksi dan menyelesaikan tulisan project.json.
+fn stop_server(app: &AppHandle) {
+    let Some(mut child) = app.state::<Server>().0.lock().unwrap().take() else {
+        return;
+    };
+    if let Ok(None) = child.try_wait() {
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + SERVER_STOP_TIMEOUT;
+        while let Ok(None) = child.try_wait() {
+            if Instant::now() > deadline {
+                eprintln!(
+                    "Server tidak berhenti dalam {} detik, dihentikan paksa.",
+                    SERVER_STOP_TIMEOUT.as_secs()
+                );
+                let _ = child.kill();
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let _ = child.wait();
+}
+
+// Node dari PATH dulu. Cadangan untuk peluncur yang PATH-nya pendek (systemd --user hanya
+// /usr/local/bin:/usr/bin); di PC Ay node ada di ~/.local/bin, bukan paket sistem.
+fn node_bin() -> PathBuf {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let fallbacks = home()
+        .map(|h| h.join(".local/bin"))
+        .into_iter()
+        .chain([PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")]);
+    env::split_paths(&path)
+        .chain(fallbacks)
+        .map(|dir| dir.join("node"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("node"))
+}
+
+fn home() -> io::Result<PathBuf> {
+    env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME tidak diset"))
+}
+
+/// STORYBOARD_DATA_DIR bila diset, selain itu $XDG_DATA_HOME/NiteMovie (~/.local/share/NiteMovie).
+fn data_dir() -> io::Result<PathBuf> {
+    if let Some(dir) = env::var_os("STORYBOARD_DATA_DIR").filter(|d| !d.is_empty()) {
+        // Diubah jadi path absolut karena server berjalan dari folder aplikasi, bukan folder kerja ini.
+        return Ok(env::current_dir()?.join(dir));
+    }
+    let home = home()?;
+    let base = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"));
+    let dir = base.join("NiteMovie");
+    let legacy = home.join(LEGACY_DATA);
+    if is_empty_dir(&dir)? && legacy.is_dir() {
+        copy_once(&legacy, &dir)?;
+    } else {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+    }
+    Ok(dir)
+}
+
+fn is_empty_dir(dir: &Path) -> io::Result<bool> {
+    match fs::read_dir(dir) {
+        Ok(mut entries) => Ok(entries.next().is_none()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(err) => Err(err),
+    }
+}
+
+/// Salinan dibuat di folder sementara lalu di-rename, supaya salinan yang terputus
+/// tidak pernah terlihat sebagai folder data yang sudah jadi. Folder lama tidak disentuh.
+fn copy_once(from: &Path, to: &Path) -> io::Result<()> {
+    let tmp = to.with_file_name("NiteMovie.menyalin");
+    if tmp.exists() {
+        // Sisa salinan yang terputus pada pembukaan sebelumnya, isinya hanya salinan.
+        fs::remove_dir_all(&tmp)?;
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    copy_tree(from, &tmp)?;
+    // Berisi token OAuth Topview: hanya pemilik yang boleh membaca.
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))?;
+    fs::rename(&tmp, to)?; // folder tujuan kosong boleh ditimpa rename
+    eprintln!("Data lama disalin dari {} ke {}", from.display(), to.display());
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target)?;
+        } else {
+            eprintln!(
+                "Dilewati saat menyalin data (bukan berkas biasa): {}",
+                entry.path().display()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("nitemovie-uji-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn copy_once_copies_tree_and_keeps_source() {
+        let root = scratch("salin");
+        let from = root.join("lama");
+        fs::create_dir_all(from.join("projects/pr_000000000001/images")).unwrap();
+        fs::write(from.join("log.jsonl"), "a\n").unwrap();
+        fs::write(from.join("projects/pr_000000000001/project.json"), "{}").unwrap();
+        let to = root.join("baru/NiteMovie");
+        fs::create_dir_all(&to).unwrap(); // folder kosong yang sudah ada tetap dihitung kosong
+
+        assert!(is_empty_dir(&to).unwrap());
+        copy_once(&from, &to).unwrap();
+
+        assert_eq!(fs::read_to_string(to.join("log.jsonl")).unwrap(), "a\n");
+        assert!(to.join("projects/pr_000000000001/images").is_dir());
+        assert!(from.join("projects/pr_000000000001/project.json").is_file());
+        assert!(!root.join("baru/NiteMovie.menyalin").exists());
+        assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(!is_empty_dir(&to).unwrap());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn without_appdir_drops_only_bundle_paths() {
+        let value = OsString::from("/tmp/.mount_x/usr/bin:/usr/local/bin:/usr/bin");
+        assert_eq!(
+            without_appdir(&value, Path::new("/tmp/.mount_x")),
+            OsString::from("/usr/local/bin:/usr/bin")
+        );
+    }
+}

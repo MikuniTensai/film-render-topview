@@ -1,3 +1,7 @@
 node_modules/
 # data/ berisi token OAuth Topview (auth.json) dan hasil generate. Jangan di-commit.
 data/
+# Hasil build Tauri dan salinan aplikasi Node untuk paket (scripts/siapkan-tauri.mjs).
+src-tauri/target/
+src-tauri/gen/
+src-tauri/aplikasi-node/
