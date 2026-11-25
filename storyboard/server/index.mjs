@@ -264,13 +264,13 @@ async function handleApi(req, res, url) {
   }
   if (route === 'GET /topview/canvases') return ok(await topview.listCanvases());
   if (route === 'POST /topview/estimate') {
-    const estimate = await topview.estimateImageCredits({
+    const { credits } = await topview.estimateImageCredits({
       model: body.model,
       aspectRatio: body.aspectRatio,
       resolution: body.resolution,
       quality: body.quality,
     });
-    return ok({ estimate: Number.isFinite(estimate) ? estimate : null });
+    return ok({ estimate: credits });
   }
 
   return sendJson(res, 404, { error: 'Alamat API tidak dikenal.' });

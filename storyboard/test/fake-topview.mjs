@@ -171,6 +171,10 @@ export async function startFakeTopview() {
     models: structuredClone([...MODELS, ...VIDEO_MODELS]), // tes boleh mengubah batas acuan dan model
     subscribed: true, // false: submit ditolak "Please subscribe to generate." tanpa memotong kredit
     estimateMissing: false, // true: perkiraan tanpa angka
+    estimateExtra: {}, // isian tambahan jawaban perkiraan, mis. { unlimitedApplied: true }
+    // Log kredit tiruan; bentuk barisnya tebakan, belum disalin dari jawaban asli Topview.
+    creditLogs: [], // { id, taskId, taskType, credit, createTime }
+    creditLogMode: 'normal', // 'normal' | 'error' | 'duplicate' (dua baris per task) | 'hidden' (tanpa baris)
     assetProjection: 'projected', // status kartu aset baru; 'pending_projection' untuk uji menunggu
     uploads: 0,
     putKeys: new Set(), // objectKey yang PUT-nya berhasil
@@ -230,15 +234,20 @@ export async function startFakeTopview() {
           return jsonText({
             code: '200',
             message: 'Success',
-            result: { taskType: args.req.taskType, billingMode: 'estimated', estimatedCredits: credits, estimatedPayableCredits: credits, count: 1 },
+            result: { taskType: args.req.taskType, billingMode: 'estimated', estimatedCredits: credits, estimatedPayableCredits: credits, count: 1, ...state.estimateExtra },
           });
         }
         const credits = args.req.taskType === 'image_edit' ? 0.4 : args.req.resolution === '2K' ? 0.3 : 0.2;
         return jsonText({
           code: '200',
           message: 'Success',
-          result: { taskType: args.req.taskType, billingMode: 'estimated', estimatedCredits: credits, estimatedPayableCredits: credits, count: 1 },
+          result: { taskType: args.req.taskType, billingMode: 'estimated', estimatedCredits: credits, estimatedPayableCredits: credits, count: 1, ...state.estimateExtra },
         });
+      }
+      case 'topview_list_credit_logs': {
+        if (state.creditLogMode === 'error') return failure('errorCode=INTERNAL_ERROR message="Log kredit sedang tidak tersedia" retryable=true');
+        const records = state.creditLogMode === 'hidden' ? [] : state.creditLogs.flatMap((row) => (state.creditLogMode === 'duplicate' ? [row, { ...row, id: `${row.id}b` }] : [row]));
+        return jsonText({ code: '200', message: 'Success', result: { total: records.length, records } });
       }
       case 'create_topview_canvas_asset_node': {
         if (!SHORT_PREFIX[args.assetKind] || !args.title || args.height !== undefined) {
@@ -396,6 +405,7 @@ export async function startFakeTopview() {
         });
         state.commands.set(args.commandId, { nodeId, taskId });
         state.credit = Math.round((state.credit - (isVideo ? 2.8 : 0.2)) * 100) / 100;
+        state.creditLogs.push({ id: `log_${state.creditLogs.length + 1}`, taskId, taskType: args.taskType, credit: isVideo ? -2.8 : -0.2, createTime: '2026-11-25 05:10:00' });
         return structured({ status: 'init', nodeId, taskId, commandId: args.commandId, revision: state.nodes.length, capabilityVersion: args.capabilityVersion });
       }
       case 'refresh_topview_canvas_generation_task': {

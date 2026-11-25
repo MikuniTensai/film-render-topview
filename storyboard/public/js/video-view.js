@@ -23,6 +23,7 @@ import {
   modelName,
 } from './store.js';
 import { Dialog, Elapsed, formatCredit, formatTime, pad2 } from './ui.js';
+import { CostFact, CreditNotice } from './biaya-view.js';
 import { Icon } from './icons.js';
 import { LockedModel, ModelPicker } from './komponen.js';
 import { clipModel, durationOptions, formatSeconds, parseSongLength, summarizeDurations } from './video-summary.js';
@@ -165,6 +166,7 @@ export function ClipViewer({ scene, clip, index }) {
                 ? html`<div class="fact"><dt>Suara bawaan</dt><dd>${video.params.nativeAudio ? 'Nyala' : 'Mati'}</dd></div>`
                 : null}
               <div class="fact"><dt>Dibuat</dt><dd>${formatTime(video.createdAt)}</dd></div>
+              <${CostFact} cost=${video.cost} />
             </dl>
             <div class="button-row">
               <a class="button" href=${videoUrl(video)} target="_blank" rel="noopener"><${Icon} name="arrow-square-out" />Buka berkas asli</a>
@@ -751,6 +753,7 @@ export function VideoGenerateDialog({ clipIds }) {
                 `;
               })}
             </ul>
+            <${CreditNotice} items=${ready} total=${plan.total} balance=${plan.balance} />
             <div class="totals">
               <div class="totals-row"><span>Perkiraan biaya ${ready.length} klip</span><strong>${formatCredit(plan.total)} kredit</strong></div>
               <div class="totals-row"><span>Saldo sekarang</span><strong>${formatCredit(plan.balance)} kredit</strong></div>
