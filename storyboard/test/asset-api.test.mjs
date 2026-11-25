@@ -243,7 +243,7 @@ test('hapus aset yang dipakai panel: 409 dengan daftar panel, lalu ?confirm=1 me
   const after = await project();
   assert.ok(!after.assets.some((item) => item.id === asset.id));
   assert.deepEqual(after.scenes[1].panels[0].assetIds, []);
-  assert.deepEqual(events.find((event) => event.type === 'asset').data, { projectId: mv, id: asset.id, asset: null, detachedPanelIds: [panelId] });
+  assert.deepEqual(events.find((event) => event.type === 'asset').data, { projectId: mv, id: asset.id, asset: null, detachedPanelIds: [panelId], rewrittenPrompts: [] });
 });
 
 test('tidak ada jalur generate untuk aset: rute tak dikenal, tanpa submit', async () => {

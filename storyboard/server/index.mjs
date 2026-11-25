@@ -183,8 +183,8 @@ async function handleProjectApi({ method, parts, body, url, ok }, projectId) {
   if (parts[0] === 'panels' && parts[1]) {
     const panelId = parts[1];
     if (parts.length === 2 && method === 'PATCH') {
-      store.updatePanel(projectId, panelId, body);
-      return ok();
+      // `panel` ikut dikirim: sebutan @ di prompt bisa mengubah assetIds (kontrak-mention-wajah.md bagian 3).
+      return ok({ ok: true, panel: store.updatePanel(projectId, panelId, body) });
     }
     if (parts.length === 2 && method === 'DELETE') return ok({ project: await store.deletePanel(projectId, panelId) });
     if (parts[2] === 'images' && parts[3] && method === 'DELETE') {

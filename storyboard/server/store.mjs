@@ -19,6 +19,7 @@ import {
 } from './config.mjs';
 import { buildGreatToGrowContent } from './seed.mjs';
 import { emit, log } from './bus.mjs';
+import { mentionToken, parseMentions } from './plan.mjs';
 
 export function newId(prefix) {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
@@ -56,7 +57,7 @@ export class UploadError extends Error {
   }
 }
 
-export const PROJECT_VERSION = 5;
+export const PROJECT_VERSION = 6;
 
 // Isian teks scene yang bisa ditulis Claude, dengan batas panjangnya.
 export const SCENE_LIMITS = { title: 120, concept: 2000, lyrics: 4000, note: 2000, styleOverride: 2000 };
@@ -145,6 +146,8 @@ function upgradeProject(project, id, file) {
   // Versi 5 (RENCANA-VIDEO bagian 5): null = ikut default Topview / belum diisi.
   project.settings.songDurationSec ??= null;
   project.settings.videoModel ??= null;
+  // Versi 6 (kontrak-mention-wajah.md): detail wajah aset Character.
+  for (const asset of project.assets) asset.faceImages ??= [];
   for (const scene of project.scenes) normalizeScene(scene);
   return true;
 }
@@ -537,8 +540,8 @@ export function addPanel(projectId, sceneId) {
 
 export function updatePanel(projectId, panelId, patch) {
   const { project, panel } = findPanel(projectId, panelId);
-  const assetIds = 'assetIds' in patch ? checkPanelAssetIds(project, patch.assetIds) : null;
   const fields = pickStrings(patch, ['title', 'prompt', 'aspectRatio', 'model'], { title: 120, prompt: 3500, model: 160 });
+  const assetIds = panelAssetIds(project, panel, patch, fields);
   // Model panel (G1, skema v5): null atau kosong = ikut model proyek.
   // Keberadaannya di Topview diperiksa saat preview, bukan di sini.
   if ('model' in fields) fields.model = fields.model?.trim() || null;
@@ -745,6 +748,30 @@ function checkPanelAssetIds(project, value) {
   return [...value];
 }
 
+/**
+ * Aset panel sesudah patch (keputusan Ay 24, kontrak-mention-wajah.md bagian 3):
+ * aset yang disebut di prompt selalu ikut `assetIds`; sebutan baru menambahkan,
+ * sebutan yang dihapus melepas aset itu kecuali `assetIds` di patch yang sama
+ * memintanya tetap. Patch `assetIds` saja tidak boleh melepas aset yang masih
+ * disebut. null = `assetIds` tidak berubah.
+ */
+function panelAssetIds(project, panel, patch, fields) {
+  const explicit = 'assetIds' in patch ? checkPanelAssetIds(project, patch.assetIds) : null;
+  const before = parseMentions(panel.prompt);
+  const after = 'prompt' in fields ? parseMentions(fields.prompt) : before;
+  const unknown = after.filter((id) => !project.assets.some((asset) => asset.id === id));
+  if (unknown.length) throw new InputError(`Prompt menyebut aset yang tidak ada di proyek ini: ${unknown.join(', ')}.`);
+  if (!explicit && !('prompt' in fields)) return null;
+  if (explicit && !('prompt' in fields)) {
+    const kept = after.filter((id) => !explicit.includes(id)).map((id) => project.assets.find((asset) => asset.id === id).name);
+    if (kept.length) throw new InputError(`Aset ${kept.join(', ')} masih disebut di prompt. Hapus sebutannya dulu.`);
+  }
+  const next = explicit ?? panel.assetIds.filter((id) => after.includes(id) || !before.includes(id));
+  for (const id of after) if (!next.includes(id)) next.push(id);
+  if (next.length > MAX_PANEL_ASSETS) throw new InputError(`Maksimal ${MAX_PANEL_ASSETS} aset per panel.`);
+  return next;
+}
+
 function checkImageRoom(asset) {
   if (asset.images.length >= MAX_ASSET_IMAGES) throw new InputError(`Maksimal ${MAX_ASSET_IMAGES} gambar per aset.`);
 }
@@ -800,6 +827,7 @@ export async function createAsset(projectId, input) {
     prompt: fields.prompt ?? '',
     images: [],
     activeImageId: null,
+    faceImages: [],
     job: null,
     draft: null,
     topview: {},
@@ -829,21 +857,29 @@ export function updateAsset(projectId, assetId, patch) {
 export async function deleteAsset(projectId, assetId, { confirm = false } = {}) {
   const { project, asset } = findAsset(projectId, assetId);
   if (asset.job && asset.job.status !== 'failed') throw new InputError('Aset ini sedang membuat gambar. Tunggu sampai selesai.');
+  const token = mentionToken(assetId);
   const users = project.scenes.flatMap((scene) =>
     scene.panels
-      .filter((panel) => panel.assetIds.includes(assetId))
+      .filter((panel) => panel.assetIds.includes(assetId) || (panel.prompt || '').includes(token))
       .map((panel) => ({ sceneId: scene.id, panelId: panel.id, sceneTitle: scene.title, panelTitle: panel.title })),
   );
   if (users.length && !confirm) {
     throw new ConflictError('asset-in-use', 'Aset ini dipakai di panel. Hapus lagi dengan konfirmasi untuk melepasnya dari panel itu.', { panels: users });
   }
+  // Sebutan @ aset yang dihapus menjadi nama aset biasa, supaya kalimat prompt tetap utuh.
+  const rewrittenPrompts = [];
   for (const scene of project.scenes) {
-    for (const panel of scene.panels) panel.assetIds = panel.assetIds.filter((id) => id !== assetId);
+    for (const panel of scene.panels) {
+      panel.assetIds = panel.assetIds.filter((id) => id !== assetId);
+      if (!(panel.prompt || '').includes(token)) continue;
+      panel.prompt = panel.prompt.split(token).join(asset.name);
+      rewrittenPrompts.push({ panelId: panel.id, prompt: panel.prompt });
+    }
   }
-  await trashImages(project, asset.images, assetsDir(project.id));
+  await trashImages(project, [...asset.images, ...asset.faceImages], assetsDir(project.id));
   project.assets = project.assets.filter((item) => item.id !== assetId);
   save(project);
-  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId) });
+  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId), rewrittenPrompts });
   log('info', `Aset "${asset.name}" dihapus.`, { projectId });
 }
 
@@ -870,18 +906,73 @@ function displayName(name) {
   return base.slice(0, 120) || null;
 }
 
-export async function addAssetUpload(projectId, assetId, bytes, originalName) {
-  const { project, asset } = findAsset(projectId, assetId);
+function checkUpload(bytes) {
   if (!bytes.length) throw new InputError('Berkas kosong.');
   if (bytes.length > UPLOAD_MAX_BYTES) throw new UploadError(413, `Berkas lebih dari ${UPLOAD_MAX_BYTES / 1024 / 1024} MB.`);
   const type = detectUploadType(bytes);
   if (!type) throw new UploadError(415, 'Hanya gambar PNG atau JPEG yang bisa diunggah (batas unggah Topview).');
-  checkImageRoom(asset);
+  return type;
+}
+
+/** Menulis berkas unggahan ke folder aset. Path selalu buatan server; id berawalan `ai_` supaya disajikan /asset-images. */
+async function writeUpload(project, bytes, type, originalName) {
   const id = newId('ai');
   const file = `${id}.${type.extension}`;
   await fsp.mkdir(assetsDir(project.id), { recursive: true });
   await fsp.writeFile(path.join(assetsDir(project.id), file), bytes, { flag: 'wx' });
-  pushAssetImage(asset, { id, file, mime: type.mime, bytes: bytes.length, source: 'upload', from: null, originalName: displayName(originalName) });
+  return { id, file, mime: type.mime, bytes: bytes.length, originalName: displayName(originalName) };
+}
+
+export async function addAssetUpload(projectId, assetId, bytes, originalName) {
+  const { project, asset } = findAsset(projectId, assetId);
+  const type = checkUpload(bytes);
+  checkImageRoom(asset);
+  const image = await writeUpload(project, bytes, type, originalName);
+  pushAssetImage(asset, { ...image, source: 'upload', from: null });
+  return assetChanged(project, asset);
+}
+
+// ---------- Detail wajah aset Character (skema versi 6, kontrak-mention-wajah.md) ----------
+
+// 4 detail wajah: 3 Character lengkap (1 + 4 gambar) masih muat di batas 16 acuan image_edit.
+export const MAX_FACE_IMAGES = 4;
+
+function findFace(projectId, assetId, faceImageId) {
+  const found = findAsset(projectId, assetId);
+  const face = found.asset.faceImages.find((item) => item.id === faceImageId);
+  if (!face) throw new NotFoundError('Detail wajah');
+  return { ...found, face };
+}
+
+export async function addFaceUpload(projectId, assetId, bytes, originalName) {
+  const { project, asset } = findAsset(projectId, assetId);
+  if (asset.kind !== 'character') throw new InputError('Detail wajah hanya untuk aset Karakter.');
+  const type = checkUpload(bytes);
+  if (asset.faceImages.length >= MAX_FACE_IMAGES) throw new InputError(`Maksimal ${MAX_FACE_IMAGES} detail wajah per karakter.`);
+  const image = await writeUpload(project, bytes, type, originalName);
+  asset.faceImages.push({ ...image, createdAt: new Date().toISOString() });
+  return assetChanged(project, asset);
+}
+
+/** Berkas dipindah ke trash. Media node-nya di canvas tidak dihapus (KA2), hanya tidak dikirim lagi. */
+export async function deleteFaceImage(projectId, assetId, faceImageId) {
+  const { project, asset, face } = findFace(projectId, assetId, faceImageId);
+  await trashImages(project, [face], assetsDir(project.id));
+  asset.faceImages = asset.faceImages.filter((item) => item.id !== faceImageId);
+  return assetChanged(project, asset);
+}
+
+/** Urutan baru detail wajah = urutan kirim ke Topview. `faceImageIds` harus berisi semua id, masing-masing sekali. */
+export function orderFaceImages(projectId, assetId, faceImageIds) {
+  const { project, asset } = findAsset(projectId, assetId);
+  const current = asset.faceImages.map((item) => item.id);
+  const valid =
+    Array.isArray(faceImageIds) &&
+    faceImageIds.length === current.length &&
+    new Set(faceImageIds).size === current.length &&
+    faceImageIds.every((id) => current.includes(id));
+  if (!valid) throw new InputError('faceImageIds harus berisi semua id detail wajah aset ini, masing-masing sekali.');
+  asset.faceImages = faceImageIds.map((id) => asset.faceImages.find((item) => item.id === id));
   return assetChanged(project, asset);
 }
 
