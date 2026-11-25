@@ -40,6 +40,19 @@ export function Notices({ state }) {
               role=${state.notice.kind === 'error' ? 'alert' : 'status'}
             >
               <span>${state.notice.text}</span>
+              ${state.notice.action
+                ? html`<button
+                    type="button"
+                    class="button"
+                    onClick=${() => {
+                      const { run } = state.notice.action;
+                      clearNotice();
+                      run();
+                    }}
+                  >
+                    ${state.notice.action.label}
+                  </button>`
+                : null}
               <button type="button" class="button" onClick=${clearNotice}>Tutup pesan</button>
             </div>
           `

@@ -1,0 +1,69 @@
+/* Sebutan @ di Prompt visual dan detail wajah aset Karakter. Dari mockup/2026-11-25-mention-wajah/cek/mention.css
+   (mockup v1, SETUJU): hanya token yang sudah ada, tidak ada warna, ukuran teks, radius, atau ikon baru. */
+
+/* Textarea asli di atas cermin yang menandai sebutan. Cermin (dalam alur) menentukan tinggi isian dan textarea
+   mengisi sel yang sama tanpa gulir, jadi baris teks dan tanda sebutan selalu sejajar. */
+.mention-field { position: relative; display: grid; border-radius: var(--radius-control); background: var(--color-surface-sunken); }
+.mention-field > .textarea { grid-area: 1 / 1; }
+.mention-mirror { min-height: calc(7 * 1.5em + 2 * var(--space-2) + 2px); color: transparent; background: transparent; white-space: pre-wrap; overflow-wrap: break-word; overflow: hidden; resize: none; pointer-events: none; user-select: none; }
+.mention-input { position: relative; height: 100%; overflow: hidden; resize: none; background: transparent; caret-color: var(--color-text); }
+.mention-mirror mark { color: transparent; background: var(--color-raised-hover); border-radius: 3px; box-shadow: 0 0 0 1px var(--color-raised-hover), 0 0 0 2px var(--color-border-control); }
+.mention-mirror mark.is-text-only { background: transparent; box-shadow: none; outline: 1px dashed var(--color-border-control); outline-offset: 1px; }
+.mention-mirror .caret-probe { display: inline-block; width: 0; }
+
+/* Daftar @. HP: selebar isian, karena papan ketik menutup bagian bawah layar. */
+.mention-pop { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + var(--space-1)); display: grid; gap: var(--space-1); max-height: 22rem; overflow-y: auto; padding: var(--space-1); border: 1px solid var(--color-border-control); border-radius: var(--radius-surface); background: var(--color-surface); }
+.mention-pop[hidden] { display: none; }
+@media (min-width: 860px) { .mention-pop { right: auto; width: min(100%, 26rem); left: var(--pop-x, 0); top: var(--pop-y, calc(100% + var(--space-1))); } }
+.mention-query { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; padding: var(--space-1) var(--space-2); }
+.mention-query code { font-family: var(--font-mono); font-size: var(--text-md); font-weight: 700; overflow-wrap: anywhere; }
+.mention-groups { display: grid; gap: var(--space-1); }
+.mention-group { display: grid; gap: 2px; }
+.mention-group-head { padding: var(--space-2) var(--space-2) 2px; }
+.mention-opt { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); gap: var(--space-1) var(--space-3); align-items: center; min-height: var(--target); padding: var(--space-1); border-radius: var(--radius-control); cursor: pointer; }
+.mention-opt:hover { background: var(--color-surface-hover); }
+.mention-opt[aria-selected="true"] { background: var(--color-selected-surface); box-shadow: inset 0 0 0 1px var(--color-selected-outline); }
+/* Merah galat di permukaan terpilih hanya 3,83:1, jadi di daftar galat ditandai ikon silang dan kalimatnya. */
+.mention-opt .ref-state.is-error { color: var(--color-text-secondary); }
+.mention-opt[aria-disabled="true"] { cursor: not-allowed; }
+.mention-opt[aria-disabled="true"] .panel-asset-name { color: var(--color-text-secondary); }
+.mention-name { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); align-items: baseline; }
+.mention-hit { text-decoration: underline; text-underline-offset: 0.2em; }
+.mention-foot { display: none; padding: var(--space-1) var(--space-2); border-top: 1px solid var(--color-border); }
+@media (min-width: 860px) { .mention-foot { display: block; } }
+.mention-empty { display: grid; gap: var(--space-2); justify-items: start; padding: var(--space-2); }
+.kbd { font-family: var(--font-mono); font-size: var(--text-xs); }
+
+/* Aset panel: dari mana aset masuk (sebutan atau Pilih aset), dan jumlah gambar acuan terhadap batas model. */
+.panel-asset-via { font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.4; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.ref-total { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); align-items: baseline; justify-content: space-between; padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: var(--color-surface-sunken); font-size: var(--text-md); }
+.ref-total strong { font-variant-numeric: tabular-nums; }
+.ref-total.is-over strong { color: var(--color-danger-text); }
+
+/* Detail wajah di detail aset Karakter. Gambar 1:1 karena close-up wajah. */
+.face-box { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.face-list { display: grid; gap: var(--space-2); }
+.face-drafts { display: grid; gap: var(--space-3); }
+.face-row { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: var(--space-2) var(--space-3); align-items: start; padding: var(--space-2); border: 1px solid var(--color-border-control); border-radius: var(--radius-control); }
+.face-thumb { width: 5rem; aspect-ratio: 1; border-radius: var(--radius-control); overflow: hidden; background: var(--color-matte); display: grid; place-items: center; color: var(--color-text-on-matte-secondary); }
+.face-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.face-body { display: grid; gap: var(--space-1); min-width: 0; }
+.face-title { font-size: var(--text-md); font-weight: 700; }
+.face-body .meta { overflow-wrap: anywhere; }
+.face-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.face-actions .button { flex: 1 1 auto; }
+@media (min-width: 560px) { .face-actions { grid-column: 2; } .face-actions .button { flex: 0 0 auto; } }
+
+/* Gambar acuan per aset di dialog Generate. */
+.ref-thumbs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.ref-thumbs img { width: 2.5rem; aspect-ratio: 1; object-fit: cover; border-radius: 3px; background: var(--color-matte); }
+
+/* Potong wajah dari gambar panel. Kotak potong bisa difokus dan digeser dengan panah atau diseret. */
+/* clip-path, bukan overflow hidden: baris grid dialog bisa menyusut ke 0 bila isinya overflow hidden. */
+.crop-stage { position: relative; clip-path: inset(0 round var(--radius-control)); background: var(--color-matte); touch-action: none; user-select: none; }
+.crop-stage img { display: block; width: 100%; height: auto; }
+.crop-box { position: absolute; aspect-ratio: 1; padding: 0; border: 2px solid var(--color-text-on-matte); border-radius: 3px; background: transparent; box-shadow: 0 0 0 100vmax var(--color-matte-scrim); cursor: move; }
+.crop-box:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.crop-size { width: 100%; min-height: var(--target); accent-color: var(--color-selected-outline); }
+.crop-result { display: grid; grid-template-columns: 5rem minmax(0, 1fr); gap: var(--space-3); align-items: center; }
+.crop-result canvas { width: 5rem; aspect-ratio: 1; border-radius: var(--radius-control); background: var(--color-matte); }

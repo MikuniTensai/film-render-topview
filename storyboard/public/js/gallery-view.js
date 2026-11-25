@@ -15,7 +15,7 @@ import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
 import { Icon } from './icons.js';
 import { Frame, JobError, Rail, RailButton, activeImage, isBusy } from './komponen.js';
 import { askDeleteImage } from './dialogs.js';
-import { makeAsset } from './aset-view.js';
+import { makeAsset, makeFace } from './aset-view.js';
 import { LogMini } from './log-view.js';
 import { defaultPanelId, stepPanel, stripSlots } from './strip.js';
 
@@ -45,6 +45,7 @@ function imageActions(panel, image) {
     openScene: () => selectPanel(panel.id),
     makeActive: image && !isActive ? () => attempt(() => setActiveImage(panel.id, image.id)) : null,
     makeAsset: image ? () => makeAsset(panel.id, image.id) : null,
+    makeFace: image ? () => makeFace(panel.id, image.id) : null,
     remove: image ? () => askDeleteImage(panel.id, image.id) : null,
   };
 }
@@ -75,6 +76,7 @@ function GalleryRail({ panel, image }) {
       />
       ${act.makeActive ? html`<${RailButton} icon="push-pin" label="Jadikan gambar aktif" onClick=${act.makeActive} />` : null}
       ${act.makeAsset ? html`<${RailButton} icon="stack" label="Jadikan aset" onClick=${act.makeAsset} />` : null}
+      ${act.makeFace ? html`<${RailButton} icon="image" label="Jadikan detail wajah" onClick=${act.makeFace} />` : null}
       ${act.remove ? html`<${RailButton} icon="trash" label="Hapus gambar" danger end onClick=${act.remove} />` : null}
     <//>
   `;
@@ -181,6 +183,7 @@ function ImageIsland({ panel, image }) {
               <button type="button" class="button" onClick=${act.makeAsset}><${Icon} name="stack" />Jadikan aset</button>
             `
           : null}
+        ${act.makeFace ? html`<button type="button" class="button" onClick=${act.makeFace}>Jadikan detail wajah</button>` : null}
         ${act.remove
           ? html`
               <button type="button" class="button button-danger" onClick=${act.remove}>

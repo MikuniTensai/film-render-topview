@@ -25,6 +25,7 @@ import { Estimate } from './settings-view.js';
 import { LogMini } from './log-view.js';
 import { ReviewView, SceneClaude, lyricsLabel } from './claude-view.js';
 import { PanelAssets, pickAssets } from './aset-view.js';
+import { MentionPrompt } from './mention-view.js';
 import { ClipFields, ClipViewer, DurationSummary, askDeleteClip } from './video-view.js';
 
 const PROMPT_LIMIT = 3500;
@@ -286,21 +287,7 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
           onInput=${edit('title')}
         />
       </div>
-      <div class="field">
-        <div class="field-head">
-          <label class="field-label" for=${promptId}>Prompt visual</label>
-          <span class="field-hint numeric">${panel.prompt.length} / ${PROMPT_LIMIT}</span>
-        </div>
-        <textarea
-          id=${promptId}
-          class="textarea textarea-prompt"
-          rows="7"
-          maxlength=${PROMPT_LIMIT}
-          value=${panel.prompt}
-          onInput=${edit('prompt')}
-        ></textarea>
-        <span class="field-hint">Deskripsi aset dan gaya visual ditambahkan otomatis di belakang prompt ini.</span>
-      </div>
+      <${MentionPrompt} project=${project} panel=${panel} id=${promptId} limit=${PROMPT_LIMIT} />
       <${PanelAssets} project=${project} scene=${scene} panel=${panel} />
       <label class="field">
         <span class="field-label">Rasio gambar</span>

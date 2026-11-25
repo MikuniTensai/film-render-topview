@@ -17,7 +17,7 @@ import { ConfirmDialog, Dialog, formatCredit, formatTime, parametersLabel } from
 import { Icon } from './icons.js';
 import { ClaudeWriteDialog } from './claude-view.js';
 import { VideoGenerateDialog } from './video-view.js';
-import { AddAssetDialog, AssetGalleryDialog, GenerateAssets, MakeAssetDialog, PickAssetsDialog, makeAsset } from './aset-view.js';
+import { AddAssetDialog, AssetGalleryDialog, FaceCropDialog, GenerateAssets, MakeAssetDialog, PickAssetsDialog, makeAsset } from './aset-view.js';
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -267,6 +267,7 @@ export function DialogHost() {
   }
   if (dialog.type === 'asset-gallery') return html`<${AssetGalleryDialog} key=${dialog.assetId} assetId=${dialog.assetId} />`;
   if (dialog.type === 'asset-pick') return html`<${PickAssetsDialog} key=${dialog.panelId} panelId=${dialog.panelId} />`;
+  if (dialog.type === 'face-crop') return html`<${FaceCropDialog} panelId=${dialog.panelId} imageId=${dialog.imageId} assetId=${dialog.assetId} />`;
   if (dialog.type === 'confirm') {
     return html`<${ConfirmDialog}
       key=${dialog.title}

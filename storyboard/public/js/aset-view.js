@@ -10,6 +10,9 @@ import {
   createAsset,
   deleteAsset,
   deleteAssetImage,
+  deleteFaceImage,
+  orderFaceImages,
+  uploadFaceImage,
   editAsset,
   editPanel,
   findAsset,
@@ -42,14 +45,19 @@ import {
   FINAL_PROMPT_MAX,
   PANEL_ASSETS_MAX,
   UPLOAD_MAX_BYTES,
+  MAX_FACE_IMAGES,
   assetUsers,
+  faceImagesOf,
   finalPrompt,
   kindLabel,
   panelMentions,
+  referenceImageCount,
+  referenceMax,
   referenceStatus,
   refState,
   uploadProblem,
 } from './aset.js';
+import { parseMentions, unmention } from './mention.js';
 
 const WIDE = '(min-width: 1240px)';
 const UPLOAD_HINT = `JPG atau PNG, paling besar ${UPLOAD_MAX_BYTES / 1024 / 1024} MB. Gambar pertama jadi gambar utama aset.`;
@@ -63,7 +71,7 @@ const megabytes = (bytes) =>
     ? `${Math.max(1, Math.round(bytes / 1024))} KB`
     : `${(bytes / 1024 / 1024).toLocaleString('id-ID', { maximumFractionDigits: 1 })} MB`;
 
-function refContext(state, asset) {
+export function refContext(state, asset) {
   return {
     connected: state.topview.connected,
     canvasId: state.project?.settings.canvasId || null,
@@ -112,7 +120,7 @@ function errorFromApi(err) {
   return uploadError('upload', err.message);
 }
 
-function RefLine({ state, className = '' }) {
+export function RefLine({ state, className = '' }) {
   const icon = state.tone === 'error' ? 'x-circle' : state.tone === 'ready' ? null : 'info';
   const tone = state.tone === 'error' ? ' is-error' : state.tone === 'ready' ? ' is-ready' : '';
   return html`
@@ -218,8 +226,13 @@ export function AddAssetDialog({ kind: initialKind = null }) {
   const [phase, setPhase] = useState('edit'); // edit | saving | uploading
   const [problem, setProblem] = useState(null); // { title, text, pickAgain }
   const [createdId, setCreatedId] = useState(null);
+  const [faces, setFaces] = useState([]); // { key, file, url, error? }, foto detail wajah untuk Karakter
+  const [faceFailed, setFaceFailed] = useState(false);
   const fileRef = useRef(null);
   const abortRef = useRef(null);
+  const facesRef = useRef(faces);
+  facesRef.current = faces;
+  useEffect(() => () => facesRef.current.forEach((face) => URL.revokeObjectURL(face.url)), []);
 
   // Dicabut per alamat, bukan per objek: mencatat ukuran gambar mengganti objek tapi alamatnya tetap dipakai.
   const previewUrl = preview?.url;
@@ -241,7 +254,7 @@ export function AddAssetDialog({ kind: initialKind = null }) {
 
   const missing = () => {
     if (!kind) return { title: 'Pilih kategori dulu.', text: 'Topview memperlakukan karakter, prop, dan lokasi secara berbeda saat memilih gambar acuan.' };
-    if (!name.trim()) return { title: 'Isi nama aset dulu.', text: 'Nama hanya untuk kamu dan tidak dikirim ke Topview.' };
+    if (!name.trim()) return { title: 'Isi nama aset dulu.', text: 'Nama dipakai di daftar aset dan untuk sebutan @ di prompt.' };
     if (source === 'upload' && !file) return { title: 'Pilih berkas gambar dulu.', text: 'Atau pilih "Tanpa gambar dulu" bila gambarnya menyusul.' };
     if (source === 'gallery' && !pick) return { title: 'Pilih satu gambar dari Galeri dulu.', text: 'Atau pilih "Tanpa gambar dulu".' };
     return null;
@@ -250,6 +263,38 @@ export function AddAssetDialog({ kind: initialKind = null }) {
   const finish = (assetId) => {
     openAsset(assetId);
     closeDialog();
+  };
+
+  // Foto wajah diunggah sesudah asetnya ada. Yang berhasil dikeluarkan dari daftar supaya Coba lagi tidak
+  // mengunggahnya dua kali; yang gagal tetap tampil dengan galatnya, dan asetnya tetap tersimpan.
+  const finishWithFaces = async (assetId) => {
+    const queue = kind === 'character' ? facesRef.current : [];
+    if (!queue.length) {
+      finish(assetId);
+      return;
+    }
+    setPhase('faces');
+    setProblem(null);
+    const failed = [];
+    for (const face of queue) {
+      try {
+        await uploadFaceImage(assetId, face.file);
+        URL.revokeObjectURL(face.url);
+      } catch (err) {
+        failed.push({ ...face, error: errorFromApi(err).title });
+      }
+    }
+    setFaces(failed);
+    if (!failed.length) {
+      finish(assetId);
+      return;
+    }
+    setFaceFailed(true);
+    setProblem({
+      title: `${failed.length} foto wajah belum tersimpan.`,
+      text: `Aset sudah tersimpan${queue.length > failed.length ? ` bersama ${queue.length - failed.length} foto wajah` : ''}. ${failed.map((face) => `${face.file.name}: ${face.error}`).join(' ')}`,
+    });
+    setPhase('edit');
   };
 
   const save = async () => {
@@ -278,18 +323,19 @@ export function AddAssetDialog({ kind: initialKind = null }) {
       return;
     }
     if (source !== 'upload') {
-      finish(assetId);
+      await finishWithFaces(assetId);
       return;
     }
     setPhase('uploading');
     abortRef.current = new AbortController();
     try {
       await uploadAssetImage(assetId, file, { signal: abortRef.current.signal });
-      finish(assetId);
     } catch (err) {
       setProblem(errorFromApi(err));
       setPhase('edit');
+      return;
     }
+    await finishWithFaces(assetId);
   };
 
   const pickAgain = () => fileRef.current?.click();
@@ -299,9 +345,16 @@ export function AddAssetDialog({ kind: initialKind = null }) {
   let footer;
   if (phase === 'uploading') {
     footer = html`<button type="button" class="button" onClick=${() => abortRef.current?.abort()}>Batalkan unggahan</button>`;
+  } else if (faceFailed && createdId) {
+    footer = html`
+      <button type="button" class="button" disabled=${busy} onClick=${() => finish(createdId)}>Selesai tanpa foto yang gagal</button>
+      <button type="button" class="button" disabled=${busy || !faces.length} onClick=${() => finishWithFaces(createdId)}>
+        ${busy ? 'Mengunggah…' : 'Coba lagi foto wajah'}
+      </button>
+    `;
   } else if (failedUpload) {
     footer = html`
-      <button type="button" class="button" onClick=${() => finish(createdId)}>Simpan tanpa gambar</button>
+      <button type="button" class="button" onClick=${() => finishWithFaces(createdId)}>Simpan tanpa gambar</button>
       <button type="button" class="button" onClick=${save}>Coba lagi</button>
     `;
   } else {
@@ -331,7 +384,7 @@ export function AddAssetDialog({ kind: initialKind = null }) {
               <p class="message-title">${problem.title}</p>
               ${problem.text ? html`<p>${problem.text}</p>` : null}
             </div>
-            ${createdId
+            ${createdId && !faceFailed
               ? html`<p class="meta">Aset sudah tersimpan tanpa gambar. Nama, kategori, dan deskripsi yang sudah diisi tidak hilang.</p>`
               : problem.pickAgain
                 ? html`<p class="meta">Nama, kategori, dan deskripsi yang sudah diisi tidak hilang.</p>`
@@ -358,7 +411,7 @@ export function AddAssetDialog({ kind: initialKind = null }) {
                 value=${name}
                 onInput=${(event) => setName(event.target.value)}
               />
-              <span class="field-hint">Nama untuk kamu. Tidak dikirim ke Topview.</span>
+              <span class="field-hint">Nama untuk kamu, dan dipakai untuk sebutan @ di prompt.</span>
             </label>
             <fieldset class="choice-group">
               <legend class="field-label">Gambar</legend>
@@ -429,6 +482,8 @@ export function AddAssetDialog({ kind: initialKind = null }) {
                   state=${{ tone: 'info', short: 'Belum bisa jadi acuan gambar, deskripsinya tetap ikut prompt. Gambar bisa ditambahkan nanti dari halaman aset.' }}
                 />`
               : null}
+            ${kind === 'character' ? html`<${FaceDrafts} faces=${faces} onChange=${setFaces} disabled=${busy} />` : null}
+            ${phase === 'faces' ? html`<p class="meta" role="status">Mengunggah foto wajah…</p>` : null}
             <${DescriptionField} id="aset-baru-deskripsi" value=${description} onInput=${setDescription} />
           `}
     <//>
@@ -607,6 +662,448 @@ const askDeleteAssetImage = (asset, image) =>
 
 const openAddAsset = (kind = null) => openDialog({ type: 'asset-add', kind });
 
+// ---------- Detail wajah Karakter (mockup mention-wajah layar 3 sampai 5, docs/kontrak-mention-wajah.md bagian 4) ----------
+
+const FACE_INTRO = (name) =>
+  `Close-up wajah dikirim sebagai acuan tambahan bersama gambar utama, supaya wajah ${name} lebih konsisten di tiap panel. Hasilnya tetap ditentukan model, jadi wajah bisa masih sedikit berbeda. Ketajaman saat gambar diperbesar ditentukan resolusi gambar hasil (1K, 2K, 4K), bukan oleh detail wajah.`;
+const FACE_HINT = `JPG atau PNG, paling besar ${UPLOAD_MAX_BYTES / 1024 / 1024} MB, paling banyak ${MAX_FACE_IMAGES} detail wajah per karakter. Foto wajah yang tajam dan terang dari beberapa sudut paling membantu; potongan dari gambar 1K hanya berisi detail yang ada di gambar itu.`;
+const FACE_UNDO_MS = 8000;
+
+// Hapus detail wajah ditunda supaya bisa diurungkan (mockup 4g); server memindah berkasnya ke trash saat dikirim.
+// Disimpan di tingkat modul supaya penghapusan tetap terkirim walau halaman aset sudah ditinggalkan.
+const faceDeletes = new Map(); // id detail wajah -> { timer, assetId, number }
+
+const faceSource = (face) =>
+  !face.originalName ? 'Diunggah' : face.originalName.startsWith('Dari Galeri') ? face.originalName : `Diunggah: ${face.originalName}`;
+
+function FaceSection({ asset, state }) {
+  const fileRef = useRef(null);
+  const [uploading, setUploading] = useState(null); // nama berkas
+  const [problem, setProblem] = useState(null);
+  const [sizes, setSizes] = useState({}); // id -> "W × H px"
+  const [, rerender] = useState(0);
+  const faces = asset.faceImages || [];
+  const removed = faces.filter((face) => faceDeletes.has(face.id));
+  const shown = faces.filter((face) => !faceDeletes.has(face.id));
+  const canvasId = state.project.settings.canvasId;
+  const mapping = asset.topview?.[canvasId];
+  const hasPrimary = Boolean(activeAssetImage(asset));
+  const full = faces.length >= MAX_FACE_IMAGES;
+
+  const onFile = async (event) => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    const why = uploadProblem(file);
+    if (why) {
+      setProblem(uploadError(why, file.size));
+      return;
+    }
+    setProblem(null);
+    setUploading(file.name);
+    try {
+      await uploadFaceImage(asset.id, file);
+    } catch (err) {
+      setProblem(errorFromApi(err));
+    } finally {
+      setUploading(null);
+    }
+  };
+
+  const move = (index, step) => {
+    const ids = shown.map((face) => face.id);
+    [ids[index], ids[index + step]] = [ids[index + step], ids[index]];
+    attempt(() => orderFaceImages(asset.id, [...ids, ...removed.map((face) => face.id)]));
+  };
+
+  const remove = (face, number) => {
+    const timer = setTimeout(() => {
+      faceDeletes.delete(face.id);
+      attempt(() => deleteFaceImage(asset.id, face.id)).finally(() => rerender((n) => n + 1));
+    }, FACE_UNDO_MS);
+    faceDeletes.set(face.id, { timer, assetId: asset.id, number });
+    rerender((n) => n + 1);
+  };
+
+  const undo = (face) => {
+    clearTimeout(faceDeletes.get(face.id)?.timer);
+    faceDeletes.delete(face.id);
+    rerender((n) => n + 1);
+  };
+
+  const buttons = html`
+    <div class="button-row">
+      <button type="button" class="button" disabled=${full || Boolean(uploading)} onClick=${() => fileRef.current?.click()}>
+        Unggah close-up wajah
+      </button>
+      <button type="button" class="button" disabled=${full} onClick=${() => openDialog({ type: 'face-crop', assetId: asset.id })}>
+        Ambil dari Galeri
+      </button>
+    </div>
+  `;
+
+  return html`
+    <section class="face-box" aria-labelledby=${`wajah-${asset.id}`}>
+      <input ref=${fileRef} type="file" accept="image/png,image/jpeg" class="visually-hidden" tabindex="-1" aria-hidden="true" onChange=${onFile} />
+      <div class="field-head">
+        <h3 id=${`wajah-${asset.id}`} class="field-label">Detail wajah</h3>
+        <span class="field-hint numeric">${shown.length} dari ${MAX_FACE_IMAGES}</span>
+      </div>
+      <p class="meta">${FACE_INTRO(asset.name)}</p>
+      ${!hasPrimary
+        ? html`<${RefLine}
+            state=${{ tone: 'info', short: `${asset.name} belum punya gambar utama. Detail wajah baru ikut sebagai acuan setelah gambar utama ada, karena Topview memakai kartu aset yang bergambar.` }}
+          />`
+        : null}
+      ${removed.map(
+        (face) => html`
+          <div class="run" key=${`hapus-${face.id}`} role="status">
+            <p class="prose">Detail wajah ${faceDeletes.get(face.id).number} dihapus dari ${asset.name}.</p>
+            <div class="button-row"><button type="button" class="button" onClick=${() => undo(face)}>Urungkan</button></div>
+          </div>
+        `,
+      )}
+      ${shown.length || uploading
+        ? html`
+            <ol class="face-list" aria-label=${`Detail wajah ${asset.name}`}>
+              ${shown.map((face, index) => {
+                const sent = Boolean(mapping?.faceNodes?.[face.id]);
+                return html`
+                  <li class="face-row" key=${face.id}>
+                    <span class="face-thumb">
+                      <img
+                        src=${assetImageUrl(face)}
+                        alt=${`Detail wajah ${index + 1} ${asset.name}`}
+                        onLoad=${(event) => setSizes((all) => ({ ...all, [face.id]: `${event.target.naturalWidth} × ${event.target.naturalHeight} px` }))}
+                      />
+                    </span>
+                    <span class="face-body">
+                      <span class="face-title">Detail wajah ${index + 1}</span>
+                      <span class="meta numeric">${[faceSource(face), sizes[face.id], megabytes(face.bytes)].filter(Boolean).join(' · ')}</span>
+                      ${sent
+                        ? html`<${RefLine} state=${{ tone: 'ready', short: 'Siap dikirim sebagai acuan' }} />`
+                        : html`<${RefLine} state=${{ tone: 'info', short: 'Belum terpasang di canvas Topview, belum bisa jadi acuan' }} />`}
+                    </span>
+                    <span class="face-actions">
+                      <button type="button" class="button" disabled=${index === 0} onClick=${() => move(index, -1)}>Naik</button>
+                      <button type="button" class="button" disabled=${index === shown.length - 1} onClick=${() => move(index, 1)}>Turun</button>
+                      <button type="button" class="button button-danger" onClick=${() => remove(face, index + 1)}>
+                        <${Icon} name="trash" />Hapus<span class="visually-hidden"> detail wajah ${index + 1}</span>
+                      </button>
+                    </span>
+                  </li>
+                `;
+              })}
+              ${uploading
+                ? html`
+                    <li class="face-row" role="status">
+                      <span class="face-thumb"><${Icon} name="image" /></span>
+                      <span class="face-body">
+                        <span class="face-title">Detail wajah ${shown.length + 1}</span>
+                        <span class="meta">${uploading}</span>
+                        <span class="meta">Mengunggah…</span>
+                        <div class="progress-line" aria-hidden="true"></div>
+                      </span>
+                    </li>
+                  `
+                : null}
+            </ol>
+          `
+        : html`<p class="meta">${asset.name} belum punya detail wajah. Tambahkan close-up wajah bila wajahnya harus tetap sama di panel dekat.</p>`}
+      ${shown.length > 1
+        ? html`<p class="meta">Urutan menentukan mana yang ikut lebih dulu bila jumlah gambar acuan melebihi batas model.</p>`
+        : null}
+      ${problem
+        ? html`
+            <div class="message message-error" role="alert">
+              <p class="message-title">${problem.title}</p>
+              ${problem.text ? html`<p>${problem.text}</p>` : null}
+            </div>
+          `
+        : null}
+      ${full
+        ? html`<${RefLine} state=${{ tone: 'info', short: `${asset.name} sudah punya ${MAX_FACE_IMAGES} detail wajah. Hapus satu untuk menambah yang baru.` }} />`
+        : null}
+      ${buttons}
+      <span class="field-hint">${FACE_HINT}</span>
+    </section>
+  `;
+}
+
+/** Foto detail wajah di dialog Tambah aset, sebelum asetnya ada (permintaan Ay 25 Nov 2026). */
+function FaceDrafts({ faces, onChange, disabled }) {
+  const fileRef = useRef(null);
+  const [problem, setProblem] = useState(null);
+  const room = MAX_FACE_IMAGES - faces.length;
+
+  const onFiles = (event) => {
+    const files = [...event.target.files];
+    event.target.value = '';
+    const added = [];
+    const rejected = [];
+    for (const file of files) {
+      const why = uploadProblem(file);
+      if (why) rejected.push(`${file.name}: ${uploadError(why, file.size).title}`);
+      else if (added.length < room) added.push({ key: `${file.name}-${file.size}-${Math.random()}`, file, url: URL.createObjectURL(file) });
+      else rejected.push(`${file.name}: sudah ${MAX_FACE_IMAGES} foto wajah.`);
+    }
+    setProblem(rejected.length ? rejected.join(' ') : null);
+    if (added.length) onChange([...faces, ...added]);
+  };
+
+  const move = (index, step) => {
+    const next = [...faces];
+    [next[index], next[index + step]] = [next[index + step], next[index]];
+    onChange(next);
+  };
+
+  const drop = (face) => {
+    URL.revokeObjectURL(face.url);
+    onChange(faces.filter((item) => item !== face));
+  };
+
+  return html`
+    <fieldset class="choice-group face-drafts">
+      <legend class="field-label">Detail wajah (boleh kosong)</legend>
+      <input ref=${fileRef} type="file" accept="image/png,image/jpeg" multiple class="visually-hidden" tabindex="-1" aria-hidden="true" onChange=${onFiles} />
+      <p class="meta">
+        Foto close-up wajah ikut dikirim sebagai acuan bersama gambar utama. Foto yang tajam dan terang dari beberapa sudut
+        membantu wajah tetap konsisten, tapi hasilnya tetap ditentukan model, jadi wajah bisa masih sedikit berbeda.
+      </p>
+      ${faces.length
+        ? html`
+            <ol class="face-list" aria-label="Foto detail wajah yang akan disimpan">
+              ${faces.map(
+                (face, index) => html`
+                  <li class="face-row" key=${face.key}>
+                    <span class="face-thumb"><img src=${face.url} alt=${`Foto wajah ${index + 1}`} /></span>
+                    <span class="face-body">
+                      <span class="face-title">Detail wajah ${index + 1}</span>
+                      <span class="meta numeric">${face.file.name} · ${megabytes(face.file.size)}</span>
+                      ${face.error ? html`<${RefLine} state=${{ tone: 'error', short: `Gagal diunggah: ${face.error}` }} />` : null}
+                    </span>
+                    <span class="face-actions">
+                      <button type="button" class="button" disabled=${disabled || index === 0} onClick=${() => move(index, -1)}>Naik</button>
+                      <button type="button" class="button" disabled=${disabled || index === faces.length - 1} onClick=${() => move(index, 1)}>Turun</button>
+                      <button type="button" class="button button-danger" disabled=${disabled} onClick=${() => drop(face)}>
+                        <${Icon} name="trash" />Hapus<span class="visually-hidden"> foto wajah ${index + 1}</span>
+                      </button>
+                    </span>
+                  </li>
+                `,
+              )}
+            </ol>
+          `
+        : null}
+      ${problem ? html`<p class="message message-error" role="alert">${problem}</p>` : null}
+      <div class="button-row">
+        <button type="button" class="button" disabled=${disabled || room <= 0} onClick=${() => fileRef.current?.click()}>
+          <${Icon} name="image" />${faces.length ? 'Tambah foto wajah' : 'Pilih foto wajah'}
+        </button>
+      </div>
+      <span class="field-hint numeric">${faces.length} dari ${MAX_FACE_IMAGES}. ${FACE_HINT}</span>
+    </fieldset>
+  `;
+}
+
+/**
+ * Potong wajah dari gambar Galeri lalu simpan sebagai detail wajah (mockup layar 5). Dipotong di browser dan
+ * dikirim lewat rute unggah detail wajah, jadi server tidak berubah. `panelId`/`imageId` atau `assetId` boleh kosong:
+ * yang kosong dipilih di dialog.
+ */
+export function FaceCropDialog({ panelId = null, imageId = null, assetId = null }) {
+  const { project } = useStore();
+  const [pick, setPick] = useState(panelId && imageId ? { panelId, imageId } : null);
+  const [chosen, setChosen] = useState(assetId);
+  const [natural, setNatural] = useState(null); // { w, h }
+  const [box, setBox] = useState(null); // { x, y, side } dalam piksel gambar asli
+  const [problem, setProblem] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const stageRef = useRef(null);
+  const canvasRef = useRef(null);
+  const imgRef = useRef(null);
+  const drag = useRef(null);
+
+  const found = pick && findPanel(pick.panelId);
+  const image = found?.panel.images.find((item) => item.id === pick.imageId) || null;
+  const characters = projectAssets().filter((asset) => asset.kind === 'character');
+  const target = characters.find((asset) => asset.id === chosen) || null;
+  const minSide = natural ? Math.min(natural.w, natural.h) : 0;
+  const lowest = Math.min(32, minSide);
+
+  const clamp = (next) => {
+    const side = Math.round(Math.max(lowest, Math.min(next.side, minSide)));
+    return {
+      side,
+      x: Math.round(Math.max(0, Math.min(next.x, natural.w - side))),
+      y: Math.round(Math.max(0, Math.min(next.y, natural.h - side))),
+    };
+  };
+
+  const onLoad = (event) => {
+    const w = event.target.naturalWidth;
+    const h = event.target.naturalHeight;
+    setNatural({ w, h });
+    const side = Math.round(Math.min(w, h) * 0.3);
+    setBox({ side, x: Math.round((w - side) / 2), y: Math.round((h - side) / 3) });
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !box || !imgRef.current) return;
+    // shortcut: hasil dibatasi 1024 px per sisi, cukup untuk acuan wajah; naikkan bila Topview menerima lebih.
+    const out = Math.min(box.side, 1024);
+    canvas.width = out;
+    canvas.height = out;
+    canvas.getContext('2d').drawImage(imgRef.current, box.x, box.y, box.side, box.side, 0, 0, out, out);
+  });
+
+  const scale = () => (natural ? natural.w / stageRef.current.clientWidth : 1);
+  const onPointerDown = (event) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { px: event.clientX, py: event.clientY, start: box };
+  };
+  const onPointerMove = (event) => {
+    if (!drag.current) return;
+    const k = scale();
+    const { px, py, start } = drag.current;
+    setBox(clamp({ ...start, x: start.x + (event.clientX - px) * k, y: start.y + (event.clientY - py) * k }));
+  };
+  const onKeyDown = (event) => {
+    const step = Math.max(1, Math.round(minSide * (event.shiftKey ? 0.05 : 0.01)));
+    const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+    if (!moves[event.key]) return;
+    event.preventDefault();
+    setBox(clamp({ ...box, x: box.x + moves[event.key][0], y: box.y + moves[event.key][1] }));
+  };
+  const resize = (side) => {
+    const center = { x: box.x + box.side / 2, y: box.y + box.side / 2 };
+    setBox(clamp({ side, x: center.x - side / 2, y: center.y - side / 2 }));
+  };
+
+  const save = async () => {
+    if (!target) {
+      setProblem({ title: 'Pilih karakter dulu.', text: 'Detail wajah disimpan di satu aset Karakter.' });
+      return;
+    }
+    setBusy(true);
+    setProblem(null);
+    try {
+      const blob = await new Promise((resolve, reject) =>
+        canvasRef.current.toBlob((result) => (result ? resolve(result) : reject(new Error('Potongan gagal dibuat.'))), 'image/jpeg', 0.92),
+      );
+      const label = `Dari Galeri ${galleryLabel(project.scenes, found.scene, found.panel).replace(/\//g, '-')}, dipotong.jpg`;
+      await uploadFaceImage(target.id, new File([blob], label, { type: 'image/jpeg' }), label);
+      closeDialog();
+      openAsset(target.id);
+    } catch (err) {
+      setProblem({ title: 'Detail wajah belum tersimpan.', text: err.message });
+      setBusy(false);
+    }
+  };
+
+  if (!characters.length) {
+    return html`
+      <${Dialog}
+        title="Jadikan detail wajah"
+        onClose=${closeDialog}
+        footer=${html`
+          <button type="button" class="button button-quiet" onClick=${closeDialog}>Batal</button>
+          <a class="button" href=${projectHref('aset')} onClick=${() => openDialog({ type: 'asset-add', kind: 'character' })}>Buat aset Karakter</a>
+        `}
+      >
+        <p class="prose">Proyek ini belum punya aset Karakter. Detail wajah disimpan di aset Karakter, jadi buat dulu karakternya.</p>
+      <//>
+    `;
+  }
+
+  const footer = html`
+    <button type="button" class="button button-quiet" onClick=${closeDialog}>Batal</button>
+    <button type="button" class="button" disabled=${busy || !image || !box} onClick=${save}>${busy ? 'Menyimpan…' : 'Simpan detail wajah'}</button>
+  `;
+
+  return html`
+    <${Dialog} title="Jadikan detail wajah" onClose=${closeDialog} footer=${footer} wide=${true}>
+      ${problem
+        ? html`
+            <div class="message message-error" role="alert">
+              <p class="message-title">${problem.title}</p>
+              ${problem.text ? html`<p>${problem.text}</p>` : null}
+            </div>
+          `
+        : null}
+      ${image
+        ? html`
+            <p class="prose">
+              Dari Galeri: ${galleryLabel(project.scenes, found.scene, found.panel)}. Potong bagian wajah saja; gambar di Galeri
+              tidak berubah.
+            </p>
+            <div class="crop-stage" ref=${stageRef}>
+              <img ref=${imgRef} src=${imageUrl(image)} alt=${`Gambar ${found.panel.title || 'panel'} untuk dipotong`} onLoad=${onLoad} />
+              ${box && natural
+                ? html`
+                    <button
+                      type="button"
+                      class="crop-box"
+                      aria-label=${`Kotak potong, ${box.side} × ${box.side} px. Geser dengan tombol panah.`}
+                      style=${{ left: `${(box.x / natural.w) * 100}%`, top: `${(box.y / natural.h) * 100}%`, width: `${(box.side / natural.w) * 100}%` }}
+                      onPointerDown=${onPointerDown}
+                      onPointerMove=${onPointerMove}
+                      onPointerUp=${() => (drag.current = null)}
+                      onKeyDown=${onKeyDown}
+                    ></button>
+                  `
+                : null}
+            </div>
+            ${box
+              ? html`
+                  <label class="field">
+                    <span class="field-label">Ukuran potongan</span>
+                    <input class="crop-size" type="range" min=${lowest} max=${minSide} value=${box.side} onInput=${(event) => resize(Number(event.target.value))} />
+                    <span class="field-hint">Seret kotak, atau fokuskan lalu tekan panah (Shift untuk langkah besar). Potongan selalu persegi.</span>
+                  </label>
+                  <div class="crop-result">
+                    <canvas ref=${canvasRef} aria-label="Hasil potongan"></canvas>
+                    <div>
+                      <p class="prose numeric">
+                        Hasil: ${Math.min(box.side, 1024)} × ${Math.min(box.side, 1024)} px${image.parameters?.resolution ? ` dari gambar ${image.parameters.resolution}` : ''}.
+                      </p>
+                      <p class="meta">Potongan hanya berisi detail yang ada di gambar asal. Wajah kecil di gambar 1K menghasilkan detail wajah yang kecil dan kabur.</p>
+                    </div>
+                  </div>
+                `
+              : html`<p class="meta" role="status">Memuat gambar…</p>`}
+            <div class="button-row"><button type="button" class="button" onClick=${() => setPick(null)}>Pilih gambar lain</button></div>
+          `
+        : html`
+            <p class="prose">Pilih satu gambar hasil generate, lalu potong bagian wajahnya.</p>
+            <${GalleryPicker} picked=${pick} onPick=${(next) => { setNatural(null); setBox(null); setPick(next); }} />
+          `}
+      <fieldset class="choice-group">
+        <legend class="field-label">Untuk karakter</legend>
+        <div class="pick-list">
+          ${characters.map((asset) => {
+            const count = (asset.faceImages || []).length;
+            const isFull = count >= MAX_FACE_IMAGES;
+            return html`
+              <label class="pick-row" key=${asset.id}>
+                <input type="radio" name="wajah-karakter" checked=${chosen === asset.id} disabled=${isFull} onChange=${() => setChosen(asset.id)} />
+                <${AssetThumb} asset=${asset} />
+                <span class="panel-asset-text">
+                  <span class="panel-asset-name">${asset.name}</span>
+                  <span class="meta numeric">${count} dari ${MAX_FACE_IMAGES} detail wajah${isFull ? ', penuh' : ''}</span>
+                </span>
+              </label>
+            `;
+          })}
+        </div>
+      </fieldset>
+    <//>
+  `;
+}
+
+export const makeFace = (panelId, imageId) => openDialog({ type: 'face-crop', panelId, imageId });
+
 // ---------- Detail aset (mockup 1 kolom kanan, 2a sampai 2d) ----------
 
 function imageSource(image, scenes) {
@@ -728,6 +1225,7 @@ function AssetDetail({ asset, state }) {
         ${ref.showLog ? html`<a class="text-link" href=${projectHref('log')}>Buka tab Log</a>` : null}
         ${ref.needsSetup ? html`<a class="button" href=${projectHref('pengaturan')}>Buka Pengaturan</a>` : null}
       </div>
+      ${asset.kind === 'character' ? html`<${FaceSection} key=${asset.id} asset=${asset} state=${state} />` : null}
       <label class="field">
         <span class="field-label">Nama</span>
         <input
@@ -738,7 +1236,7 @@ function AssetDetail({ asset, state }) {
           onInput=${(event) => editAsset(asset.id, { name: event.target.value })}
         />
         <span class="field-hint">
-          ${asset.name.trim() ? 'Nama untuk kamu. Tidak dikirim ke Topview.' : 'Nama belum disimpan: isi minimal satu huruf.'}
+          ${asset.name.trim() ? `Nama untuk kamu, dan dipakai untuk sebutan @${asset.name.trim()} di prompt.` : 'Nama belum disimpan: isi minimal satu huruf.'}
         </span>
       </label>
       <${DescriptionField}
@@ -994,7 +1492,11 @@ export function PickAssetsDialog({ panelId }) {
     setChosen((list) => (on ? (list.includes(assetId) ? list : [...list, assetId]) : list.filter((id) => id !== assetId)));
 
   const apply = () => {
-    editPanel(panel.id, { assetIds: chosen.filter((id) => findAsset(id)) });
+    const assetIds = chosen.filter((id) => findAsset(id));
+    // Aset yang masih disebut di prompt hanya bisa dilepas bersama sebutannya (kontrak-mention-wajah.md bagian 3).
+    let prompt = panel.prompt;
+    for (const id of parseMentions(prompt)) if (!assetIds.includes(id)) prompt = unmention(prompt, id, findAsset(id)?.name || '');
+    editPanel(panel.id, prompt === panel.prompt ? { assetIds } : { prompt, assetIds });
     closeDialog();
   };
 
@@ -1086,9 +1588,21 @@ export function PanelAssets({ project, scene, panel }) {
   const mentions = panelMentions(project, panel, model);
   const { prompt, assetChars } = finalPrompt(project, scene, panel, mentions);
   const canvasId = project.settings.canvasId;
-  const waiting = picked.filter((asset) => ['not-mounted', 'pending', 'no-primary'].includes(referenceStatus(asset, canvasId)));
+  const waiting = picked.filter((asset) => ['not-mounted', 'pending', 'no-primary', 'no-faces'].includes(referenceStatus(asset, canvasId)));
   const over = prompt.length > FINAL_PROMPT_MAX;
-  const release = (assetId) => editPanel(panel.id, { assetIds: panel.assetIds.filter((id) => id !== assetId) });
+  const mentioned = new Set(parseMentions(panel.prompt));
+  const refMax = referenceMax(model);
+  const refCount = referenceImageCount(project, mentions);
+  // Aset yang masih disebut dilepas bersama sebutannya, yang berubah jadi nama biasa (kontrak bagian 3).
+  const release = (asset) =>
+    editPanel(panel.id, {
+      ...(mentioned.has(asset.id) ? { prompt: unmention(panel.prompt, asset.id, asset.name) } : {}),
+      assetIds: panel.assetIds.filter((id) => id !== asset.id),
+    });
+  const readyLine = (asset) => {
+    const faces = faceImagesOf(asset).length;
+    return { tone: 'ready', short: faces ? `Gambar utama dan ${faces} detail wajah dikirim sebagai acuan` : 'Gambar dikirim sebagai acuan' };
+  };
 
   return html`
     <section class="panel-assets" aria-labelledby=${titleId}>
@@ -1103,14 +1617,17 @@ export function PanelAssets({ project, scene, panel }) {
               <${AssetThumb} asset=${asset} />
               <span class="panel-asset-text">
                 <span class="panel-asset-name">${asset.name} <span class="meta">${kindLabel(asset.kind)}</span></span>
-                <${RefLine} state=${refState(asset, refContext(state, asset))} />
+                <${RefLine} state=${mentions.has(asset.id) ? readyLine(asset) : refState(asset, refContext(state, asset))} />
+                <span class="panel-asset-via">
+                  ${mentioned.has(asset.id) ? `Disebut di prompt: @${asset.name}` : 'Dari Pilih aset, tidak disebut di prompt'}
+                </span>
               </span>
               <button
                 type="button"
                 class="icon-button"
                 aria-label=${`Lepas ${asset.name} dari panel ini`}
                 title="Lepas dari panel ini"
-                onClick=${() => release(asset.id)}
+                onClick=${() => release(asset)}
               >
                 <${Icon} name="x-circle" />
               </button>
@@ -1118,13 +1635,24 @@ export function PanelAssets({ project, scene, panel }) {
           `,
         )}
       </ul>
+      ${refMax
+        ? html`
+            <div class=${refCount > refMax ? 'ref-total is-over' : 'ref-total'}>
+              <span>Gambar acuan untuk Generate</span>
+              <strong>${refCount} dari ${refMax}</strong>
+              <span class="meta">
+                Batas ${model.displayName} di Topview. Gambar utama dan detail wajah dihitung satu per satu.
+              </span>
+            </div>
+          `
+        : null}
       <div class="button-row">
         <button type="button" class="button" onClick=${() => pickAssets(panel.id)}><${Icon} name="stack" />Pilih aset</button>
       </div>
       <p class="meta">
         ${[
           mentions.size
-            ? `${mentions.size} gambar acuan dan deskripsi ${described} aset ikut terkirim saat Generate.`
+            ? `${refCount} gambar acuan dan deskripsi ${described} aset ikut terkirim saat Generate.`
             : `Deskripsi ${described} aset ikut terkirim saat Generate.`,
           picked.length > described ? `${picked.length - described} aset belum punya deskripsi.` : '',
           !mentions.size && model && picked.some((asset) => referenceStatus(asset, canvasId) === 'ready')
@@ -1183,8 +1711,15 @@ export function GenerateAssets({ item, onChanged }) {
     }
   };
 
+  const faceCount = new Map((item.references || []).map((ref) => [ref.assetId, (ref.faceNodeIds || []).length]));
+  const inputCount = (item.inputs || []).length;
+  const max = referenceMax(getState().models.list.find((model) => model.model === item.model));
+
   const line = (entry) => {
-    if (sent.has(entry.id)) return { text: 'Gambar acuan dan deskripsi' };
+    if (sent.has(entry.id)) {
+      const faces = faceCount.get(entry.id);
+      return { text: faces ? `Gambar utama dan ${faces} detail wajah, deskripsi` : 'Gambar acuan dan deskripsi' };
+    }
     if (item.withoutReferences) return { text: 'Deskripsi saja: dikirim tanpa acuan atas pilihanmu' };
     if (textOnly.has(entry.id)) return { text: `Deskripsi saja: ${textOnly.get(entry.id).reason}` };
     if (issues.has(entry.id)) return { text: issues.get(entry.id).message, issue: issues.get(entry.id) };
@@ -1197,11 +1732,21 @@ export function GenerateAssets({ item, onChanged }) {
 
   return html`
     ${summary ? html`<p class="prose">${summary}</p>` : null}
+    ${inputCount && max
+      ? html`
+          <div class=${inputCount > max ? 'ref-total is-over' : 'ref-total'}>
+            <span>Gambar acuan</span>
+            <strong>${inputCount} dari ${max}</strong>
+            <span class="meta">Batas ${item.modelName} di Topview.</span>
+          </div>
+        `
+      : null}
     <ul class="ref-send" aria-label=${`Aset panel ${item.panelTitle}`}>
       ${item.assets.map((entry) => {
         const asset = findAsset(entry.id);
         const { text, issue } = line(entry);
-        const canMount = issue && ['not-mounted', 'no-primary'].includes(issue.code) && !item.withoutReferences;
+        const canMount = issue && ['not-mounted', 'no-primary', 'no-faces'].includes(issue.code) && !item.withoutReferences;
+        const faces = sent.has(entry.id) && asset ? faceImagesOf(asset) : [];
         return html`
           <li key=${entry.id}>
             ${asset ? html`<${AssetThumb} asset=${asset} />` : html`<span class="panel-asset-thumb"></span>`}
@@ -1210,6 +1755,13 @@ export function GenerateAssets({ item, onChanged }) {
               ${issue && !item.withoutReferences
                 ? html`<${RefLine} state=${{ tone: 'info', short: text }} />`
                 : html`<span class="meta">${text}</span>`}
+              ${faces.length
+                ? html`
+                    <span class="ref-thumbs">
+                      ${faces.map((face, index) => html`<img key=${face.id} src=${assetImageUrl(face)} alt=${`Detail wajah ${index + 1} ${entry.name}`} />`)}
+                    </span>
+                  `
+                : null}
               ${canMount
                 ? html`
                     <span class="button-row">
