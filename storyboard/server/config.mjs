@@ -26,6 +26,8 @@ export const imagesDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'imag
 export const trashDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'trash');
 // Gambar aset disalin ke sini, terpisah dari gambar panel, supaya tetap ada walau gambar panelnya dihapus.
 export const assetsDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'assets');
+// Klip video hasil Topview (skema v5, docs/kontrak-video.md).
+export const videosDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'videos');
 
 // Tata letak lama (satu proyek langsung di data/), dipindahkan saat server mulai.
 export const LEGACY_PROJECT_FILE = path.join(DATA_DIR, 'project.json');

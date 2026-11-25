@@ -72,21 +72,23 @@ after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
 // ---------- A1: migrasi ----------
 
+// Field versi 5 (video) diuji di schema-v5.test.mjs; di sini dibuang supaya perbandingan versi 4 tetap utuh.
+const dropV5Settings = ({ songDurationSec, videoModel, ...settings }) => settings;
+
 test('versi 3 naik ke 4: assets [] dan assetIds [] di tiap panel, field lain tidak berubah', () => {
   const project = store.getProject(V3_ID);
-  assert.equal(store.PROJECT_VERSION, 4);
-  assert.equal(project.version, 4);
+  assert.equal(project.version, store.PROJECT_VERSION);
   assert.deepEqual(project.assets, []);
   const old = v3(V3_ID);
   const { version, assets, scenes, ...rest } = project;
   const { version: oldVersion, scenes: oldScenes, ...oldRest } = old;
-  assert.deepEqual(rest, oldRest);
+  assert.deepEqual({ ...rest, settings: dropV5Settings(rest.settings) }, oldRest);
   assert.deepEqual(
-    scenes.map((scene) => ({ ...scene, panels: scene.panels.map(({ assetIds, ...item }) => (assert.deepEqual(assetIds, []), item)) })),
+    scenes.map(({ clips, ...scene }) => ({ ...scene, panels: scene.panels.map(({ assetIds, model, ...item }) => (assert.deepEqual(assetIds, []), item)) })),
     oldScenes,
   );
   const onDisk = JSON.parse(fs.readFileSync(projectPath(V3_ID), 'utf8'));
-  assert.equal(onDisk.version, 4);
+  assert.equal(onDisk.version, store.PROJECT_VERSION);
   assert.deepEqual(onDisk.assets, []);
   assert.deepEqual(onDisk.scenes[0].panels[1].assetIds, []);
   assert.ok(fs.statSync(path.join(dataDir, 'projects', V3_ID, 'assets')).isDirectory());
@@ -94,7 +96,7 @@ test('versi 3 naik ke 4: assets [] dan assetIds [] di tiap panel, field lain tid
 
 test('versi 2 naik ke 4 lewat jalur versi 3: concept, draft, brief, assets, assetIds', () => {
   const project = store.getProject(V2_ID);
-  assert.equal(project.version, 4);
+  assert.equal(project.version, store.PROJECT_VERSION);
   assert.equal(project.brief, null);
   assert.deepEqual(project.assets, []);
   assert.equal(project.scenes[0].concept, '');
@@ -118,7 +120,7 @@ test('proyek versi 4 yang dimuat ulang tidak ditulis lagi', async () => {
 
 test('proyek dan panel baru membawa field versi 4', () => {
   const project = store.createProject({ title: 'Baru', template: 'great-to-grow' });
-  assert.equal(project.version, 4);
+  assert.equal(project.version, store.PROJECT_VERSION);
   assert.deepEqual(project.assets, []);
   assert.ok(project.scenes.every((scene) => scene.panels.every((item) => Array.isArray(item.assetIds) && !item.assetIds.length)));
   const added = store.addPanel(project.id, project.scenes[0].id);

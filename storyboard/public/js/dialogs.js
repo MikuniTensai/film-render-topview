@@ -16,6 +16,7 @@ import {
 import { ConfirmDialog, Dialog, formatCredit, formatTime, parametersLabel } from './ui.js';
 import { Icon } from './icons.js';
 import { ClaudeWriteDialog } from './claude-view.js';
+import { VideoGenerateDialog } from './video-view.js';
 import { AddAssetDialog, AssetGalleryDialog, GenerateAssets, MakeAssetDialog, PickAssetsDialog, makeAsset } from './aset-view.js';
 
 /**
@@ -259,6 +260,7 @@ export function DialogHost() {
   if (dialog.type === 'claude-write') {
     return html`<${ClaudeWriteDialog} sceneId=${dialog.sceneId} showJob=${Boolean(dialog.showJob)} />`;
   }
+  if (dialog.type === 'video-generate') return html`<${VideoGenerateDialog} key=${dialog.clipIds.join()} clipIds=${dialog.clipIds} />`;
   if (dialog.type === 'asset-add') return html`<${AddAssetDialog} kind=${dialog.kind} />`;
   if (dialog.type === 'asset-make') {
     return html`<${MakeAssetDialog} key=${dialog.imageId} panelId=${dialog.panelId} imageId=${dialog.imageId} />`;

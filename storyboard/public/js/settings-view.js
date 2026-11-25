@@ -15,6 +15,7 @@ import {
   useStore,
 } from './store.js';
 import { formatCredit } from './ui.js';
+import { SongSection, VideoSettingsSection } from './video-view.js';
 
 const STYLE_LIMIT = 2000;
 
@@ -375,6 +376,8 @@ export function SettingsView() {
       </div>
       <div class="settings-col">
         <${ModelSection} settings=${settings} models=${models} ready=${ready} />
+        <${VideoSettingsSection} settings=${settings} ready=${ready} />
+        <${SongSection} settings=${settings} />
 
         <section class="settings-section" aria-labelledby="set-style">
           <h2 id="set-style" class="label-caps">Gaya visual default</h2>

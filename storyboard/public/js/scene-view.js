@@ -1,5 +1,6 @@
 import { html, useState } from '/vendor/preact-htm.js';
 import {
+  addClip,
   addPanel,
   addScene,
   attempt,
@@ -11,6 +12,7 @@ import {
   findScene,
   moveScene,
   openDialog,
+  selectClip,
   selectPanel,
   useStore,
 } from './store.js';
@@ -21,6 +23,7 @@ import { Estimate } from './settings-view.js';
 import { LogMini } from './log-view.js';
 import { ReviewView, SceneClaude, lyricsLabel } from './claude-view.js';
 import { PanelAssets, pickAssets } from './aset-view.js';
+import { ClipFields, ClipViewer, DurationSummary, askDeleteClip } from './video-view.js';
 
 const PROMPT_LIMIT = 3500;
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
@@ -111,25 +114,42 @@ const addAndSelect = (sceneId) =>
     if (result?.panelId) selectPanel(result.panelId);
   });
 
-/** Di bawah 860px DAFTAR SCENE tidak tampil, jadi panel dipilih dari deretan tombol ini. */
-function PanelSwitch({ scene, panelId }) {
-  if (scene.panels.length < 2) return null;
+/** Di bawah 860px DAFTAR SCENE tidak tampil, jadi panel dan klip dipilih dari deretan tombol ini. */
+function PanelSwitch({ scene, panelId, clipId }) {
+  const clips = scene.clips || [];
   return html`
-    <div class="panel-switch" role="group" aria-label="Pilih panel">
-      ${scene.panels.map(
-        (panel, index) => html`
+    <div class="panel-switch" role="group" aria-label="Pilih panel atau klip">
+      ${scene.panels.length > 1 || clips.length
+        ? scene.panels.map(
+            (panel, index) => html`
+              <button
+                key=${panel.id}
+                type="button"
+                class="button"
+                aria-pressed=${!clipId && panel.id === panelId ? 'true' : 'false'}
+                title=${panel.title || 'Tanpa judul'}
+                onClick=${() => selectPanel(panel.id)}
+              >
+                Panel ${pad2(index + 1)}
+              </button>
+            `,
+          )
+        : null}
+      ${clips.map(
+        (clip, index) => html`
           <button
-            key=${panel.id}
+            key=${clip.id}
             type="button"
             class="button"
-            aria-pressed=${panel.id === panelId ? 'true' : 'false'}
-            title=${panel.title || 'Tanpa judul'}
-            onClick=${() => selectPanel(panel.id)}
+            aria-pressed=${clip.id === clipId ? 'true' : 'false'}
+            title=${clip.title || 'Tanpa judul'}
+            onClick=${() => selectClip(clip.id)}
           >
-            Panel ${pad2(index + 1)}
+            <${Icon} name="film-slate" />Klip ${pad2(index + 1)}
           </button>
         `,
       )}
+      <button type="button" class="button" onClick=${() => attempt(() => addClip(scene.id))}><${Icon} name="plus" />Tambah klip</button>
     </div>
   `;
 }
@@ -171,12 +191,23 @@ function PanelActions({ scene, panel }) {
 }
 
 /** Rel Scene tanpa aksen (SPEK 2.3): aksen Generate ada di pulau isian, dekat prompt dan perkiraan biaya. */
-function SceneRail({ scene, panel }) {
+function SceneRail({ scene, panel, clip }) {
   const waiting = waitingPanels(scene);
   const busy = panel && isBusy(panel);
   return html`
-    <${Rail} label="Aksi scene dan panel">
+    <${Rail} label="Aksi scene, panel, dan klip">
       <${RailButton} icon="plus-square" label="Tambah panel" onClick=${() => addAndSelect(scene.id)} />
+      <${RailButton} icon="film-slate" label="Tambah klip" onClick=${() => attempt(() => addClip(scene.id))} />
+      ${clip
+        ? html`<${RailButton}
+            icon="trash"
+            label=${isBusy(clip) ? 'Hapus klip: tunggu klipnya selesai dibuat' : 'Hapus klip'}
+            danger
+            end
+            disabled=${isBusy(clip)}
+            onClick=${() => askDeleteClip(clip)}
+          />`
+        : null}
       ${waiting.length > 1
         ? html`<${RailButton}
             icon="stack"
@@ -292,9 +323,21 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
                 ${panel.model && !models.list.some((item) => item.model === panel.model)
                   ? html`<option value=${panel.model}>${panel.model} (tidak ada di daftar Topview)</option>`
                   : null}
-                ${models.list.map((item) => html`<option key=${item.model} value=${item.model}>${item.displayName}</option>`)}
+                ${[
+                  ['Menerima gambar aset sebagai acuan', models.list.filter((item) => item.tasks?.image_edit)],
+                  ['Hanya teks', models.list.filter((item) => !item.tasks?.image_edit)],
+                ].map(([label, group]) =>
+                  group.length
+                    ? html`<optgroup key=${label} label=${label}>
+                        ${group.map((item) => html`<option key=${item.model} value=${item.model}>${item.displayName}</option>`)}
+                      </optgroup>`
+                    : null,
+                )}
               </select>
-              <span class="field-hint">Rasio, resolusi, dan kualitas tetap dari Pengaturan proyek.</span>
+              <span class="field-hint">
+                Daftar dari Topview, ${models.list.length} model. Rasio, resolusi, dan kualitas tetap dari Pengaturan proyek,
+                disesuaikan ke pilihan model ini di dialog Generate.
+              </span>
             </label>
           `
         : null}
@@ -317,7 +360,7 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
 }
 
 export function SceneView() {
-  const { project, selectedSceneId, selectedPanelId, topview, review, models } = useStore();
+  const { project, selectedSceneId, selectedPanelId, selectedClipId, topview, review, models, videoModels } = useStore();
   const scenes = project.scenes;
 
   // Layar tinjau draf mengambil zona tengah sampai kolom kanan (mockup layar 9).
@@ -343,13 +386,28 @@ export function SceneView() {
   const { settings } = project;
   const ratios = currentModel()?.enums.aspectRatio || FALLBACK_RATIOS;
   const ratio = panel?.aspectRatio || settings.aspectRatio;
+  const clipIndex = (scene.clips || []).findIndex((item) => item.id === selectedClipId);
+  const clip = clipIndex >= 0 ? scene.clips[clipIndex] : null;
 
   return html`
     <div class="zones scene-zones">
       <div class="zone-main scene-main">
         <h1 class="visually-hidden">Scene</h1>
         <${ScenePicker} scenes=${scenes} selectedId=${scene.id} />
-        ${panel
+        ${clip
+          ? html`
+              <${PanelSwitch} scene=${scene} panelId=${panel?.id} clipId=${clip.id} />
+              <${ClipViewer} key=${`cv-${clip.id}`} scene=${scene} clip=${clip} index=${clipIndex} />
+              <${ClipFields}
+                key=${`cf-${clip.id}`}
+                project=${project}
+                scene=${scene}
+                clip=${clip}
+                videoModels=${videoModels}
+                connected=${topview.connected}
+              />
+            `
+          : panel
           ? html`
               <${PanelSwitch} scene=${scene} panelId=${panel.id} />
               <${PanelViewer} key=${`v-${panel.id}`} scene=${scene} panel=${panel} index=${panelIndex} ratio=${ratio} />
@@ -367,6 +425,7 @@ export function SceneView() {
               />
             `
           : html`
+              <${PanelSwitch} scene=${scene} />
               <div class="empty">
                 <p class="prose">
                   Scene ini belum punya panel. Satu panel berisi satu prompt dan gambar hasilnya.
@@ -385,9 +444,10 @@ export function SceneView() {
           total=${scenes.length}
           videoType=${project.brief?.videoType}
         />
+        <${DurationSummary} />
         <${LogMini} />
       </div>
-      <${SceneRail} scene=${scene} panel=${panel} />
+      <${SceneRail} scene=${scene} panel=${clip ? null : panel} clip=${clip} />
     </div>
   `;
 }

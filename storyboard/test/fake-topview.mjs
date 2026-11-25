@@ -66,6 +66,84 @@ const MODELS = [
   },
 ];
 
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+
+// Bentuk mengikuti A0 dan salinan capabilities hidup Uci (mockup/2026-11-25-model-video/cek/kapabilitas.mjs).
+// Resolusi video berupa angka, seperti contoh submit di canvas-mcp-api.md 3.5.
+export const VIDEO_MODELS = [
+  {
+    taskType: 'image_to_video',
+    mediaType: 'video',
+    model: 'seedance-2.5',
+    displayName: 'Seedance 2.5',
+    preferred: true,
+    defaults: { duration: 30, resolution: 720, nativeAudio: true, draftMode: false },
+    requiredParameters: ['duration', 'resolution'],
+    parameterEnums: { duration: range(4, 30), resolution: [480, 720, 1080, 2160] },
+    inputRoles: [
+      { role: 'start_frame', mediaKinds: ['image'], min: 1, max: 1 },
+      { role: 'end_frame', mediaKinds: ['image'], min: 0, max: 1 },
+    ],
+  },
+  {
+    taskType: 'text_to_video',
+    mediaType: 'video',
+    model: 'seedance-2.5',
+    displayName: 'Seedance 2.5',
+    preferred: true,
+    defaults: { duration: 30, resolution: 720, aspectRatio: 'adaptive', nativeAudio: true, draftMode: false },
+    requiredParameters: ['duration', 'resolution'],
+    parameterEnums: { duration: range(4, 30), resolution: [480, 720, 1080, 2160], aspectRatio: ['adaptive', '9:16', '1:1', '16:9'] },
+    inputRoles: [],
+  },
+  {
+    taskType: 'video_edit',
+    mediaType: 'video',
+    model: 'seedance-2.5',
+    displayName: 'Seedance 2.5',
+    preferred: true,
+    defaults: { duration: 30, resolution: 720, aspectRatio: 'adaptive', nativeAudio: true, draftMode: false },
+    requiredParameters: ['duration', 'resolution'],
+    parameterEnums: {
+      duration: [-1, ...range(4, 30)],
+      resolution: [480, 720, 1080, 2160],
+      aspectRatio: ['adaptive', '9:16', '1:1', '16:9'],
+      omniReferenceTaskType: ['auto', 'edit', 'extend'],
+    },
+    inputRoles: [
+      { role: 'reference_video', mediaKinds: ['video'], min: 0, max: 1 },
+      { role: 'reference_image', mediaKinds: ['image'], min: 0, max: 16 },
+      { role: 'reference_audio', mediaKinds: ['audio'], min: 0, max: 16 },
+    ],
+    inputLimits: { maxVideoDurationSec: 30.2 },
+  },
+  // Ala Topview T1 (topview-t1.md): tanpa 480, tanpa draftMode, image_to_video tanpa aspectRatio.
+  {
+    taskType: 'image_to_video',
+    mediaType: 'video',
+    model: 'topview-t1',
+    displayName: 'Topview T1',
+    defaults: { duration: 30, resolution: 720, nativeAudio: true },
+    requiredParameters: ['duration', 'resolution'],
+    parameterEnums: { duration: range(4, 30), resolution: [720, 1080] },
+    inputRoles: [
+      { role: 'start_frame', mediaKinds: ['image'], min: 1, max: 1 },
+      { role: 'end_frame', mediaKinds: ['image'], min: 0, max: 1 },
+    ],
+  },
+  // Durasi bertingkat (radio di UI), dengan rasio, tanpa suara bawaan dan tanpa frame akhir.
+  {
+    taskType: 'image_to_video',
+    mediaType: 'video',
+    model: 'veo-uji',
+    displayName: 'Veo Uji',
+    defaults: { duration: 8, resolution: 720 },
+    requiredParameters: ['duration', 'resolution'],
+    parameterEnums: { duration: [4, 6, 8], resolution: [720, 1080], aspectRatio: ['9:16', '16:9'] },
+    inputRoles: [{ role: 'start_frame', mediaKinds: ['image'], min: 1, max: 1 }],
+  },
+];
+
 export async function startFakeTopview() {
   const state = {
     credit: 10,
@@ -78,7 +156,9 @@ export async function startFakeTopview() {
     downloadFailuresLeft: 0,
     pollsUntilDone: 2, // jumlah refresh sampai task selesai
     authHeaders: [],
-    models: structuredClone(MODELS), // tes boleh mengubah batas acuan
+    models: structuredClone([...MODELS, ...VIDEO_MODELS]), // tes boleh mengubah batas acuan dan model
+    subscribed: true, // false: submit ditolak "Please subscribe to generate." tanpa memotong kredit
+    estimateMissing: false, // true: perkiraan tanpa angka
     assetProjection: 'projected', // status kartu aset baru; 'pending_projection' untuk uji menunggu
     uploads: 0,
     putKeys: new Set(), // objectKey yang PUT-nya berhasil
@@ -127,6 +207,20 @@ export async function startFakeTopview() {
       case 'topview_get_credit':
         return jsonText({ code: '200', message: 'Success', result: { remainCredit: state.credit, expiredTime: null } });
       case 'topview_estimate_task_credits': {
+        const video = ['image_to_video', 'text_to_video', 'omni_reference'].includes(args.req.taskType);
+        if (video && state.estimateMissing) {
+          return jsonText({ code: '200', message: 'Success', result: { taskType: args.req.taskType, billingMode: 'estimated', count: 1 } });
+        }
+        if (video) {
+          // Angka V0: Seedance 2.5 sekitar 0,7 kredit/detik di 480p dan 1,5 di 720p.
+          const perSecond = Number(args.req.resolution) <= 480 ? 0.7 : 1.5;
+          const credits = Math.round(args.req.duration * perSecond * 100) / 100;
+          return jsonText({
+            code: '200',
+            message: 'Success',
+            result: { taskType: args.req.taskType, billingMode: 'estimated', estimatedCredits: credits, estimatedPayableCredits: credits, count: 1 },
+          });
+        }
         const credits = args.req.taskType === 'image_edit' ? 0.4 : args.req.resolution === '2K' ? 0.3 : 0.2;
         return jsonText({
           code: '200',
@@ -184,7 +278,14 @@ export async function startFakeTopview() {
         return structured({
           nodeDetails: args.nodeIds.filter(findNode).map((nodeId) => {
             const node = findNode(nodeId);
-            return { nodeId, type: node.type, title: node.title, shortCode: node.shortCode, consistencyStatus: node.consistencyStatus };
+            return {
+              nodeId,
+              type: node.type,
+              title: node.title,
+              shortCode: node.shortCode,
+              consistencyStatus: node.consistencyStatus,
+              ...(node.durationMs !== undefined ? { data: { mediaRef: { storage: 's3', objectKey: `media/${nodeId}`, durationMs: node.durationMs } } } : {}),
+            };
           }),
         });
       case 'prepare_topview_canvas_media_upload': {
@@ -233,15 +334,18 @@ export async function startFakeTopview() {
         return structured({
           canvasId: args.canvasId,
           revision: state.nodes.length,
-          nodes: state.nodes.map(({ id, x, y, width, height, type, parentId }) => ({
-            id,
-            x,
-            y,
-            width,
-            height,
-            type: type || 'image',
-            parentId: parentId ?? null,
-          })),
+          nodes: state.nodes
+            .filter((node) => !args.types || args.types.includes(node.type || 'image'))
+            .map(({ id, x, y, width, height, type, parentId, title }) => ({
+              id,
+              x,
+              y,
+              width,
+              height,
+              type: type || 'image',
+              parentId: parentId ?? null,
+              title,
+            })),
         });
       case 'submit_topview_canvas_generation_task': {
         if (args.capabilityVersion !== state.capabilityVersion) {
@@ -249,24 +353,37 @@ export async function startFakeTopview() {
             `errorCode=CAPABILITY_VERSION_EXPIRED message="Capability version expired" canvasId=${args.canvasId} retryable=true nextAction=refetch_capabilities`,
           );
         }
-        const model = state.models.find((item) => item.model === args.model && item.taskType === args.taskType);
-        const allowed = model ? Object.keys(model.parameterEnums) : [];
+        const model = state.models.find(
+          (item) => item.model === args.model && item.taskType === args.taskType && item.mediaType === args.mediaType,
+        );
+        // additionalProperties: false: hanya kunci yang diiklankan (enum atau default), nilai enum harus cocok.
+        const allowed = model ? [...Object.keys(model.parameterEnums), ...Object.keys(model.defaults)] : [];
         const bad = Object.entries(args.parameters || {}).find(
-          ([key, value]) => !allowed.includes(key) || !model.parameterEnums[key].includes(value),
+          ([key, value]) => !allowed.includes(key) || (model.parameterEnums[key] && !model.parameterEnums[key].includes(value)),
         );
         if (!model || bad || !args.prompt || !args.commandId || args.expectedRevision !== undefined) {
           return failure(`errorCode=PARAMETER_VALIDATION_FAILED message="Parameter tidak valid: ${bad ? bad[0] : 'model/taskType/prompt/commandId'}" retryable=false`);
         }
         const inputProblem = checkInputs(model, args);
         if (inputProblem) return failure(`errorCode=PARAMETER_VALIDATION_FAILED message="inputs: ${inputProblem}" retryable=false`);
+        // Penolakan asli akun tanpa paket (24 Nov 2026): sebelum node dibuat, kredit tidak terpotong.
+        if (!state.subscribed) return failure('message="Please subscribe to generate." retryable=false');
         const known = state.commands.get(args.commandId);
         if (known) return structured({ status: 'running', ...known, commandId: args.commandId });
         const nodeId = `node_gen_${state.nodes.length + 1}`;
         const taskId = `task_${state.tasks.size + 1}`;
-        state.nodes.push({ id: nodeId, ...args.layout });
-        state.tasks.set(taskId, { nodeId, polls: 0, outcome: /GAGAL/.test(args.prompt) ? 'fail' : 'success' });
+        const isVideo = args.mediaType === 'video';
+        const shortCode = `${isVideo ? 'vid' : 'img'}_${state.nodes.length + 1}`;
+        state.nodes.push({ id: nodeId, type: isVideo ? 'video' : 'image', shortCode, ...args.layout });
+        state.tasks.set(taskId, {
+          nodeId,
+          polls: 0,
+          outcome: /GAGAL/.test(args.prompt) ? 'fail' : 'success',
+          video: isVideo,
+          durationMs: isVideo ? (args.parameters.duration || 5) * 1000 : undefined,
+        });
         state.commands.set(args.commandId, { nodeId, taskId });
-        state.credit = Math.round((state.credit - 0.2) * 100) / 100;
+        state.credit = Math.round((state.credit - (isVideo ? 2.8 : 0.2)) * 100) / 100;
         return structured({ status: 'init', nodeId, taskId, commandId: args.commandId, revision: state.nodes.length, capabilityVersion: args.capabilityVersion });
       }
       case 'refresh_topview_canvas_generation_task': {
@@ -276,6 +393,14 @@ export async function startFakeTopview() {
         const head = `nodeId=${args.nodeId} taskId=${args.taskId} revision=${state.nodes.length}`;
         if (task.polls < state.pollsUntilDone) return plainText(`status=running ${head} updated=false`);
         if (task.outcome === 'fail') return plainText(`status=fail ${head} updated=true errorMessage="Konten ditolak oleh model"`);
+        if (task.video) {
+          return structured({
+            status: 'success',
+            nodeId: args.nodeId,
+            taskId: args.taskId,
+            mediaRef: { storage: 's3', objectKey: `video/${args.taskId}/hasil.mp4`, mimeType: 'video/mp4', durationMs: task.durationMs },
+          });
+        }
         return plainText(`status=success ${head} updated=true mediaRef=analyzed_image/task/${args.taskId}/hasil.png`);
       }
       case 'download_topview_canvas_nodes': {
@@ -284,12 +409,15 @@ export async function startFakeTopview() {
           return failure('errorCode=MEDIA_FORBIDDEN message="Tautan unduh belum siap" retryable=true');
         }
         return structured({
-          downloadArtifacts: args.nodeIds.map((nodeId) => ({
-            nodeId,
-            type: 'image',
-            url: `${DOWNLOAD_HOST}/${nodeId}.png?X-Amz-Signature=rahasia`,
-            fileName: `${nodeId}.png`,
-          })),
+          downloadArtifacts: args.nodeIds.map((nodeId) => {
+            const ext = findNode(nodeId)?.type === 'video' ? 'mp4' : 'png';
+            return {
+              nodeId,
+              type: ext === 'mp4' ? 'video' : 'image',
+              url: `${DOWNLOAD_HOST}/${nodeId}.${ext}?X-Amz-Signature=rahasia`,
+              fileName: `${nodeId}.${ext}`,
+            };
+          }),
         });
       }
       default:

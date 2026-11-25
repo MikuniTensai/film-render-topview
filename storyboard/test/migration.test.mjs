@@ -67,7 +67,7 @@ test('proyek lama muncul sebagai satu proyek dengan id baru dan isi utuh', () =>
   const project = store.getProject(summary.id);
   assert.equal(project.version, store.PROJECT_VERSION);
   assert.ok(project.createdAt && project.updatedAt);
-  assert.deepEqual(project.settings, legacyProject.settings);
+  assert.deepEqual(project.settings, { ...legacyProject.settings, songDurationSec: null, videoModel: null });
   assert.equal(project.scenes[0].lyrics, 'lirik');
   assert.equal(project.scenes[0].panels[0].images[0].nodeId, 'node_gen_1');
 });

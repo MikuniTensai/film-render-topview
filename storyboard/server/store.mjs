@@ -14,6 +14,7 @@ import {
   projectDir,
   projectFile,
   trashDir,
+  videosDir,
 } from './config.mjs';
 import { buildGreatToGrowContent } from './seed.mjs';
 import { emit, log } from './bus.mjs';
@@ -54,7 +55,7 @@ export class UploadError extends Error {
   }
 }
 
-export const PROJECT_VERSION = 4;
+export const PROJECT_VERSION = 5;
 
 // Isian teks scene yang bisa ditulis Claude, dengan batas panjangnya.
 export const SCENE_LIMITS = { title: 120, concept: 2000, lyrics: 4000, note: 2000, styleOverride: 2000 };
@@ -62,6 +63,7 @@ export const SCENE_FIELDS = Object.keys(SCENE_LIMITS);
 export const ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 export const VIDEO_TYPES = ['mv', 'cinema-studio', 'lainnya'];
 export const MAX_CLAUDE_SCENES = 30;
+export const SONG_MAX_SEC = 3600;
 
 export const sha256 = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -102,6 +104,7 @@ export function loadProjects() {
     fs.mkdirSync(imagesDir(project.id), { recursive: true });
     fs.mkdirSync(trashDir(project.id), { recursive: true });
     fs.mkdirSync(assetsDir(project.id), { recursive: true });
+    fs.mkdirSync(videosDir(project.id), { recursive: true });
     projects.set(project.id, project);
     const recovered = recoverInterruptedJobs(project);
     if (upgraded || recovered) persist(project);
@@ -138,15 +141,22 @@ function upgradeProject(project, id, file) {
   project.updatedAt ??= modifiedAt;
   project.brief ??= null;
   project.assets ??= [];
+  // Versi 5 (RENCANA-VIDEO bagian 5): null = ikut default Topview / belum diisi.
+  project.settings.songDurationSec ??= null;
+  project.settings.videoModel ??= null;
   for (const scene of project.scenes) normalizeScene(scene);
   return true;
 }
 
-// Field versi 3 (scene) dan 4 (panel) dari versi lama atau dari template.
+// Field versi 3 (scene), 4 (panel), dan 5 (model panel, klip) dari versi lama atau dari template.
 function normalizeScene(scene) {
   scene.concept ??= '';
   scene.draft ??= null;
-  for (const panel of scene.panels) panel.assetIds ??= [];
+  scene.clips ??= [];
+  for (const panel of scene.panels) {
+    panel.assetIds ??= [];
+    panel.model ??= null;
+  }
   return scene;
 }
 
@@ -155,23 +165,22 @@ function normalizeScene(scene) {
 // submit ulang otomatis bisa memotong kredit dua kali, jadi ditandai gagal.
 function recoverInterruptedJobs(project) {
   let changed = false;
-  for (const scene of project.scenes) {
-    for (const panel of scene.panels) {
-      const job = panel.job;
-      if (!job) continue;
-      if (job.status === 'queued') {
-        panel.job = null;
-        changed = true;
-      } else if (job.status === 'submitting') {
-        panel.job = {
-          ...job,
-          status: 'failed',
-          stage: 'submit',
-          error:
-            'Server berhenti saat mengirim ke Topview. Cek Canvas dulu sebelum generate ulang, supaya kredit tidak terpotong dua kali.',
-        };
-        changed = true;
-      }
+  // Panel gambar dan klip video memakai bentuk job yang sama.
+  for (const item of project.scenes.flatMap((scene) => [...scene.panels, ...scene.clips])) {
+    const job = item.job;
+    if (!job) continue;
+    if (job.status === 'queued') {
+      item.job = null;
+      changed = true;
+    } else if (job.status === 'submitting') {
+      item.job = {
+        ...job,
+        status: 'failed',
+        stage: 'submit',
+        error:
+          'Server berhenti saat mengirim ke Topview. Cek Canvas dulu sebelum generate ulang, supaya kredit tidak terpotong dua kali.',
+      };
+      changed = true;
     }
   }
   return changed;
@@ -217,7 +226,7 @@ function summarize(project) {
     sceneCount: project.scenes.length,
     panelCount: panels.length,
     imageCount: panels.reduce((sum, panel) => sum + panel.images.length, 0),
-    busyCount: panels.filter(hasActiveJob).length,
+    busyCount: panels.filter(hasActiveJob).length + project.scenes.flatMap((scene) => scene.clips).filter(hasActiveJob).length,
     coverFile: cover ? cover.file : null,
   };
 }
@@ -288,7 +297,7 @@ function checkClaudeScenes(scenes) {
     if (extra.length) throw new InputError(`Isian scene tidak dikenal: ${extra.join(', ')}.`);
     const fields = Object.fromEntries(SCENE_FIELDS.map((key) => [key, checkText(item[key], key, SCENE_LIMITS[key])]));
     fields.title = checkText(fields.title.trim(), 'title', SCENE_LIMITS.title, { required: true });
-    return { id: newId('sc'), ...fields, panels: [], draft: null };
+    return { id: newId('sc'), ...fields, panels: [], draft: null, clips: [] };
   });
 }
 
@@ -323,6 +332,8 @@ export function createProject({ title, template = 'kosong', brief, settings, sce
       resolution: '1K',
       quality: null,
       stylePrompt: content.stylePrompt,
+      songDurationSec: null,
+      videoModel: null,
       ...overrides,
     },
     scenes: content.scenes.map(normalizeScene),
@@ -331,6 +342,7 @@ export function createProject({ title, template = 'kosong', brief, settings, sce
   fs.mkdirSync(imagesDir(project.id), { recursive: true });
   fs.mkdirSync(trashDir(project.id), { recursive: true });
   fs.mkdirSync(assetsDir(project.id), { recursive: true });
+  fs.mkdirSync(videosDir(project.id), { recursive: true });
   projects.set(project.id, project);
   persist(project);
   const label = fromClaude ? 'daftar scene dari Claude' : TEMPLATES[template].label.toLowerCase();
@@ -341,8 +353,8 @@ export function createProject({ title, template = 'kosong', brief, settings, sce
 
 export async function deleteProject(projectId) {
   const project = getProject(projectId);
-  if (project.scenes.some((scene) => scene.panels.some(hasActiveJob))) {
-    throw new InputError('Proyek ini masih punya gambar yang sedang dibuat. Tunggu sampai selesai.');
+  if (project.scenes.some((scene) => scene.panels.some(hasActiveJob) || scene.clips.some(hasActiveJob))) {
+    throw new InputError('Proyek ini masih punya gambar atau klip yang sedang dibuat. Tunggu sampai selesai.');
   }
   await writeChains.get(projectId);
   projects.delete(projectId);
@@ -436,9 +448,18 @@ export function updateSettings(projectId, patch) {
   const project = getProject(projectId);
   const next = pickStrings(
     patch,
-    ['canvasId', 'canvasName', 'model', 'aspectRatio', 'resolution', 'quality', 'stylePrompt'],
-    { stylePrompt: 2000, canvasName: 200 },
+    ['canvasId', 'canvasName', 'model', 'aspectRatio', 'resolution', 'quality', 'stylePrompt', 'videoModel'],
+    { stylePrompt: 2000, canvasName: 200, videoModel: 160 },
   );
+  if ('videoModel' in next) next.videoModel = next.videoModel?.trim() || null;
+  if ('songDurationSec' in patch) {
+    const value = patch.songDurationSec;
+    // Diketik Ay di Pengaturan (KV3). Batas atas hanya penjaga salah ketik.
+    if (value !== null && !(Number.isInteger(value) && value >= 1 && value <= SONG_MAX_SEC)) {
+      throw new InputError(`Panjang lagu harus bilangan bulat 1 sampai ${SONG_MAX_SEC} detik, atau kosong.`);
+    }
+    next.songDurationSec = value;
+  }
   Object.assign(project.settings, next);
   save(project);
   emitSettings(project);
@@ -456,6 +477,7 @@ export function addScene(projectId) {
     styleOverride: '',
     panels: [],
     draft: null,
+    clips: [],
   };
   project.scenes.push(scene);
   structureChanged(project);
@@ -484,10 +506,11 @@ export function moveScene(projectId, sceneId, direction) {
 
 export async function deleteScene(projectId, sceneId) {
   const { project, scene } = findScene(projectId, sceneId);
-  if (scene.panels.some(hasActiveJob)) {
-    throw new InputError('Scene ini masih punya gambar yang sedang dibuat. Tunggu sampai selesai.');
+  if (scene.panels.some(hasActiveJob) || scene.clips.some(hasActiveJob)) {
+    throw new InputError('Scene ini masih punya gambar atau klip yang sedang dibuat. Tunggu sampai selesai.');
   }
   for (const panel of scene.panels) await trashImages(project, panel.images);
+  for (const clip of scene.clips) await trashImages(project, clip.videos, videosDir(project.id));
   project.scenes = project.scenes.filter((item) => item.id !== sceneId);
   return structureChanged(project);
 }
@@ -503,6 +526,7 @@ export function addPanel(projectId, sceneId) {
     activeImageId: null,
     job: null,
     assetIds: [],
+    model: null,
   };
   scene.panels.push(panel);
   structureChanged(project);
@@ -513,7 +537,7 @@ export function updatePanel(projectId, panelId, patch) {
   const { project, panel } = findPanel(projectId, panelId);
   const assetIds = 'assetIds' in patch ? checkPanelAssetIds(project, patch.assetIds) : null;
   const fields = pickStrings(patch, ['title', 'prompt', 'aspectRatio', 'model'], { title: 120, prompt: 3500, model: 160 });
-  // Model panel (G1): tidak ada, null, atau kosong = ikut model proyek. Field ini resmi masuk skema di v5 (V1).
+  // Model panel (G1, skema v5): null atau kosong = ikut model proyek.
   // Keberadaannya di Topview diperiksa saat preview, bukan di sini.
   if ('model' in fields) fields.model = fields.model?.trim() || null;
   Object.assign(panel, fields);
@@ -912,4 +936,176 @@ export function applyAssetDraft(projectId, assetId, input) {
   for (const field of fields) asset[field] = asset.draft.fields[field];
   asset.draft = null;
   return assetChanged(project, asset);
+}
+
+// ---------- Klip video (skema versi 5, docs/kontrak-video.md) ----------
+// Nilai `mode` dan kunci `params` mengikuti ejaan capabilities Topview. Kecocokannya dengan
+// model diperiksa saat pratinjau (clip-plan.mjs), bukan saat simpan.
+
+export const CLIP_MODES = ['image_to_video', 'text_to_video', 'video_edit'];
+export const CLIP_PURPOSES = ['produksi', 'uji-lipsync'];
+export const CLIP_LIMITS = { title: 120, prompt: 3500, model: 160 };
+export const MAX_SCENE_CLIPS = 20;
+export const MAX_CLIP_REFERENCES = 32;
+
+export function findClip(projectId, clipId) {
+  const project = getProject(projectId);
+  for (const scene of project.scenes) {
+    const clip = scene.clips.find((item) => item.id === clipId);
+    if (clip) return { project, scene, clip };
+  }
+  throw new NotFoundError('Klip');
+}
+
+/** Mencari klip di semua proyek. Dipakai antrean video, yang hanya memegang id klip. */
+export function locateClip(clipId) {
+  for (const project of projects.values()) {
+    for (const scene of project.scenes) {
+      const clip = scene.clips.find((item) => item.id === clipId);
+      if (clip) return { project, scene, clip };
+    }
+  }
+  throw new NotFoundError('Klip');
+}
+
+function emitClip(project, scene, clip) {
+  emit('clip', { projectId: project.id, sceneId: scene.id, id: clip.id, job: clip.job, videos: clip.videos, activeVideoId: clip.activeVideoId });
+}
+
+/** `{ panelId, imageId }` dari panel di scene yang sama, atau null. */
+function checkFrame(scene, value, label) {
+  if (value === null) return null;
+  checkObject(value, label);
+  const panel = scene.panels.find((item) => item.id === value.panelId);
+  if (!panel) throw new InputError(`${label}: panel harus dari scene ini.`);
+  if (!panel.images.some((image) => image.id === value.imageId)) throw new NotFoundError('Gambar');
+  return { panelId: panel.id, imageId: value.imageId };
+}
+
+function checkReferences(project, value) {
+  if (!Array.isArray(value) || value.length > MAX_CLIP_REFERENCES) {
+    throw new InputError(`Acuan klip harus daftar, paling banyak ${MAX_CLIP_REFERENCES}.`);
+  }
+  return value.map((item) => {
+    checkObject(item, 'references');
+    if (typeof item.role !== 'string' || !/^[a-z_]{1,40}$/.test(item.role)) throw new InputError('Role acuan tidak valid.');
+    if (typeof item.nodeId !== 'string' || !/^node_[A-Za-z0-9_-]{1,128}$/.test(item.nodeId)) throw new InputError('nodeId acuan tidak valid.');
+    if (!project.settings.canvasId) throw new InputError('Pilih canvas dulu. Acuan dibaca dari canvas proyek.');
+    const title = typeof item.title === 'string' ? item.title.slice(0, 200) : null;
+    return { role: item.role, canvasId: project.settings.canvasId, nodeId: item.nodeId, title };
+  });
+}
+
+function checkParams(value) {
+  checkObject(value, 'params');
+  const entries = Object.entries(value);
+  if (entries.length > 20) throw new InputError('Parameter klip terlalu banyak.');
+  for (const [key, item] of entries) {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(key)) throw new InputError(`Nama parameter "${key}" tidak valid.`);
+    const okString = typeof item === 'string' && item.length <= 40;
+    if (!(okString || typeof item === 'boolean' || Number.isFinite(item))) {
+      throw new InputError(`Nilai parameter "${key}" harus angka, teks pendek, atau benar/salah.`);
+    }
+  }
+  return { ...value };
+}
+
+export function addClip(projectId, sceneId, input = {}) {
+  const { project, scene } = findScene(projectId, sceneId);
+  checkObject(input, 'klip');
+  if (scene.clips.length >= MAX_SCENE_CLIPS) throw new InputError(`Maksimal ${MAX_SCENE_CLIPS} klip per scene.`);
+  const purpose = input.purpose ?? 'produksi';
+  if (!CLIP_PURPOSES.includes(purpose)) throw new InputError('Tujuan klip harus produksi atau uji-lipsync.');
+  const framed = scene.panels.find((panel) => panel.activeImageId);
+  const mode = input.mode ?? (framed ? 'image_to_video' : 'text_to_video');
+  if (!CLIP_MODES.includes(mode)) throw new InputError(`Mode klip harus salah satu dari ${CLIP_MODES.join(', ')}.`);
+  const clip = {
+    id: newId('vc'),
+    title: `Klip ${String(scene.clips.length + 1).padStart(2, '0')}`,
+    mode,
+    purpose,
+    model: null,
+    prompt: '',
+    startFrame: mode !== 'text_to_video' && framed ? { panelId: framed.id, imageId: framed.activeImageId } : null,
+    endFrame: null,
+    references: [],
+    params: {},
+    videos: [],
+    activeVideoId: null,
+    job: null,
+  };
+  scene.clips.push(clip);
+  structureChanged(project);
+  return clip;
+}
+
+export function updateClip(projectId, clipId, patch) {
+  const { project, scene, clip } = findClip(projectId, clipId);
+  checkObject(patch, 'klip');
+  const allowed = ['title', 'mode', 'purpose', 'model', 'prompt', 'startFrame', 'endFrame', 'references', 'params', 'activeVideoId'];
+  const extra = Object.keys(patch).filter((key) => !allowed.includes(key));
+  if (extra.length) throw new InputError(`Isian klip tidak dikenal: ${extra.join(', ')}.`);
+  const next = pickStrings(patch, ['title', 'prompt', 'model'], CLIP_LIMITS);
+  if ('model' in next) next.model = next.model?.trim() || null;
+  if ('mode' in patch) {
+    if (!CLIP_MODES.includes(patch.mode)) throw new InputError(`Mode klip harus salah satu dari ${CLIP_MODES.join(', ')}.`);
+    next.mode = patch.mode;
+  }
+  if ('purpose' in patch) {
+    if (!CLIP_PURPOSES.includes(patch.purpose)) throw new InputError('Tujuan klip harus produksi atau uji-lipsync.');
+    next.purpose = patch.purpose;
+  }
+  if ('startFrame' in patch) next.startFrame = checkFrame(scene, patch.startFrame, 'Frame awal');
+  if ('endFrame' in patch) next.endFrame = checkFrame(scene, patch.endFrame, 'Frame akhir');
+  if ('references' in patch) next.references = checkReferences(project, patch.references);
+  if ('params' in patch) next.params = checkParams(patch.params);
+  // Pilihan hasil yang dipakai boleh diganti kapan saja; isian lain dikunci selama klip dibuat (V1 butir 5).
+  const editing = Object.keys(next).length > 0;
+  if (editing && hasActiveJob(clip)) throw new InputError('Klip ini sedang dibuat. Tunggu sampai selesai sebelum mengubahnya.');
+  if ('activeVideoId' in patch) {
+    if (!clip.videos.some((video) => video.id === patch.activeVideoId)) throw new NotFoundError('Video');
+    clip.activeVideoId = patch.activeVideoId;
+  }
+  Object.assign(clip, next);
+  save(project);
+  emitClip(project, scene, clip);
+  return clip;
+}
+
+export function moveClip(projectId, clipId, direction) {
+  const { project, scene, clip } = findClip(projectId, clipId);
+  const index = scene.clips.indexOf(clip);
+  const target = index + (direction < 0 ? -1 : 1);
+  if (target < 0 || target >= scene.clips.length) return project;
+  scene.clips.splice(index, 1);
+  scene.clips.splice(target, 0, clip);
+  return structureChanged(project);
+}
+
+/** Klip lokal dihapus; berkas videonya dipindah ke trash. Node di canvas Topview tidak pernah dihapus. */
+export async function deleteClip(projectId, clipId) {
+  const { project, scene, clip } = findClip(projectId, clipId);
+  if (hasActiveJob(clip)) throw new InputError('Klip ini sedang dibuat. Tunggu sampai selesai.');
+  await trashImages(project, clip.videos, videosDir(project.id));
+  scene.clips = scene.clips.filter((item) => item.id !== clipId);
+  return structureChanged(project);
+}
+
+export function setClipJob(clipId, job) {
+  const { project, scene, clip } = locateClip(clipId);
+  clip.job = job;
+  save(project);
+  emitClip(project, scene, clip);
+  return clip;
+}
+
+export function addClipVideo(clipId, video) {
+  const { project, scene, clip } = locateClip(clipId);
+  clip.videos.push(video);
+  clip.activeVideoId = video.id;
+  clip.job = null;
+  save(project);
+  emitClip(project, scene, clip);
+  emit('projects', null);
+  return clip;
 }

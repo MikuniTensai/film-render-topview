@@ -52,14 +52,14 @@ test('versi 2 naik ke 3 dengan nilai bawaan, isi lama tidak berubah', () => {
   assert.equal(project.version, store.PROJECT_VERSION);
   assert.equal(project.brief, null);
   const old = v2(V2_ID);
-  assert.deepEqual(project.settings, old.settings);
+  assert.deepEqual(project.settings, { ...old.settings, songDurationSec: null, videoModel: null });
   assert.equal(project.createdAt, old.createdAt);
   assert.equal(project.scenes.length, 10);
   project.scenes.forEach((scene, i) => {
-    const { concept, draft, panels, ...rest } = scene;
+    const { concept, draft, panels, clips, ...rest } = scene;
     assert.equal(concept, '');
     assert.equal(draft, null);
-    assert.deepEqual({ ...rest, panels: panels.map(({ assetIds, ...panel }) => panel) }, old.scenes[i]);
+    assert.deepEqual({ ...rest, panels: panels.map(({ assetIds, model, ...panel }) => panel) }, old.scenes[i]);
   });
   const onDisk = JSON.parse(fs.readFileSync(projectPath(V2_ID), 'utf8'));
   assert.equal(onDisk.version, store.PROJECT_VERSION);
@@ -173,7 +173,7 @@ test('buat proyek dari Claude: brief, pengaturan, scene tanpa panel', () => {
   assert.equal(project.settings.stylePrompt, 'Clean studio');
   assert.deepEqual(
     project.scenes.map(({ id, ...rest }) => rest),
-    [{ title: 'Pembuka', concept: 'K', lyrics: '', note: 'N', styleOverride: '', panels: [], draft: null }],
+    [{ title: 'Pembuka', concept: 'K', lyrics: '', note: 'N', styleOverride: '', panels: [], draft: null, clips: [] }],
   );
 
   const gtg = store.createProject({ title: 'GTG', template: 'great-to-grow', settings: { stylePrompt: '' } });
