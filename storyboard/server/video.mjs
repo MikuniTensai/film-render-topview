@@ -11,6 +11,7 @@ import * as topview from './topview.mjs';
 import { estimateRequest, planClip, planFingerprint, videoPlanStillValid } from './clip-plan.mjs';
 import { cardSize, findFreeSlot } from './plan.mjs';
 import { logCharge } from './generate.mjs';
+import { placeCodexFrames } from './codex-image.mjs';
 
 // Video jauh lebih lama dari gambar; nilai ini milik kontrak-video.md bagian 6.
 const POLL_TIMEOUT = 30 * 60_000;
@@ -67,6 +68,7 @@ async function planAll(projectId, clipIds, { refresh = false } = {}) {
   const canvasId = requireCanvas(project);
   const capabilities = await topview.getVideoCapabilities(canvasId, { refresh });
   const clips = clipIds.map((id) => findClip(projectId, id));
+  await placeCodexFrames(project, clips);
   const nodes = await readNodes(project, clips);
   const plans = clips.map(({ scene, clip }) => planClip({ project, scene, clip, capabilities, nodes }));
   return { project, canvasId, capabilities, plans };

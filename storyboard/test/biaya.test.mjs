@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matchCreditLog, readEstimate } from '../server/topview.mjs';
-import { NOT_RECORDED, ORDINARY_CREDIT, costLines, creditNotice, projectCost } from '../public/js/biaya.js';
+import { CODEX_QUOTA, NOT_RECORDED, ORDINARY_CREDIT, costLines, creditNotice, projectCost } from '../public/js/biaya.js';
 
 test('readEstimate: angka dan tanda Unlimited apa adanya, yang tidak dikirim tetap null', () => {
   assert.deepEqual(readEstimate({ estimatedCredits: 0.3, estimatedPayableCredits: 0.2, billingMode: 'estimated' }), {
@@ -62,5 +62,12 @@ test('costLines dan projectCost: rekaman lama tampil "tidak tercatat", total pro
       { panels: [{ images: [{ cost: confirmed }, {}] }], clips: [{ videos: [{ cost: { estimate: { credits: 2.8 }, actual: { status: 'unconfirmed' } } }] }] },
     ],
   });
-  assert.deepEqual(summary, { orders: 3, estimated: 3, estimatedCount: 2, confirmed: 0.2, confirmedCount: 1, unconfirmedCount: 1, unrecordedCount: 1 });
+  assert.deepEqual(summary, { orders: 3, estimated: 3, estimatedCount: 2, confirmed: 0.2, confirmedCount: 1, unconfirmedCount: 1, unrecordedCount: 1, codexCount: 0 });
+});
+
+test('gambar Codex: biaya tercatat "jatah Codex", tidak masuk hitungan kredit', () => {
+  const codex = { quota: 'codex', estimate: null, actual: null };
+  assert.deepEqual(costLines(codex), { estimate: CODEX_QUOTA, actual: null, reason: null });
+  const summary = projectCost({ scenes: [{ panels: [{ images: [{ cost: codex }, { cost: { estimate: { credits: 0.2 }, actual: { status: 'unconfirmed' } } }] }], clips: [] }] });
+  assert.deepEqual(summary, { orders: 2, estimated: 0.2, estimatedCount: 1, confirmed: 0, confirmedCount: 0, unconfirmedCount: 1, unrecordedCount: 0, codexCount: 1 });
 });

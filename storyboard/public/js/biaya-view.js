@@ -56,6 +56,12 @@ export function CostSection({ project }) {
                     <dd class="numeric">${sum.unrecordedCount} pesanan dibuat sebelum pencatatan</dd>
                   </div>`
                 : null}
+              ${sum.codexCount
+                ? html`<div class="fact">
+                    <dt>Dari Codex</dt>
+                    <dd class="numeric">${sum.codexCount} gambar, memakai jatah Codex, tanpa kredit</dd>
+                  </div>`
+                : null}
             </dl>
           `
         : html`<p class="meta">Belum ada gambar atau klip di proyek ini.</p>`}

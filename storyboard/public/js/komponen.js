@@ -352,6 +352,7 @@ export function ScenePicker({ scenes, selectedId }) {
 }
 
 function jobText(job) {
+  if (job.engine === 'codex') return job.status === 'queued' ? 'Antre, menunggu giliran Codex.' : 'Sedang dibuat Codex di PC ini.';
   if (job.status === 'queued') return 'Antre, menunggu giliran dikirim.';
   if (job.status === 'submitting') return 'Mengirim ke Topview…';
   if (job.status === 'downloading') return 'Gambar jadi. Menyalin ke aplikasi…';
@@ -363,6 +364,7 @@ const FAILED_STAGE = {
   generate: 'Topview gagal membuat gambar.',
   poll: 'Status gambar tidak bisa dipantau.',
   download: 'Gambar sudah jadi di Topview, tapi gagal disalin ke aplikasi.',
+  codex: 'Codex gagal membuat gambar.',
 };
 
 /**
@@ -387,9 +389,9 @@ export function Frame({ scene, panel, ratio, image = activeImage(panel), onOpen 
           ${job.startedAt && job.status !== 'queued'
             ? html`<span class="meta">Berjalan <${Elapsed} since=${job.startedAt} /></span>`
             : null}
-          ${job.status === 'queued'
+          ${job.status === 'queued' || job.engine === 'codex'
             ? html`<button type="button" class="button" onClick=${() => attempt(() => cancelQueued(panel.id))}>
-                Batalkan antrean
+                ${job.status === 'queued' ? 'Batalkan antrean' : 'Hentikan Codex'}
               </button>`
             : null}
         </div>

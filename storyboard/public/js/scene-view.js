@@ -29,6 +29,9 @@ import { MentionPrompt } from './mention-view.js';
 import { ClipFields, ClipViewer, DurationSummary, askDeleteClip } from './video-view.js';
 
 const PROMPT_LIMIT = 3500;
+// Model panel "codex": gambar dibuat Codex CLI di PC ini (server/codex-image.mjs), bukan Topview.
+const CODEX_MODEL = 'codex';
+const CODEX_LABEL = 'Codex di PC ini (tanpa kredit)';
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
 export function askDeleteScene(scene) {
@@ -346,7 +349,8 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
                 note=${(item) => (item.tasks?.image_edit ? '' : 'hanya teks')}
                 extras=${[
                   { value: '', label: `Ikut proyek (${projectModelName})` },
-                  ...(panel.model && !models.list.some((item) => item.model === panel.model)
+                  { value: CODEX_MODEL, label: CODEX_LABEL },
+                  ...(panel.model && panel.model !== CODEX_MODEL && !models.list.some((item) => item.model === panel.model)
                     ? [{ value: panel.model, label: `${panel.model} (tidak ada di daftar Topview)` }]
                     : []),
                 ]}
@@ -362,14 +366,19 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
         : html`<${LockedModel}
             id=${`panel-model-${panel.id}`}
             label="Model gambar"
-            value=${panel.model ? modelName(panel.model) : `Ikut proyek (${projectModelName})`}
+            value=${panel.model === CODEX_MODEL ? CODEX_LABEL : panel.model ? modelName(panel.model) : `Ikut proyek (${projectModelName})`}
             connected=${connected}
             hasCanvas=${Boolean(settings.canvasId)}
             status=${models.status}
             error=${models.error}
             onRetry=${() => loadModels({ refresh: true })}
           />`}
-      ${connected && settings.model
+      ${panel.model === CODEX_MODEL
+        ? html`<p class="prose">
+            Gambar dibuat Codex di PC ini dengan prompt dan gambar aset panel ini. Tanpa kredit Topview: yang terpakai jatah
+            Codex. Rasio diminta ke Codex, ukuran akhirnya mengikuti ukuran yang tersedia di Codex.
+          </p>`
+        : connected && settings.model
         ? html`<${Estimate} settings=${{ ...settings, model: panel.model || settings.model }} ratio=${ratio} />`
         : null}
       <div class="button-row">

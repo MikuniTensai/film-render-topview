@@ -28,6 +28,7 @@ import {
 } from './plan.mjs';
 import { refreshProjection } from './asset-topview.mjs';
 import { learnReferenceLimit, referenceLimit } from './reference-limits.mjs';
+import { cancelCodex, enqueueCodex, failInterruptedCodex, isCodexPanel, planCodex } from './codex-image.mjs';
 
 const POLL_TIMEOUT = 15 * 60_000;
 const POLL_MAX_FAILURES = 5;
@@ -225,16 +226,25 @@ export async function previewGeneration(projectId, panelIds, { withoutReferences
   const project = getProject(projectId);
   checkPanelIds(projectId, panelIds);
   const textOnly = checkWithoutReferences(panelIds, withoutReferences);
+  // Panel bermodel Codex tidak butuh Topview; yang tersisa tetap lewat alur Topview.
+  const codexIds = panelIds.filter((id) => isCodexPanel(projectId, id));
+  const topviewIds = panelIds.filter((id) => !codexIds.includes(id));
+  const planned = new Map((await planCodex(projectId, codexIds)).map((item) => [item.panelId, item]));
+  if (!topviewIds.length) {
+    const items = panelIds.map((id) => planned.get(id));
+    return { items, readyCount: items.filter((item) => !item.problems.length).length, total: 0, balance: null, canvasName: project.settings.canvasName };
+  }
   if (!topview.isConnected()) throw new topview.NotConnectedError();
   const canvasId = requireCanvas(project);
-  await refreshPanelAssets(project, panelIds);
+  await refreshPanelAssets(project, topviewIds);
   const capabilities = await topview.getImageCapabilities(canvasId);
-  const items = panelIds.map((id) => planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
+  for (const id of topviewIds) planned.set(id, planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
+  const items = panelIds.map((id) => planned.get(id));
 
   const estimates = new Map();
   const at = new Date().toISOString();
   for (const item of items) {
-    if (item.problems.length) continue;
+    if (item.problems.length || item.engine === 'codex') continue;
     const inputImageCount = item.inputs.length;
     const key = estimateKey(item);
     if (!estimates.has(key)) {
@@ -270,14 +280,24 @@ export async function enqueueGeneration(projectId, panelIds, { withoutReferences
   const project = getProject(projectId);
   checkPanelIds(projectId, panelIds);
   const textOnly = checkWithoutReferences(panelIds, withoutReferences);
+  const codexIds = panelIds.filter((id) => isCodexPanel(projectId, id));
+  const topviewIds = panelIds.filter((id) => !codexIds.includes(id));
+  const codexPlans = await planCodex(projectId, codexIds);
+  const codexBlocked = codexPlans.find((plan) => plan.problems.length);
+  if (codexBlocked) throw new InputError(`${codexBlocked.sceneTitle} / ${codexBlocked.panelTitle}: ${codexBlocked.problems[0]}`);
+  if (!topviewIds.length) {
+    enqueueCodex(codexPlans, projectId);
+    return { queued: codexPlans.length };
+  }
   if (!topview.isConnected()) throw new topview.NotConnectedError();
   const canvasId = requireCanvas(project);
-  await refreshPanelAssets(project, panelIds);
+  await refreshPanelAssets(project, topviewIds);
   const capabilities = await topview.getImageCapabilities(canvasId);
 
-  const plans = panelIds.map((id) => planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
+  const plans = topviewIds.map((id) => planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
   const blocked = plans.find((plan) => plan.problems.length);
   if (blocked) throw new InputError(`${blocked.sceneTitle} / ${blocked.panelTitle}: ${blocked.problems[0]}`);
+  if (codexPlans.length) enqueueCodex(codexPlans, projectId);
 
   let total = 0;
   for (const plan of plans) {
@@ -300,11 +320,13 @@ export async function enqueueGeneration(projectId, panelIds, { withoutReferences
   }
   log('info', `${plans.length} panel masuk antrean generate. Perkiraan potongan ${creditText(total)} (kredit biasa).`, { projectId });
   pump();
-  return { queued: plans.length };
+  return { queued: plans.length + codexPlans.length };
 }
 
-export function cancelQueued(projectId, panelId) {
+export async function cancelQueued(projectId, panelId) {
   const { panel } = findPanel(projectId, panelId);
+  // Proses Codex lokal bisa dihentikan juga saat berjalan; pesanan Topview tidak.
+  if (panel.job?.engine === 'codex' && panel.job.status !== 'failed') return cancelCodex(panelId);
   if (panel.job?.status !== 'queued') {
     throw new InputError('Hanya panel yang masih antre yang bisa dibatalkan. Yang sudah terkirim tetap diproses Topview.');
   }
@@ -568,6 +590,10 @@ export function resumeRunningJobs() {
       for (const panel of scene.panels) {
         const job = panel.job;
         if (!job) continue;
+        if (job.engine === 'codex') {
+          if (job.status !== 'failed') failInterruptedCodex(panel);
+          continue;
+        }
         if (job.status === 'downloading') setPanelJob(panel.id, { ...job, status: 'running' });
         if (job.status === 'running' || job.status === 'downloading') {
           track(panel.id);

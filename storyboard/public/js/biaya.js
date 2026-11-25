@@ -2,6 +2,7 @@
 
 export const NOT_RECORDED = 'Biaya tidak tercatat (dibuat sebelum pencatatan)';
 export const ORDINARY_CREDIT = 'Generate dari NiteMovie memakai kredit biasa, bukan Unlimited.';
+export const CODEX_QUOTA = 'Jatah Codex di PC ini, bukan kredit Topview';
 
 const credit = (value) => `${Number(value).toLocaleString('id-ID', { maximumFractionDigits: 2 })} kredit`;
 const known = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
@@ -28,6 +29,7 @@ export function creditNotice(items, total, balance) {
 /** Baris biaya untuk detail gambar atau klip: `{ estimate, actual, reason }`, atau hanya `estimate` untuk rekaman lama. */
 export function costLines(cost) {
   if (!cost) return { estimate: NOT_RECORDED, actual: null, reason: null };
+  if (cost.quota === 'codex') return { estimate: CODEX_QUOTA, actual: null, reason: null };
   const estimate = cost.estimate;
   let estimateText = 'Perkiraan tidak tercatat (dikirim tanpa dialog konfirmasi)';
   if (estimate && known(estimate.credits)) {
@@ -52,9 +54,13 @@ export function projectCost(project) {
     ...scene.panels.flatMap((panel) => panel.images),
     ...(scene.clips || []).flatMap((clip) => clip.videos),
   ]);
-  const summary = { orders: records.length, estimated: 0, estimatedCount: 0, confirmed: 0, confirmedCount: 0, unconfirmedCount: 0, unrecordedCount: 0 };
+  const summary = { orders: records.length, estimated: 0, estimatedCount: 0, confirmed: 0, confirmedCount: 0, unconfirmedCount: 0, unrecordedCount: 0, codexCount: 0 };
   for (const record of records) {
     const cost = record.cost;
+    if (cost?.quota === 'codex') {
+      summary.codexCount += 1;
+      continue;
+    }
     if (!cost) {
       summary.unrecordedCount += 1;
       continue;

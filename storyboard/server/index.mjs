@@ -193,7 +193,7 @@ async function handleProjectApi({ method, parts, body, url, ok }, projectId) {
       return ok();
     }
     if (parts[2] === 'cancel' && method === 'POST') {
-      generate.cancelQueued(projectId, panelId);
+      await generate.cancelQueued(projectId, panelId);
       return ok();
     }
     if (parts[2] === 'resume' && method === 'POST') {
