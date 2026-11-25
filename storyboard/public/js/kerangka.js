@@ -8,7 +8,7 @@ import { SceneList } from './komponen.js';
 export const APP_NAME = 'Papan Storyboard';
 
 // Layar yang diberi tempat kolom kanan dan rel di 1240px ke atas.
-const SIDE_TABS = ['scene', 'galeri'];
+const SIDE_TABS = ['scene', 'galeri', 'aset'];
 
 function TopviewStatus({ topview }) {
   if (topview.checking) return html`<span class="meta" role="status">Memeriksa Topview…</span>`;
@@ -62,7 +62,7 @@ export function PlainTopbar({ label }) {
 
 function ProjectTopbar({ state, project, tabs }) {
   const title = project.title || 'Tanpa judul';
-  const counts = { scene: project.scenes.length, galeri: allImages().length };
+  const counts = { scene: project.scenes.length, galeri: allImages().length, aset: (project.assets || []).length };
   return html`
     <header class="topbar">
       <a class="chip" href=${PROJECTS_HREF} aria-label=${`${title}, Ganti proyek`} title="Ganti proyek">
@@ -97,12 +97,13 @@ function ProjectTopbar({ state, project, tabs }) {
 /** Satu proyek terbuka: topbar, pesan, lalu DAFTAR SCENE di kiri dan isi tab di zona tengah. */
 export function ProjectShell({ state, project, tabs, children }) {
   const tab = state.route.tab;
+  const Tree = tabs[tab].tree || SceneList;
   return html`
     <div class="app-frame">
       <${ProjectTopbar} state=${state} project=${project} tabs=${tabs} />
       <${Notices} state=${state} />
       <main class=${SIDE_TABS.includes(tab) ? `shell shell-${tab} shell-sisi` : `shell shell-${tab}`}>
-        <${SceneList} />
+        <${Tree} />
         ${children}
       </main>
     </div>

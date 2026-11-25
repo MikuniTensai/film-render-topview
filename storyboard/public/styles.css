@@ -676,7 +676,7 @@ dl {
   }
 }
 
-/* HP (SPEK 4.5): baris 1 chip dan saldo, baris 2 empat tab sama lebar. */
+/* HP (SPEK 4.5): baris 1 chip dan saldo, baris 2 deretan tab. */
 @media (max-width: 859px) {
   .topbar {
     display: grid;
@@ -695,14 +695,19 @@ dl {
   .topbar-sep {
     display: none;
   }
+  /* Lima tab: lebar kolom mengikuti panjang label, bukan dibagi rata, supaya "Pengaturan" tidak terpotong di
+     360px (mockup aset v1, keputusan desain 2). */
   .tabs {
     grid-area: tabs;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, auto);
+    justify-content: space-between;
     gap: 0;
   }
   .tab {
+    min-width: var(--target);
     padding-inline: var(--space-1);
+    gap: var(--space-1);
   }
   .tab[aria-current="page"]::after {
     inset-inline: var(--space-2);

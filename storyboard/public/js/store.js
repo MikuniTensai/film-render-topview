@@ -31,6 +31,10 @@ const state = {
   sceneJobId: null, // job tulis scene terakhir untuk proyek yang dibuka
   claudeSeen: {}, // id job yang hasilnya sudah dibaca; Daftar scene tidak lagi menampilkan galatnya
   review: null, // { sceneIds: null | [id] }: layar tinjau draf di tab Scene; null = semua scene berdraf
+  // Tab Aset: saringan kategori ('all' atau nilai kind) dan aset yang dibuka di detail.
+  assetKind: 'all',
+  selectedAssetId: null,
+  mountingAssets: {}, // id aset -> true selama POST assets/<id>/topview berjalan
 };
 
 const listeners = new Set();
@@ -102,6 +106,10 @@ export function projectHref(tab, projectId = state.project?.id) {
 
 export function imageUrl(image, projectId = state.project?.id) {
   return `/images/${projectId}/${image.file}`;
+}
+
+export function assetImageUrl(image, projectId = state.project?.id) {
+  return `/asset-images/${projectId}/${image.file}`;
 }
 
 function base() {
@@ -259,6 +267,8 @@ export async function openProject(projectId) {
     dialog: null,
     sceneJobId: null,
     review: null,
+    assetKind: 'all',
+    selectedAssetId: null,
   });
   // Menyambung ke penulisan Claude yang masih berjalan setelah halaman dimuat ulang (activeJob).
   checkClaude();
@@ -351,10 +361,148 @@ export async function setActiveImage(panelId, imageId) {
 export const deleteImage = (panelId, imageId) => api.delete(`${base()}/panels/${panelId}/images/${imageId}`);
 export const cancelQueued = (panelId) => api.post(`${base()}/panels/${panelId}/cancel`);
 export const resumeJob = (panelId) => api.post(`${base()}/panels/${panelId}/resume`);
-export const previewGeneration = (panelIds) => api.post(`${base()}/generate/preview`, { panelIds });
-export const startGeneration = (panelIds) => api.post(`${base()}/generate`, { panelIds });
+// `withoutReferences`: panel yang Ay pilih "kirim tanpa acuan" (kontrak-aset.md 8.3).
+export const previewGeneration = (panelIds, withoutReferences = []) =>
+  api.post(`${base()}/generate/preview`, { panelIds, withoutReferences });
+export const startGeneration = (panelIds, withoutReferences = []) =>
+  api.post(`${base()}/generate`, { panelIds, withoutReferences });
 export const createCanvas = (name) => api.post(`${base()}/canvases`, { name });
 export const getCanvasLink = () => api.get(`${base()}/canvas-link`);
+
+// ---------- Aset (docs/kontrak-aset.md) ----------
+
+export function projectAssets() {
+  return state.project?.assets || [];
+}
+
+export function findAsset(assetId) {
+  return projectAssets().find((asset) => asset.id === assetId) || null;
+}
+
+/** Salinan aset dari server menggantikan yang lokal; ketikan yang belum terkirim ditempel ulang. */
+function putAsset(asset) {
+  const list = state.project.assets;
+  const index = list.findIndex((item) => item.id === asset.id);
+  if (index < 0) list.push(asset);
+  else list[index] = asset;
+  reapplyPending();
+  changed();
+}
+
+function dropAsset(assetId) {
+  state.project.assets = state.project.assets.filter((asset) => asset.id !== assetId);
+  for (const scene of state.project.scenes) {
+    for (const panel of scene.panels) panel.assetIds = (panel.assetIds || []).filter((id) => id !== assetId);
+  }
+  if (state.selectedAssetId === assetId) state.selectedAssetId = null;
+  changed();
+}
+
+export function editAsset(assetId, patch) {
+  const asset = findAsset(assetId);
+  if (!asset) return;
+  Object.assign(asset, patch);
+  // Nama kosong ditolak server (400); disimpan lagi begitu ada isinya, seperti judul proyek.
+  if (!('name' in patch) || patch.name.trim()) {
+    queueSave(`asset:${assetId}`, `${base()}/assets/${assetId}`, patch, (p) => Object.assign(findAsset(assetId) || {}, p));
+  }
+  changed();
+}
+
+export function selectAsset(assetId) {
+  setState({ selectedAssetId: assetId });
+}
+
+export function setAssetKind(assetKind) {
+  setState({ assetKind });
+}
+
+/** Membuka satu aset di tab Aset (dari Galeri atau panel). */
+export function openAsset(assetId) {
+  setState({ selectedAssetId: assetId, assetKind: 'all', dialog: null });
+  window.location.hash = projectHref('aset');
+}
+
+/** `body`: { kind, name, description?, fromImage? } (kontrak 2.1). */
+export async function createAsset(body) {
+  await flushSaves();
+  const projectId = state.project.id;
+  const { asset } = await api.post(`${base()}/assets`, body);
+  if (state.project?.id === projectId) putAsset(asset);
+  return asset;
+}
+
+/** Bila `makePrimary`, gambar yang baru masuk dijadikan gambar utama (aset yang sudah punya gambar). */
+async function afterImageAdded(projectId, before, asset, makePrimary) {
+  if (state.project?.id !== projectId) return asset;
+  putAsset(asset);
+  const added = asset.images.find((image) => !before.includes(image.id));
+  if (makePrimary && added && asset.activeImageId !== added.id) {
+    const { asset: updated } = await api.patch(`/api/projects/${projectId}/assets/${asset.id}`, { activeImageId: added.id });
+    if (state.project?.id === projectId) putAsset(updated);
+    return updated;
+  }
+  return asset;
+}
+
+export async function uploadAssetImage(assetId, file, { signal, makePrimary = false } = {}) {
+  const projectId = state.project.id;
+  const before = (findAsset(assetId)?.images || []).map((image) => image.id);
+  const { asset } = await api.upload(`${base()}/assets/${assetId}/images?name=${encodeURIComponent(file.name)}`, file, signal);
+  return afterImageAdded(projectId, before, asset, makePrimary);
+}
+
+export async function addAssetImageFromPanel(assetId, panelId, imageId, { makePrimary = false } = {}) {
+  const projectId = state.project.id;
+  const before = (findAsset(assetId)?.images || []).map((image) => image.id);
+  const { asset } = await api.post(`${base()}/assets/${assetId}/images/from-panel`, { panelId, imageId });
+  return afterImageAdded(projectId, before, asset, makePrimary);
+}
+
+export async function setAssetPrimary(assetId, imageId) {
+  const { asset } = await api.patch(`${base()}/assets/${assetId}`, { activeImageId: imageId });
+  putAsset(asset);
+}
+
+export async function deleteAssetImage(assetId, imageId) {
+  const { asset } = await api.delete(`${base()}/assets/${assetId}/images/${imageId}`);
+  putAsset(asset);
+}
+
+/**
+ * Pasang ke canvas proyek (kontrak 7.1). Galat Topview tetap tersimpan di pemetaan aset (`error`), jadi
+ * kegagalan juga terlihat di status aset; galat lain (belum terhubung, canvas belum dipilih) dilempar.
+ */
+export async function mountAsset(assetId) {
+  await flushSaves();
+  const projectId = state.project.id;
+  setState({ mountingAssets: { ...state.mountingAssets, [assetId]: true } });
+  try {
+    const { asset } = await api.post(`${base()}/assets/${assetId}/topview`);
+    if (state.project?.id === projectId) putAsset(asset);
+  } finally {
+    const { [assetId]: _, ...rest } = state.mountingAssets;
+    setState({ mountingAssets: rest });
+  }
+}
+
+export async function refreshAssetTopview(assetId) {
+  const { asset } = await api.post(`${base()}/assets/${assetId}/topview/refresh`);
+  putAsset(asset);
+}
+
+/** Entri GET models untuk model panel ini (model panel, atau model proyek bila panel ikut proyek). */
+export function modelForPanel(panel) {
+  const id = panel.model || state.project?.settings.model;
+  return state.models.list.find((item) => item.model === id) || null;
+}
+
+/** `confirm`: aset dipakai panel; server melepasnya dari panel itu (kontrak 2.3). */
+export async function deleteAsset(assetId, { confirm = false } = {}) {
+  await flushSaves();
+  await api.delete(`${base()}/assets/${assetId}${confirm ? '?confirm=1' : ''}`);
+  dropAsset(assetId);
+}
 
 // ---------- Topview ----------
 
@@ -535,6 +683,12 @@ export function connectEvents() {
     if (!scene) return;
     scene.draft = data.draft;
     changed();
+  });
+  // Hanya aset itu yang diganti (kontrak-aset.md bagian 3), supaya teks yang sedang diketik tidak tertimpa.
+  on('asset', (data) => {
+    if (!isOpen(data.projectId)) return;
+    if (data.asset) putAsset(data.asset);
+    else dropAsset(data.id);
   });
   on('log', (entry) => {
     if (entry.projectId && !isOpen(entry.projectId)) return;

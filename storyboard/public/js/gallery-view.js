@@ -3,7 +3,9 @@ import {
   allImages,
   attempt,
   imageUrl,
+  openAsset,
   openDialog,
+  projectAssets,
   projectHref,
   selectPanel,
   setActiveImage,
@@ -13,6 +15,7 @@ import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
 import { Icon } from './icons.js';
 import { Frame, JobError, Rail, RailButton, activeImage, isBusy } from './komponen.js';
 import { askDeleteImage } from './dialogs.js';
+import { makeAsset } from './aset-view.js';
 import { LogMini } from './log-view.js';
 import { defaultPanelId, stepPanel, stripSlots } from './strip.js';
 
@@ -41,9 +44,14 @@ function imageActions(panel, image) {
     generate: () => openDialog({ type: 'generate', panelIds: [panel.id] }),
     openScene: () => selectPanel(panel.id),
     makeActive: image && !isActive ? () => attempt(() => setActiveImage(panel.id, image.id)) : null,
+    makeAsset: image ? () => makeAsset(panel.id, image.id) : null,
     remove: image ? () => askDeleteImage(panel.id, image.id) : null,
   };
 }
+
+/** Aset yang gambarnya disalin dari gambar panel ini (kontrak-aset.md: `images[].from.imageId`). */
+const assetsFromImage = (image) =>
+  image ? projectAssets().filter((asset) => asset.images.some((item) => item.from?.imageId === image.id)) : [];
 
 /** Rel Galeri (SPEK 2.4): Generate beraksen di atas, Hapus gambar di bawah. */
 function GalleryRail({ panel, image }) {
@@ -66,6 +74,7 @@ function GalleryRail({ panel, image }) {
         }}
       />
       ${act.makeActive ? html`<${RailButton} icon="push-pin" label="Jadikan gambar aktif" onClick=${act.makeActive} />` : null}
+      ${act.makeAsset ? html`<${RailButton} icon="stack" label="Jadikan aset" onClick=${act.makeAsset} />` : null}
       ${act.remove ? html`<${RailButton} icon="trash" label="Hapus gambar" danger end onClick=${act.remove} />` : null}
     <//>
   `;
@@ -105,6 +114,7 @@ function Slot({ slot, current, onPick }) {
 function ImageIsland({ panel, image }) {
   const act = imageActions(panel, image);
   const params = image?.parameters || {};
+  const usedBy = assetsFromImage(image);
 
   return html`
     <section class="island image-island" aria-labelledby="galeri-gambar-judul">
@@ -121,6 +131,22 @@ function ImageIsland({ panel, image }) {
               <div><dt>Rasio gambar</dt><dd>${params.aspectRatio || 'Tidak tercatat'}</dd></div>
               <div><dt>Resolusi</dt><dd>${params.resolution || 'Tidak tercatat'}</dd></div>
               <div><dt>Dibuat</dt><dd class="numeric">${formatTime(image.createdAt)}</dd></div>
+              ${usedBy.length
+                ? html`
+                    <div>
+                      <dt>Dipakai sebagai aset</dt>
+                      <dd class="used-assets">
+                        ${usedBy.map(
+                          (asset) => html`
+                            <a key=${asset.id} class="text-link" href=${projectHref('aset')} onClick=${() => openAsset(asset.id)}>
+                              ${asset.name}
+                            </a>
+                          `,
+                        )}
+                      </dd>
+                    </div>
+                  `
+                : null}
             </dl>
             <details class="prompt-details">
               <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
@@ -148,6 +174,11 @@ function ImageIsland({ panel, image }) {
               <button type="button" class="button" onClick=${act.makeActive}>
                 <${Icon} name="push-pin" />Jadikan gambar aktif
               </button>
+            `
+          : null}
+        ${act.makeAsset
+          ? html`
+              <button type="button" class="button" onClick=${act.makeAsset}><${Icon} name="stack" />Jadikan aset</button>
             `
           : null}
         ${act.remove

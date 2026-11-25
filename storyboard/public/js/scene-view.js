@@ -20,6 +20,7 @@ import { Icon } from './icons.js';
 import { Estimate } from './settings-view.js';
 import { LogMini } from './log-view.js';
 import { ReviewView, SceneClaude, lyricsLabel } from './claude-view.js';
+import { PanelAssets, pickAssets } from './aset-view.js';
 
 const PROMPT_LIMIT = 3500;
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
@@ -183,6 +184,7 @@ function SceneRail({ scene, panel }) {
             onClick=${() => generateWaiting(waiting)}
           />`
         : null}
+      ${panel ? html`<${RailButton} icon="stack" label="Pilih aset" onClick=${() => pickAssets(panel.id)} />` : null}
       ${panel
         ? html`<${RailButton}
             icon="trash"
@@ -229,7 +231,8 @@ function PanelViewer({ scene, panel, index, ratio }) {
   `;
 }
 
-function PanelFields({ panel, ratio, defaultRatio, ratios, settings, connected }) {
+function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, settings, connected, models }) {
+  const projectModelName = models.list.find((item) => item.model === settings.model)?.displayName || settings.model;
   const edit = (key) => (event) => editPanel(panel.id, { [key]: event.target.value });
   const ratioOptions = panel.aspectRatio && !ratios.includes(panel.aspectRatio) ? [panel.aspectRatio, ...ratios] : ratios;
   const titleInputId = `panel-title-input-${panel.id}`;
@@ -262,8 +265,9 @@ function PanelFields({ panel, ratio, defaultRatio, ratios, settings, connected }
           value=${panel.prompt}
           onInput=${edit('prompt')}
         ></textarea>
-        <span class="field-hint">Gaya visual ditambahkan otomatis di belakang prompt ini.</span>
+        <span class="field-hint">Deskripsi aset dan gaya visual ditambahkan otomatis di belakang prompt ini.</span>
       </div>
+      <${PanelAssets} project=${project} scene=${scene} panel=${panel} />
       <label class="field">
         <span class="field-label">Rasio gambar</span>
         <select
@@ -275,7 +279,28 @@ function PanelFields({ panel, ratio, defaultRatio, ratios, settings, connected }
           ${ratioOptions.map((option) => html`<option key=${option} value=${option}>${option}</option>`)}
         </select>
       </label>
-      ${connected && settings.model ? html`<${Estimate} settings=${settings} ratio=${ratio} />` : null}
+      ${models.list.length || panel.model
+        ? html`
+            <label class="field">
+              <span class="field-label">Model gambar</span>
+              <select
+                class="select"
+                value=${panel.model || ''}
+                onChange=${(event) => editPanel(panel.id, { model: event.target.value || null })}
+              >
+                <option value="">Ikut proyek (${projectModelName})</option>
+                ${panel.model && !models.list.some((item) => item.model === panel.model)
+                  ? html`<option value=${panel.model}>${panel.model} (tidak ada di daftar Topview)</option>`
+                  : null}
+                ${models.list.map((item) => html`<option key=${item.model} value=${item.model}>${item.displayName}</option>`)}
+              </select>
+              <span class="field-hint">Rasio, resolusi, dan kualitas tetap dari Pengaturan proyek.</span>
+            </label>
+          `
+        : null}
+      ${connected && settings.model
+        ? html`<${Estimate} settings=${{ ...settings, model: panel.model || settings.model }} ratio=${ratio} />`
+        : null}
       <div class="button-row">
         <button
           type="button"
@@ -292,7 +317,7 @@ function PanelFields({ panel, ratio, defaultRatio, ratios, settings, connected }
 }
 
 export function SceneView() {
-  const { project, selectedSceneId, selectedPanelId, topview, review } = useStore();
+  const { project, selectedSceneId, selectedPanelId, topview, review, models } = useStore();
   const scenes = project.scenes;
 
   // Layar tinjau draf mengambil zona tengah sampai kolom kanan (mockup layar 9).
@@ -330,6 +355,9 @@ export function SceneView() {
               <${PanelViewer} key=${`v-${panel.id}`} scene=${scene} panel=${panel} index=${panelIndex} ratio=${ratio} />
               <${PanelFields}
                 key=${`f-${panel.id}`}
+                project=${project}
+                scene=${scene}
+                models=${models}
                 panel=${panel}
                 ratio=${ratio}
                 defaultRatio=${settings.aspectRatio}

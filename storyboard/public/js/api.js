@@ -8,15 +8,22 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, body) {
+async function request(method, path, body, { file = null, signal } = {}) {
   let response;
+  let headers;
+  let payload;
+  if (file) {
+    // Unggah aset: berkas mentah, bukan JSON (kontrak-aset.md 2.2). Server membaca jenisnya dari byte awal.
+    headers = { 'Content-Type': file.type || 'application/octet-stream' };
+    payload = file;
+  } else if (body !== undefined) {
+    headers = { 'Content-Type': 'application/json' };
+    payload = JSON.stringify(body);
+  }
   try {
-    response = await fetch(path, {
-      method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
+    response = await fetch(path, { method, headers, body: payload, signal });
+  } catch (err) {
+    if (err.name === 'AbortError') throw new ApiError('Unggahan dibatalkan.', 0, 'ABORTED');
     throw new ApiError('Server storyboard tidak menjawab. Pastikan "npm start" masih berjalan.', 0, 'OFFLINE');
   }
   let data = null;
@@ -36,4 +43,5 @@ export const api = {
   post: (path, body = {}) => request('POST', path, body),
   patch: (path, body) => request('PATCH', path, body),
   delete: (path) => request('DELETE', path),
+  upload: (path, file, signal) => request('POST', path, undefined, { file, signal }),
 };
