@@ -2,8 +2,8 @@
 
 - Pemilik: Tia, jalur `jalur/musik`, 2026-11-25. Dasar: `docs/rencana-ui-referensi-4/RENCANA-MUSIK.md` (Revisi 1, bagian R,
   3, 5, 6, 7) di repo utama, keputusan Ay no. 30 dan 32 (`KEPUTUSAN-G0.md`), hasil cek gratis di `docs/s0-musik.md`.
-- Sisi server saja. UI menunggu mockup Musik v2 disetujui Ay (paket MU9). Teks pesan di bawah adalah pesan galat server,
-  bukan teks UI final.
+- Sisi server. UI (paket MU9) mengikuti mockup Musik v2 yang disetujui Ay (keputusan no. 33, sha256 `125bd21b…`). Teks
+  pesan di bawah adalah pesan galat server, bukan teks UI final.
 - Lanjutan `kontrak-mention-wajah.md` (skema v6). Yang tidak disebut di sini tetap berlaku.
 - Alur MV (keputusan no. 32): lirik ditulis dan dikunci, musik dibuat dari lirik terkunci atau diunggah, waktu bagian
   ditandai di lagu aktif, scene memilih rentang dan centang lip sync per karakter, lalu MV dirakit.
@@ -20,12 +20,11 @@
 | MU6 | waktu bagian, rentang scene (potongan MU7 butir 1), lirik dan penyanyi turunan, centang lip sync | berlaku (bagian 9) |
 | MU4, MU7, MU8, MU12 | generate musik, masalah rentang dan potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 11 masih usulan |
 
-## Keputusan yang belum dijawab Ay
+## Keputusan MQ6 sampai MQ10
 
-MQ6 sampai MQ10 di RENCANA-MUSIK bagian 10 **belum dijawab Ay**. Yang dipakai di sini adalah usulan Sulastri, dan bisa
-berubah:
+MQ6 sampai MQ10 di RENCANA-MUSIK bagian 10 diputus Ay no. 33 (25 Nov, "terima saran semua"): usulan Sulastri dipakai.
 
-| No | Usulan yang dipakai | Akibat di kontrak |
+| No | Putusan (usulan Sulastri, diputus Ay no. 33) | Akibat di kontrak |
 |---|---|---|
 | MQ6 | penanda penyanyi ikut di lirik terkirim, bisa dimatikan | `music.draft.singerMarkers` bawaan `true` (bagian 5). RENCANA bagian 6 menulis bawaan `false`; brief Nisa 25 Nov meminta bawaan nyala |
 | MQ7 | tanpa audio acuan dulu | `music.draft.reference` bawaan `null`; audio acuan belum dikirim (bagian 6) |
@@ -156,7 +155,7 @@ Pagi datang, ikat sepatu
 ```
 
 - Penanda bagian `[label]` selalu ada, bagian dipisah satu baris kosong.
-- Bila `draft.singerMarkers` nyala (MQ6, belum dijawab Ay): penanda menjadi `[label: <deskripsi suara>]`. Deskripsi
+- Bila `draft.singerMarkers` nyala (MQ6, diputus Ay no. 33): penanda menjadi `[label: <deskripsi suara>]`. Deskripsi
   diambil dari `voice.description` aset `voiceAssetId` bagian itu; bila `voiceAssetId` kosong, dari `voice.description`
   tiap penyanyi bagian yang punya deskripsi, digabung dengan `; `. Tanpa deskripsi, penanda tetap `[label]`.
 - Nama karakter tidak pernah dikirim (bisa ikut dinyanyikan). `"semua"` tidak menambah teks. Pengecualian penyanyi per
@@ -244,8 +243,8 @@ Satu audio acuan per lagu (`maxAudios: 1` di konfigurasi).
   rentang scene disimpan per versi. Node canvas tidak pernah dihapus.
 - `DELETE` membalas `{ music }`, bukan `{ project }` seperti usulan RENCANA bagian 7: yang berubah hanya `music`.
 - Durasi lagu aktif sampai ke klien lewat `songDurationSec` di `GET /music` (bagian 4.2). Ringkasan klip dihitung di
-  klien (`public/js/video-summary.js`, masih membaca `settings.songDurationSec`); memindahkannya ke durasi lagu aktif
-  adalah bagian MU9, karena jalur ini tidak menyentuh `public/`.
+  klien (`public/js/video-summary.js`); sejak MU9 angkanya durasi lagu aktif dari `GET /music`, dan
+  `settings.songDurationSec` hanya dipakai bila belum ada lagu aktif.
 
 Berkas: `GET /music-files/<id proyek>/<berkas>` untuk `mt_…` dan `mr_…` di `music/`, serta `av_…` (rekaman suara
 Karakter) di `assets/` (`.mp3`, `.wav`, `.m4a`), mendukung `Range` (206, dan 416 bila di luar ukuran) supaya pemutar
@@ -266,7 +265,7 @@ Hanya aset `kind: "character"`; aset lain 400. `voice` bawaan `null` dan baru di
 - `consent`: boolean. `true` menyimpan `{ confirmedAt, text }` sekali; centang ulang tidak mengganti waktu. `text` adalah
   pernyataan dari server (`consentText`), bukan kiriman klien:
   "Saya pemilik suara di rekaman ini, atau pemiliknya sudah mengizinkan rekaman ini dipakai sebagai acuan suara di
-  proyek ini." Kalimat ini usulan Tia; kata finalnya menunggu Ay dan mockup Musik v2.
+  proyek ini." Kalimat usulan Tia ini dipakai apa adanya (diputus Ay no. 33).
 - `false` mencabut izin: `consent` menjadi `null`, rekaman **tidak** dihapus, tidak muncul di `reference-options`, tidak
   bisa dipilih sebagai acuan, dan bila sedang dipilih di draf musik, `draft.reference` menjadi `null` (event `music`,
   `changed: "draft"`).
@@ -306,7 +305,7 @@ Hanya aset `kind: "character"`; aset lain 400. `voice` bawaan `null` dan baru di
 - `problems`: belum ada lagu aktif; scene tanpa rentang di versi itu; bagian tanpa rentang waktu; versi lagu dibuat dari
   lirik versi lama; karakter dicentang lip sync yang tidak menyanyi di rentang (peringatan, tidak menahan simpan).
 - `lipSync`: objek `{ <assetId>: true }` menggantikan centang scene itu; hanya aset Karakter proyek ini, nilai selain
-  `true` ditolak 400 (karakter yang tidak dicentang tidak dikirim). Bawaan `{}` (MQ9, belum dijawab Ay). Simpan tidak
+  `true` ditolak 400 (karakter yang tidak dicentang tidak dikirim). Bawaan `{}` (MQ9, diputus Ay no. 33). Simpan tidak
   memancarkan event, sama dengan isian scene lain.
 - Aset dihapus: centang lip sync dibuang; event `asset` hapus kini membawa `lipSyncSceneIds` (scene yang centangnya
   berubah). Penyanyi lirik dilepas seperti 4.5.

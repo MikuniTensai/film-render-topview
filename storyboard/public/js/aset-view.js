@@ -38,6 +38,7 @@ import {
 import { Dialog, pad2 } from './ui.js';
 import { Icon } from './icons.js';
 import { Rail, RailButton } from './komponen.js';
+import { SuaraAcuan } from './suara-view.js';
 import {
   ASSET_DESCRIPTION_MAX,
   ASSET_KINDS,
@@ -1229,6 +1230,7 @@ function AssetDetail({ asset, state }) {
         ${ref.needsSetup ? html`<a class="button" href=${projectHref('pengaturan')}>Buka Pengaturan</a>` : null}
       </div>
       ${asset.kind === 'character' ? html`<${FaceSection} key=${asset.id} asset=${asset} state=${state} />` : null}
+      ${asset.kind === 'character' ? html`<${SuaraAcuan} key=${`suara-${asset.id}`} asset=${asset} />` : null}
       <label class="field">
         <span class="field-label">Nama</span>
         <input

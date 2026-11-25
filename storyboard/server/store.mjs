@@ -64,7 +64,7 @@ export const PROJECT_VERSION = 7;
 /** Bagian Musik proyek yang masih kosong (skema versi 7, docs/kontrak-musik.md bagian 1). */
 const emptyMusic = () => ({
   lyrics: { sections: [], lockedAt: null, sha: null },
-  // singerMarkers bawaan nyala: usulan MQ6, belum dijawab Ay.
+  // singerMarkers bawaan nyala: MQ6, diputus Ay no. 33.
   draft: { model: null, styles: '', instrumental: false, enhancePrompt: false, singerMarkers: true, reference: null },
   references: [],
   tracks: [],

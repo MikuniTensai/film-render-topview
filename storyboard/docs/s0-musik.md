@@ -52,6 +52,11 @@ Yang belum diketahui dan cara mengeceknya:
 | Apakah `fileId` itu diterima `topview_avatar_video.audioFileId` | S4 | perkiraan 1 kredit, payable 0 di akun plugin |
 | Batas ukuran dan masa berlaku `fileId` | tidak tertulis di skema; terlihat saat S1b | |
 
+Putaran 2 (25 Nov): Ay mengizinkan satu panggilan `ta_upload_credential` (keputusan no. 33). Panggilan itu **belum
+terjadi**: sesi Tia yang mendapat tugasnya tidak memuat tool MCP plugin Topview (pencarian tool untuk `ta_upload_credential`
+kosong), dan login aplikasi (`data/auth.json`, akun Ay) tidak boleh dipakai untuk ini. Bentuk jawaban, nama field, dan masa
+berlaku URL masih belum diketahui; tiruan di `test/fake-topview.mjs` tidak diubah. Perlu sesi yang memuat plugin Topview.
+
 Akibat untuk kode putaran ini: audio acuan musik disimpan dan dicek terhadap batas model, tapi ditandai belum bisa dikirim
 (`sendable: false` di `GET /music/reference-options`, lihat `kontrak-musik.md`). Mengirimnya menunggu izin Ay untuk satu
 panggilan `ta_upload_credential` dan S1b.

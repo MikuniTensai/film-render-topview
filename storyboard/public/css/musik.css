@@ -1,0 +1,118 @@
+/* Tab Musik proyek MV (musik-view.js). Diambil dari cek/v2/musik.css mockup 2026-11-25-musik v2 yang disetujui
+   (keputusan Ay no. 33, sha256 125bd21b…), hanya bagian yang dipakai layar Lirik, Lagu, dan Suara acuan aset.
+   Hanya token yang ada di styles.css: tanpa warna, ukuran teks, radius, atau bayangan baru. Kuning tetap berarti
+   terpilih (lagu aktif) dan Generate berbayar. */
+
+/* ---------- Tab dan kerangka ---------- */
+
+/* Enam tab di HP. */
+@media (max-width: 859px) {
+  .tabs-6 { grid-template-columns: repeat(6, auto); }
+}
+/* Enam tab dengan hitungan tidak muat di 360px, jadi di bawah 400px hitungan hanya untuk pembaca layar. */
+@media (max-width: 399px) {
+  .tabs-6 .nav-count { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+
+.musik-row { text-decoration: none; }
+.musik-main, .musik-side { display: grid; gap: var(--space-2); align-content: start; min-width: 0; }
+@media (max-width: 859px) {
+  .musik-zones, .musik-main, .musik-side { gap: var(--space-4); }
+}
+
+/* Di bawah 1240px kolom kanan tidak punya tempat sendiri. Isinya disisipkan ke urutan tengah supaya yang dipakai
+   bersama tetap berdekatan (cara yang sama dengan .scene-side di scene.css). */
+@media (max-width: 1239px) {
+  .musik-urut > .zone-main, .musik-urut > .zone-side { display: contents; }
+  .musik-urut .urut-0 { order: 0; }
+  .musik-urut .urut-1 { order: 1; }
+  .musik-urut .urut-2 { order: 2; }
+  .musik-urut .urut-3 { order: 3; }
+  .musik-urut .urut-4 { order: 4; }
+}
+
+/* Di bawah 860px kolom kiri tidak tampil: empat langkah tampil sebagai deretan bernomor (pola .steps survei).
+   Tiap langkah berupa tautan, karena langkah boleh dibuka kapan saja. */
+.musik-langkah { margin: 0; padding: 0; list-style: none; }
+.musik-langkah li { display: grid; min-width: 0; }
+.musik-langkah .step { justify-content: center; gap: var(--space-1); min-width: 0; border-radius: var(--radius-control); text-decoration: none; }
+@media (min-width: 860px) {
+  .musik-langkah { display: none; }
+}
+.shell-musik .island-head .meta { margin-inline-start: auto; }
+@media (max-width: 859px) {
+  .lebar-hp { width: 100%; }
+}
+
+/* ---------- Pemutar ---------- */
+
+.pemutar { display: grid; gap: var(--space-2); min-width: 0; container: pemutar / inline-size; }
+.pemutar-baris { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); align-items: center; }
+.pemutar-waktu { font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.4; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@container pemutar (max-width: 30rem) {
+  .pemutar-baris { grid-template-columns: auto minmax(0, 1fr); }
+  .pemutar-baris .range { grid-column: 1 / -1; grid-row: 2; }
+  .pemutar-waktu { justify-self: end; }
+}
+/* Gelombang dari berkas lagu lokal; posisi putar memakai warna teks. */
+.pita-gel { position: relative; height: 3rem; overflow: hidden; border-radius: var(--radius-control); background: var(--color-surface-sunken); color: var(--color-border-control); cursor: pointer; }
+.pita-gel svg { position: relative; display: block; width: 100%; height: 100%; fill: currentColor; }
+.pita-kepala { position: absolute; inset-block: 0; width: 2px; margin-inline-start: -1px; background: var(--color-text); pointer-events: none; }
+
+/* ---------- Langkah 01: lirik per bagian dan per baris ---------- */
+
+/* Lembar lirik seperti di berkas konsep: penyanyi di kiri, baris di kanan. */
+.lirik-bagian-list { display: grid; gap: var(--space-2); min-width: 0; container: lirik / inline-size; }
+.lirik-bagian { min-width: 0; padding: 0 var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-control); }
+.lirik-bagian[open] { padding-bottom: var(--space-3); }
+/* Tetap list-item supaya segitiga buka-tutup bawaan browser terlihat (sama dengan .scene-form). */
+.lirik-bagian-kepala { padding-block: calc((var(--target) - 1.25rem) / 2); border-radius: var(--radius-control); line-height: 1.25rem; cursor: pointer; }
+.lirik-bagian-judul { margin-inline: var(--space-1) var(--space-2); font-size: var(--text-md); font-weight: 700; }
+.lirik-daftar { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.lirik-baris { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); min-width: 0; }
+.lirik-siapa { justify-content: space-between; min-width: 0; padding-inline: var(--space-3); font-weight: 400; text-align: start; }
+.lirik-siapa-nama { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lirik-siapa .icon-caret { margin-inline: 0 calc(var(--space-1) * -1); }
+/* Kotak pilihan penyanyi satu baris: lubang gelap seperti isian, supaya terbaca sebagai bagian dari baris itu. */
+.lirik-pilih { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--color-border-control); border-radius: var(--radius-control); background: var(--color-surface-sunken); }
+.lirik-catatan { grid-column: 1 / -1; }
+.lirik-daftar.is-kunci { gap: 0; }
+.lirik-daftar.is-kunci .lirik-baris { gap: 0; padding-block: 2px; font-size: var(--text-md); line-height: 1.5; }
+.lirik-siapa-teks { font-size: var(--text-xs); line-height: 1.4; color: var(--color-text-secondary); }
+/* Baris berurutan dengan penyanyi yang sama: namanya hanya ditulis di baris pertama, seperti naskah. */
+.lirik-siapa-teks.is-ulang { display: none; }
+.lirik-daftar.is-kunci .lirik-baris:not(:first-child):has(> .lirik-siapa-teks:not(.is-ulang)) { margin-top: var(--space-2); }
+@container lirik (min-width: 34rem) {
+  .lirik-daftar { gap: var(--space-1); }
+  .lirik-baris { grid-template-columns: 10.5rem minmax(0, 1fr); column-gap: var(--space-2); }
+  .lirik-catatan, .lirik-pilih { grid-column: 2; }
+  .lirik-daftar.is-kunci .lirik-baris { align-items: baseline; }
+  .lirik-siapa-teks.is-ulang { display: block; }
+}
+.lirik-kirim { max-height: 16rem; margin: 0; overflow-y: auto; }
+
+/* ---------- Penyanyi dan suara acuan ---------- */
+
+.penyanyi-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.penyanyi-baris { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); gap: 0 var(--space-3); align-items: center; padding: var(--space-1) var(--space-3) var(--space-1) var(--space-1); border-radius: var(--radius-control); background: var(--color-surface-raised); }
+.penyanyi-nama { display: grid; font-size: var(--text-md); font-weight: 700; overflow-wrap: anywhere; }
+.penyanyi-nama .meta { font-weight: 400; }
+
+/* ---------- Draf lagu dan versi ---------- */
+
+.file-row-2 { grid-template-columns: minmax(0, 1fr) auto; }
+.file-row-2 > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.versi-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.versi { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-control); }
+/* Lagu aktif: garis kuning 1px (arti "terpilih") dan tulisan "Lagu aktif", bukan warna saja. */
+.versi[aria-current="true"] { border-color: var(--color-selected-outline); }
+.versi-kepala { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); align-items: baseline; justify-content: space-between; }
+.versi-judul { font-size: var(--text-md); font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+.versi-aktif { font-size: var(--text-xs); font-weight: 700; line-height: 1.4; }
+.versi .button-row { margin-top: var(--space-1); }
+
+/* Suara acuan di detail aset Karakter, sesudah Detail wajah (mockup v2 layar 6). */
+.suara-acuan { display: grid; gap: var(--space-2); min-width: 0; }
+
+/* Warna placeholder bawaan browser hanya 4,33:1 di latar isian (diukur Uci di mockup v2). */
+.shell-musik .input::placeholder, .shell-musik .textarea::placeholder, .suara-acuan .input::placeholder { color: var(--color-text-secondary); opacity: 1; }
