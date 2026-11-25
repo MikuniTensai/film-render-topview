@@ -10,6 +10,8 @@ import {
   editPanel,
   editScene,
   findScene,
+  loadModels,
+  modelName,
   moveScene,
   openDialog,
   selectClip,
@@ -17,7 +19,7 @@ import {
   useStore,
 } from './store.js';
 import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
-import { Frame, JobError, Rail, RailButton, ScenePicker, Versions, activeImage, isBusy } from './komponen.js';
+import { Frame, JobError, LockedModel, Rail, RailButton, ScenePicker, Versions, activeImage, isBusy } from './komponen.js';
 import { Icon } from './icons.js';
 import { Estimate } from './settings-view.js';
 import { LogMini } from './log-view.js';
@@ -263,7 +265,7 @@ function PanelViewer({ scene, panel, index, ratio }) {
 }
 
 function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, settings, connected, models }) {
-  const projectModelName = models.list.find((item) => item.model === settings.model)?.displayName || settings.model;
+  const projectModelName = modelName(settings.model) || 'belum dipilih';
   const edit = (key) => (event) => editPanel(panel.id, { [key]: event.target.value });
   const ratioOptions = panel.aspectRatio && !ratios.includes(panel.aspectRatio) ? [panel.aspectRatio, ...ratios] : ratios;
   const titleInputId = `panel-title-input-${panel.id}`;
@@ -310,7 +312,7 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
           ${ratioOptions.map((option) => html`<option key=${option} value=${option}>${option}</option>`)}
         </select>
       </label>
-      ${models.list.length || panel.model
+      ${models.list.length
         ? html`
             <label class="field">
               <span class="field-label">Model gambar</span>
@@ -340,7 +342,16 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
               </span>
             </label>
           `
-        : null}
+        : html`<${LockedModel}
+            id=${`panel-model-${panel.id}`}
+            label="Model gambar"
+            value=${panel.model ? modelName(panel.model) : `Ikut proyek (${projectModelName})`}
+            connected=${connected}
+            hasCanvas=${Boolean(settings.canvasId)}
+            status=${models.status}
+            error=${models.error}
+            onRetry=${() => loadModels({ refresh: true })}
+          />`}
       ${connected && settings.model
         ? html`<${Estimate} settings=${{ ...settings, model: panel.model || settings.model }} ratio=${ratio} />`
         : null}

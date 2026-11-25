@@ -19,6 +19,33 @@ import { Elapsed, cssAspect, pad2 } from './ui.js';
 import { Icon } from './icons.js';
 import { ClaudeStart, ClaudeStatus } from './claude-view.js';
 
+/**
+ * Pemilih model yang terkunci selama daftar Topview belum ada: tetap menunjukkan model yang akan dipakai
+ * dan apa yang harus dilakukan supaya semua model bisa dipilih.
+ */
+export function LockedModel({ id, label, value, connected, hasCanvas, status, error, onRetry }) {
+  let reason;
+  if (!connected) reason = 'Hubungkan Topview di Pengaturan untuk memilih model lain.';
+  else if (!hasCanvas) reason = 'Pilih canvas Topview di Pengaturan untuk melihat semua model.';
+  else if (status === 'error') reason = `Daftar model tidak bisa dibaca dari Topview: ${error}`;
+  else if (status === 'ready') reason = 'Topview tidak mengirim daftar model untuk canvas ini.';
+  else reason = 'Memuat daftar model dari Topview…';
+  const loading = connected && hasCanvas && status !== 'error' && status !== 'ready';
+
+  return html`
+    <div class="field">
+      <label class="field-label" for=${id}>${label}</label>
+      <select id=${id} class="select" disabled aria-describedby=${`${id}-hint`}><option>${value}</option></select>
+      <span id=${`${id}-hint`} class="field-hint" role=${loading ? 'status' : null}>${reason}</span>
+      ${!connected || !hasCanvas
+        ? html`<a class="link-target" href=${projectHref('pengaturan')}>Buka Pengaturan</a>`
+        : loading
+          ? null
+          : html`<div class="button-row"><button type="button" class="button" onClick=${onRetry}>Coba lagi</button></div>`}
+    </div>
+  `;
+}
+
 export const isBusy = (panel) => Boolean(panel.job && panel.job.status !== 'failed');
 export const activeImage = (panel) => panel.images.find((image) => image.id === panel.activeImageId) || null;
 

@@ -20,9 +20,11 @@ import {
   startClips,
   useStore,
   videoUrl,
+  modelName,
 } from './store.js';
 import { Dialog, Elapsed, formatCredit, formatTime, pad2 } from './ui.js';
 import { Icon } from './icons.js';
+import { LockedModel } from './komponen.js';
 import { clipModel, durationOptions, formatSeconds, parseSongLength, summarizeDurations } from './video-summary.js';
 
 const PROMPT_LIMIT = 3500;
@@ -380,9 +382,18 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
 
   let modelField;
   if (!ready) {
-    modelField = html`<p class="message">
-      Daftar model video dibaca dari akun Topview dan canvas proyek. <a href=${projectHref('pengaturan')}>Buka Pengaturan</a>.
-    </p>`;
+    const { videoModel } = project.settings;
+    modelField = html`<${LockedModel}
+      id=${`clip-model-${clip.id}`}
+      label="Model video"
+      value=${clip.model
+        ? modelName(clip.model)
+        : videoModel
+          ? `Ikuti default: ${modelName(videoModel)}`
+          : 'Ikuti default (pilihan Topview)'}
+      connected=${connected}
+      hasCanvas=${Boolean(project.settings.canvasId)}
+    />`;
   } else if (videoModels.status === 'error') {
     modelField = html`<div class="message message-error" role="alert">
       <p class="message-title">Daftar model video tidak bisa dibaca dari Topview.</p>

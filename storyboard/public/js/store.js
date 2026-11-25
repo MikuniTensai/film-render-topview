@@ -436,6 +436,12 @@ export async function previewClips(clipIds) {
 }
 export const startClips = (clipIds, previewId) => api.post(`${base()}/video/generate`, { clipIds, previewId });
 
+// Nama tampilan dari daftar model terakhir yang terbaca di sesi ini, supaya pemilih yang terkunci
+// (daftar belum bisa dimuat) tetap menulis "GPT Image 2", bukan id mentahnya.
+const modelNames = new Map();
+const rememberNames = (list) => list.forEach((item) => modelNames.set(item.model, item.displayName));
+export const modelName = (id) => modelNames.get(id) || id;
+
 export async function loadVideoModels({ refresh = false } = {}) {
   const projectId = state.project?.id;
   if (!state.topview.connected || !state.project?.settings.canvasId) {
@@ -446,6 +452,7 @@ export async function loadVideoModels({ refresh = false } = {}) {
   try {
     const data = await api.get(`${base()}/video-models${refresh ? '?refresh=1' : ''}`);
     if (state.project?.id !== projectId) return;
+    rememberNames(data.models);
     setState({ videoModels: { status: 'ready', list: data.models, capabilityVersion: data.capabilityVersion, readAt: new Date().toISOString(), error: null } });
   } catch (err) {
     if (state.project?.id !== projectId) return;
@@ -614,6 +621,7 @@ export async function loadModels({ refresh = false } = {}) {
   try {
     const data = await api.get(`${base()}/models${refresh ? '?refresh=1' : ''}`);
     if (state.project?.id !== projectId) return;
+    rememberNames(data.models);
     setState({ models: { status: 'ready', list: data.models, error: null } });
   } catch (err) {
     if (state.project?.id !== projectId) return;
