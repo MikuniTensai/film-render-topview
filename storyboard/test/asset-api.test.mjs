@@ -122,7 +122,8 @@ test('buat dan ubah aset: event asset tanpa event project, kategori dan batas di
   const { asset } = created.data;
   const patched = await api('PATCH', inProject(mv, `/assets/${asset.id}`), { description: 'Woman, white blazer, chrome earrings.' });
   assert.equal(patched.data.asset.description, 'Woman, white blazer, chrome earrings.');
-  assert.deepEqual(events.map((event) => event.type).filter((type) => type !== 'log'), ['asset', 'asset']);
+  // `topview` (saldo) datang dari pembaruan latar sesudah generate di before(); saat suite ramai ia bisa tiba di sini.
+  assert.deepEqual(events.map((event) => event.type).filter((type) => type !== 'log' && type !== 'topview'), ['asset', 'asset']);
   assert.deepEqual(events.filter((event) => event.type === 'asset').at(-1).data, { projectId: mv, id: asset.id, asset: patched.data.asset });
 
   for (const body of [{ kind: 'product', name: 'X' }, { kind: 'prop', name: '' }, { kind: 'prop', name: 'X', description: 'x'.repeat(601) }]) {

@@ -2,6 +2,7 @@
 // MCP Topview (references/canvas-mcp-api.md di plugin): sebagian tool menjawab
 // dengan structuredContent, sebagian hanya teks JSON atau key=value, dan
 // kegagalan bisnis ditandai isError dengan errorCode di teks.
+import fs from 'node:fs';
 import http from 'node:http';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -77,6 +78,9 @@ const MODELS = [
     inputRoles: taskType === 'image_edit' ? [{ role: 'reference_image', mediaKinds: ['image'], min: 1, max: 16 }] : [],
   })),
 ];
+
+// Jawaban asli topview_get_generation_config untuk musik (S0, 25 Nov 2026, docs/s0-musik.md).
+export const MUSIC_CONFIG = JSON.parse(fs.readFileSync(new URL('./fixtures/topview/music-config.json', import.meta.url), 'utf8')).result;
 
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
 
@@ -185,6 +189,7 @@ export async function startFakeTopview() {
     uploads: 0,
     putKeys: new Set(), // objectKey yang PUT-nya berhasil
     putFailuresLeft: 0,
+    musicConfig: structuredClone(MUSIC_CONFIG), // tes boleh mengganti model dan batasnya
   };
 
   const findNode = (nodeId) => state.nodes.find((node) => node.id === nodeId);
@@ -249,6 +254,14 @@ export async function startFakeTopview() {
           message: 'Success',
           result: { taskType: args.req.taskType, billingMode: 'estimated', estimatedCredits: credits, estimatedPayableCredits: credits, count: 1, ...state.estimateExtra },
         });
+      }
+      case 'topview_get_generation_config': {
+        if (args.req.type !== 'music') return jsonText({ code: '4000', message: 'Tiruan hanya punya konfigurasi musik', result: null });
+        const result = structuredClone(state.musicConfig);
+        // Seperti aslinya: batas model hanya ada di `raw`, dan `raw` hanya dikirim bila diminta.
+        result.rawConfigIncluded = args.req.includeRawConfig === true;
+        if (!result.rawConfigIncluded) for (const model of result.models) delete model.raw;
+        return jsonText({ code: '200', message: 'Success', result });
       }
       case 'topview_list_credit_logs': {
         if (state.creditLogMode === 'error') return failure('errorCode=INTERNAL_ERROR message="Log kredit sedang tidak tersedia" retryable=true');

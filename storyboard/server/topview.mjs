@@ -753,3 +753,52 @@ export async function getDownloadArtifact(canvasId, nodeId) {
   if (!url) throw new TopviewError('Topview tidak memberi tautan unduh untuk gambar ini.');
   return { url, fileName: /fileName=([^\s\]]+)/.exec(text)?.[1] || '' };
 }
+
+// --- Musik (RENCANA-MUSIK MU2, docs/kontrak-musik.md bagian 3) ---
+
+/** Jawaban `topview_get_generation_config` untuk musik menjadi daftar model dengan batasnya. Murni, untuk tes. */
+export function normalizeMusicConfig(result) {
+  if (!Array.isArray(result?.models)) throw new TopviewError('Daftar model musik dari Topview tidak terbaca.');
+  const number = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)) ? null : Number(value));
+  return {
+    models: result.models
+      .filter((item) => item?.submitModel)
+      .map((item) => {
+        const parameters = item.raw?.parameters || {};
+        const audio = parameters.inputAudioLimits;
+        return {
+          submitModel: item.submitModel,
+          displayName: item.displayName || item.submitModel,
+          requiredSubmitFields: item.requiredSubmitFields || [],
+          options: item.submitParameterOptions || {},
+          limits: {
+            lyrics: number(parameters.maxLyricsLength),
+            styles: number(parameters.maxPromptLength),
+            audio: audio
+              ? {
+                  extensions: (audio.allowedExtensions || []).map((extension) => String(extension).replace(/^\./, '').toLowerCase()),
+                  minDurationSec: number(audio.minDuration),
+                  maxDurationSec: number(audio.maxDuration),
+                  maxBytes: number(audio.maxFileSize),
+                  maxCount: number(audio.maxAudios),
+                }
+              : null,
+          },
+          styleTags: Array.isArray(parameters.styleTags) ? parameters.styleTags : [],
+        };
+      }),
+  };
+}
+
+let musicConfigCache = null;
+
+/** Model musik main-site. Musik berlirik tidak ada di capabilities canvas, jadi dibaca dari konfigurasi ini. */
+export async function getMusicModels({ refresh = false } = {}) {
+  if (!refresh && musicConfigCache && Date.now() - musicConfigCache.at < CAPABILITY_TTL) return musicConfigCache.value;
+  // Batas lirik, style, dan audio acuan hanya ada di `raw`, yang baru dikirim bila diminta (docs/s0-musik.md bagian 3).
+  const value = normalizeMusicConfig(
+    await callLegacy('topview_get_generation_config', { type: 'music', taskType: 'ai_music', includeRawConfig: true, ...(refresh ? { refresh: true } : {}) }),
+  );
+  musicConfigCache = { at: Date.now(), value };
+  return value;
+}

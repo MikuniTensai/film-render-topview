@@ -1,0 +1,117 @@
+// Rute musik proyek (docs/kontrak-musik.md). index.mjs memanggil handleMusicApi sebelum rute proyek lain;
+// `parts` sudah tanpa awalan "api".
+import * as store from './store.mjs';
+import * as topview from './topview.mjs';
+import * as music from './music.mjs';
+import { audioFit, compileLyrics, sectionsFromScenes } from './lyrics.mjs';
+
+const UPLOAD_PATH = /^\/api\/projects\/pr_[0-9a-f]{12}\/music\/(references|tracks)$/;
+
+/** Rute musik yang menerima berkas audio mentah, bukan JSON. */
+export const isMusicUpload = (method, pathname) => method === 'POST' && UPLOAD_PATH.test(pathname);
+
+/** Model musik dari Topview, atau null bila Topview belum terhubung (teks lirik tetap bisa disusun). */
+async function musicModels() {
+  try {
+    return (await topview.getMusicModels()).models;
+  } catch (err) {
+    if (err.code === 'NOT_CONNECTED') return null;
+    throw err;
+  }
+}
+
+/** Teks lirik terkirim dan masalah yang menahan kirim (kontrak 4.4). Teks tidak pernah dipotong. */
+async function compiled(projectId, wanted) {
+  const project = store.getProject(projectId);
+  const { lyrics, draft } = project.music;
+  const text = compileLyrics(lyrics.sections, project.assets, draft);
+  const problems = [];
+  if (!lyrics.sections.length) problems.push('Lirik masih kosong.');
+  else if (!lyrics.lockedAt) problems.push('Lirik belum dikunci. Kunci lirik sebelum membuat musik.');
+
+  const models = await musicModels();
+  const name = wanted || draft.model;
+  const model = (name ? models?.find((item) => item.submitModel === name) : models?.[0]) ?? null;
+  if (!models) problems.push('Topview belum terhubung, batas lirik model belum terbaca.');
+  else if (wanted && !model) throw new store.InputError(`Model musik "${wanted}" tidak ada di daftar Topview.`);
+  else if (!model) problems.push(name ? `Model musik "${name}" tidak ada lagi di daftar Topview. Pilih model lain.` : 'Topview tidak mengirim model musik.');
+
+  const limit = model?.limits.lyrics ?? null;
+  if (model && limit === null) problems.push(`Batas lirik ${model.displayName} tidak terbaca dari Topview.`);
+  if (limit !== null && text.length > limit) {
+    problems.push(`Lirik ${text.length.toLocaleString('id-ID')} karakter, ${model.displayName} menerima paling banyak ${limit.toLocaleString('id-ID')}.`);
+  }
+  return {
+    model: model?.submitModel ?? null,
+    modelName: model?.displayName ?? null,
+    modelSource: !model ? null : wanted ? 'query' : draft.model ? 'draft' : 'first',
+    text,
+    chars: text.length,
+    limit,
+    singerMarkers: draft.singerMarkers,
+    problems,
+  };
+}
+
+/** Calon audio acuan (unggahan dan rekaman Karakter berizin) dan kecocokannya dengan tiap model (kontrak bagian 6). */
+async function referenceOptions(projectId) {
+  const project = store.getProject(projectId);
+  const { references, draft } = project.music;
+  const models = await musicModels();
+  const item = (kind, id, name, audio) => ({
+    kind,
+    id,
+    name,
+    mime: audio.mime,
+    bytes: audio.bytes,
+    durationSec: audio.durationSec,
+    selected: draft.reference?.kind === kind && (draft.reference.referenceId ?? draft.reference.assetId) === id,
+    fits: (models || []).map((model) => ({ submitModel: model.submitModel, displayName: model.displayName, problems: audioFit(audio, model) })),
+  });
+  return {
+    sendable: music.REFERENCE_SENDABLE,
+    note: `Audio acuan belum bisa dikirim ke Topview lewat aplikasi.${models ? '' : ' Topview belum terhubung, kecocokan per model belum terbaca.'}`,
+    items: [
+      ...references.map((reference) => item('unggah', reference.id, reference.originalName, reference)),
+      ...project.assets.filter(store.hasUsableVoice).map((asset) => item('karakter', asset.id, asset.name, asset.voice.audio)),
+    ],
+  };
+}
+
+export async function handleMusicApi({ method, parts, body, req, url, send }) {
+  if (parts[0] !== 'projects' || !parts[1]) return null;
+  const projectId = parts[1];
+  const rest = parts.slice(2);
+  const route = `${method} /${rest.join('/')}`;
+  const ok = (data = { ok: true }) => send(200, data);
+  try {
+    if (route === 'GET /music-models') {
+      store.getProject(projectId);
+      return ok(await topview.getMusicModels({ refresh: url.searchParams.get('refresh') === '1' }));
+    }
+    if (rest[0] !== 'music') return null;
+    if (route === 'GET /music') {
+      const project = store.getProject(projectId);
+      return ok({ music: project.music, songDurationSec: store.songDurationSec(project) });
+    }
+    if (route === 'PATCH /music/draft') return ok({ draft: store.updateMusicDraft(projectId, body) });
+    if (route === 'POST /music/lyrics-from-scenes') return ok({ sections: sectionsFromScenes(store.getProject(projectId).scenes) });
+    if (route === 'PUT /music/lyrics') return ok({ lyrics: store.setLyrics(projectId, body.sections) });
+    if (route === 'POST /music/lyrics/lock') return ok(store.lockLyrics(projectId, true));
+    if (route === 'POST /music/lyrics/unlock') return ok(store.lockLyrics(projectId, false));
+    if (route === 'GET /music/lyrics/compiled') return ok(await compiled(projectId, url.searchParams.get('model')));
+    if (route === 'GET /music/reference-options') return ok(await referenceOptions(projectId));
+    if (route === 'POST /music/references') {
+      store.checkMusicRoom(projectId, 'references');
+      const saved = await music.saveAudioUpload(req, projectId, 'mr', music.REFERENCE_MAX_BYTES);
+      return ok({ reference: store.addMusicReference(projectId, saved, url.searchParams.get('name')) });
+    }
+    if (method === 'DELETE' && rest[1] === 'references' && rest[2] && rest.length === 3) {
+      return ok({ ok: true, draft: await store.deleteMusicReference(projectId, rest[2]) });
+    }
+  } catch (err) {
+    if (err instanceof store.ConflictError) return send(409, { error: err.message, code: err.code, ...err.extra });
+    throw err;
+  }
+  return null;
+}

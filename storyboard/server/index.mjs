@@ -10,6 +10,7 @@ import { handleClaudeApi } from './claude-routes.mjs';
 import { assetImageFile, handleAssetApi, isUploadRequest } from './asset-routes.mjs';
 import { handleVideoApi, serveVideo } from './video-routes.mjs';
 import { resumeRunningClips } from './video.mjs';
+import { handleMusicApi, isMusicUpload } from './music-routes.mjs';
 
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([ORIGIN, `http://127.0.0.1:${PORT}`]);
@@ -233,11 +234,13 @@ async function handleApi(req, res, url) {
   const { method } = req;
   const parts = url.pathname.split('/').filter(Boolean).slice(1); // buang "api"
   const route = `${method} /${parts.join('/')}`;
-  const body = method === 'GET' || method === 'DELETE' || isUploadRequest(method, url.pathname) ? {} : await readBody(req);
+  const raw = isUploadRequest(method, url.pathname) || isMusicUpload(method, url.pathname);
+  const body = method === 'GET' || method === 'DELETE' || raw ? {} : await readBody(req);
   const ok = (data = { ok: true }) => sendJson(res, 200, data);
   if ((await handleClaudeApi({ method, parts, body, send: (status, data) => sendJson(res, status, data) })) !== null) return;
   if ((await handleAssetApi({ method, parts, body, req, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
   if ((await handleVideoApi({ method, parts, body, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
+  if ((await handleMusicApi({ method, parts, body, req, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
 
   // --- daftar proyek ---
   if (route === 'GET /projects') {
@@ -301,6 +304,12 @@ async function handleRequest(req, res) {
         if (isUploadRequest(req.method, pathname)) {
           if (!/^(image\/[a-z0-9.+-]+|application\/octet-stream)\s*(;|$)/i.test(type)) {
             sendJson(res, 415, { error: 'Unggah gambar harus memakai Content-Type image/* atau application/octet-stream.' });
+            return;
+          }
+        } else if (isMusicUpload(req.method, pathname)) {
+          // Sama dengan unggah gambar: audio/* bukan tipe "simple request", jenisnya dicek dari byte awal.
+          if (!/^(audio\/[a-z0-9.+-]+|application\/octet-stream)\s*(;|$)/i.test(type)) {
+            sendJson(res, 415, { error: 'Unggah audio harus memakai Content-Type audio/* atau application/octet-stream.' });
             return;
           }
         } else if (hasBody && !type.startsWith('application/json')) {

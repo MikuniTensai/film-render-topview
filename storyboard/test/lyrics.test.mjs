@@ -1,0 +1,113 @@
+// MU3, bagian murni: draf lirik dari scene, kompilasi lirik terkirim, sidik lirik, batas model dari konfigurasi
+// Topview asli (fixture S0), dan kecocokan audio acuan. Tanpa server dan tanpa jaringan.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { audioFit, compileLyrics, lyricsFingerprint, sectionsFromScenes } from '../server/lyrics.mjs';
+import { normalizeMusicConfig } from '../server/topview.mjs';
+import { greatToGrowV6 } from './fixtures/proyek-gtg.mjs';
+
+const read = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+const project = greatToGrowV6('pr_000000000000');
+const config = JSON.parse(read('topview/music-config.json')).result;
+const { models } = normalizeMusicConfig(config);
+const model = (name) => models.find((item) => item.submitModel === name);
+
+test('draf dari 12 scene Great To Grow: 12 bagian urut scene, baris per baris, penyanyi kosong, scene tidak berubah', () => {
+  const before = JSON.stringify(project.scenes);
+  const sections = sectionsFromScenes(project.scenes);
+  assert.deepEqual(
+    sections.map((section) => section.label),
+    ['Intro', 'Verse 1', 'Pre-Chorus', 'Chorus', 'Post-Chorus', 'Verse 2', 'Pre-Chorus 2', 'Chorus 2', 'Bridge', 'Dance Break', 'Final Chorus', 'Outro'],
+  );
+  assert.deepEqual(sections.map((section) => section.fromSceneId), project.scenes.map((scene) => scene.id));
+  assert.ok(sections.every((section) => section.singers.length === 0 && section.voiceAssetId === null && !('id' in section)));
+  assert.deepEqual(sections[0].lines, [
+    { text: 'B! P! A! (hey!)', singers: null },
+    { text: 'B! P! A! (hey!)', singers: null },
+    { text: 'Great to grow, great to grow', singers: null },
+    { text: "Level up, let's go!", singers: null },
+  ]);
+  assert.equal(JSON.stringify(project.scenes), before);
+});
+
+test('draf dari scene: scene tanpa lirik dilewati, baris kosong dan spasi tepi dibuang, kurung siku di judul dibuang', () => {
+  const sections = sectionsFromScenes([
+    { id: 'sc_1', title: 'Tanpa lirik', lyrics: '  \n ' },
+    { id: 'sc_2', title: '[Reff] akhir', lyrics: '  satu \r\n\r\n dua\n' },
+  ]);
+  assert.deepEqual(sections, [{ label: 'Reff  akhir', singers: [], voiceAssetId: null, fromSceneId: 'sc_2', lines: [{ text: 'satu', singers: null }, { text: 'dua', singers: null }] }]);
+});
+
+test('kompilasi tanpa penanda penyanyi: sama persis dengan snapshot 12 bagian, di bawah batas kedua model', () => {
+  const text = compileLyrics(sectionsFromScenes(project.scenes), project.assets, { singerMarkers: false });
+  assert.equal(`${text}\n`, read('lirik-gtg.txt'));
+  assert.equal(text.length, 1838);
+  assert.ok(text.length < model('Minimax Music 2.6').limits.lyrics && text.length < model('Topview Music').limits.lyrics);
+});
+
+test('kompilasi dengan penanda penyanyi: deskripsi suara di penanda bagian, nama karakter tidak pernah ditulis', () => {
+  const [afris, vinka, lila] = project.assets.map((asset) => structuredClone(asset));
+  afris.voice = { description: 'suara perempuan hangat, alto', audio: null, consent: null };
+  vinka.voice = { description: 'sopran terang [lead]\n', audio: null, consent: null };
+  const assets = [afris, vinka, lila];
+  const sections = [
+    { label: 'Verse 1', singers: [afris.id], voiceAssetId: null, lines: [{ text: 'Pagi datang', singers: null }, { text: 'Angka kemarin', singers: [vinka.id] }] },
+    { label: 'Chorus', singers: [afris.id, vinka.id, lila.id], voiceAssetId: null, lines: [{ text: 'Great to grow', singers: null }] },
+    { label: 'Bridge', singers: ['semua'], voiceAssetId: vinka.id, lines: [{ text: 'Kalau hari terasa berat', singers: null }] },
+    { label: 'Rap', singers: [lila.id], voiceAssetId: null, lines: [{ text: 'Hero itu bukan soal jubah', singers: null }] },
+    { label: 'Dance Break', singers: ['semua'], voiceAssetId: null, lines: [] },
+  ];
+  assert.equal(
+    compileLyrics(sections, assets, { singerMarkers: true }),
+    [
+      '[Verse 1: suara perempuan hangat, alto]\nPagi datang\nAngka kemarin',
+      '[Chorus: suara perempuan hangat, alto; sopran terang  lead]\nGreat to grow',
+      '[Bridge: sopran terang  lead]\nKalau hari terasa berat',
+      '[Rap]\nHero itu bukan soal jubah',
+      '[Dance Break]',
+    ].join('\n\n'),
+  );
+  const plain = compileLyrics(sections, assets, { singerMarkers: false });
+  assert.equal(plain.split('\n\n')[0], '[Verse 1]\nPagi datang\nAngka kemarin');
+  for (const text of [plain, compileLyrics(sections, assets, { singerMarkers: true })]) {
+    assert.ok(!/Afris|Vinka|lila/.test(text));
+  }
+  // Aset yang bukan lagi Karakter dilewati.
+  afris.kind = 'prop';
+  assert.equal(compileLyrics(sections.slice(0, 1), assets, { singerMarkers: true }).split('\n')[0], '[Verse 1]');
+});
+
+test('sidik lirik: berubah bila label atau teks berubah, tetap bila hanya penyanyi berubah, null bila kosong', () => {
+  const sections = [{ label: 'Intro', singers: [], voiceAssetId: null, lines: [{ text: 'satu', singers: null }] }];
+  const sha = lyricsFingerprint(sections);
+  assert.match(sha, /^[0-9a-f]{64}$/);
+  assert.equal(lyricsFingerprint([{ ...sections[0], singers: ['as_1'], voiceAssetId: 'as_1', lines: [{ text: 'satu', singers: ['semua'] }] }]), sha);
+  assert.notEqual(lyricsFingerprint([{ ...sections[0], label: 'Intro 2' }]), sha);
+  assert.notEqual(lyricsFingerprint([{ ...sections[0], lines: [{ text: 'dua', singers: null }] }]), sha);
+  assert.equal(lyricsFingerprint([]), null);
+});
+
+test('konfigurasi musik asli: batas lirik, style, dan audio acuan per model dibaca dari raw, bukan ditulis tetap', () => {
+  assert.deepEqual(models.map((item) => [item.submitModel, item.limits.lyrics, item.limits.styles]), [['Topview Music', 5000, 1000], ['Minimax Music 2.6', 3500, 2000]]);
+  assert.deepEqual(model('Minimax Music 2.6').limits.audio, { extensions: ['mp3', 'wav'], minDurationSec: 6, maxDurationSec: 500, maxBytes: 10485760, maxCount: 1 });
+  assert.deepEqual(model('Topview Music').requiredSubmitFields, ['taskType', 'model']);
+  assert.equal(model('Topview Music').styleTags.length, 10);
+  // Tanpa includeRawConfig Topview tidak mengirim `raw`: batas menjadi null, tidak ditebak.
+  const bare = normalizeMusicConfig({ models: config.models.map(({ raw, ...item }) => item) });
+  assert.deepEqual(bare.models[0].limits, { lyrics: null, styles: null, audio: null });
+  assert.throws(() => normalizeMusicConfig({}), /tidak terbaca/);
+});
+
+test('kecocokan audio acuan dengan batas model: format, durasi, dan ukuran', () => {
+  const audio = (file, durationSec, bytes = 1000) => ({ file, durationSec, bytes });
+  assert.deepEqual(audioFit(audio('mr_a.mp3', 30), model('Minimax Music 2.6')), []);
+  assert.deepEqual(audioFit(audio('mr_a.mp3', 30), model('Topview Music')), []);
+  assert.match(audioFit(audio('mr_a.m4a', 30), model('Minimax Music 2.6'))[0], /Format \.m4a tidak diterima Minimax Music 2\.6 \(yang diterima: mp3, wav\)/);
+  assert.deepEqual(audioFit(audio('mr_a.m4a', 30), model('Topview Music')), []);
+  assert.match(audioFit(audio('mr_a.wav', 10), model('Topview Music'))[0], /Terlalu pendek untuk Topview Music: 10 detik, paling sedikit 20 detik/);
+  assert.match(audioFit(audio('mr_a.wav', 121), model('Topview Music'))[0], /Terlalu panjang untuk Topview Music/);
+  assert.match(audioFit(audio('mr_a.wav', 30, 10485761), model('Topview Music'))[0], /Terlalu besar untuk Topview Music/);
+  assert.equal(audioFit(audio('mr_a.wav', 3, 10485761), model('Minimax Music 2.6')).length, 2);
+  assert.match(audioFit(audio('mr_a.wav', 30), { displayName: 'Model X', limits: { audio: null } })[0], /Model X tidak menyebut batas audio acuan/);
+});
