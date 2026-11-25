@@ -99,7 +99,8 @@ async function referenceOptions(projectId) {
   };
 }
 
-const spansOf = (project, track) => sectionSpans(project.music.lyrics.sections, track.sectionTimes, Math.round(track.durationSec * 1000));
+const spansOf = (project, track) =>
+  sectionSpans(project.music.lyrics.sections, track.sectionTimes, Math.round(track.durationSec * 1000), track.ranges);
 
 function untimedProblems(spans) {
   const labels = untimedLabels(spans);

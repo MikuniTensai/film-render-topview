@@ -131,6 +131,19 @@ test('rentang bagian: selesai = mulai bagian berikut atau akhir lagu; bagian tan
   assert.deepEqual(untimedLabels(spans({})), ['Intro', 'Verse', 'Chorus']);
 });
 
+test('bagian dari scene memakai rentang scene itu, bagian lain tetap dari waktu bagian (Ay no. 35)', () => {
+  const fromScenes = SECTIONS.map((section, index) => (index < 2 ? { ...section, fromSceneId: `sc_${index}` } : section));
+  const ranges = { sc_0: { startMs: 500, endMs: 2500 }, sc_1: { startMs: 2500, endMs: 7000 } };
+  // Chorus tanpa scene asal: mulai dari waktunya sendiri; Intro tanpa rentang scene memakai waktu bagian bila ada.
+  const result = sectionSpans(fromScenes, { ls_c: 7000 }, 9000, ranges).map(({ startMs, endMs }) => [startMs, endMs]);
+  assert.deepEqual(result, [[500, 2500], [2500, 7000], [7000, 9000]]);
+  const noRange = sectionSpans(fromScenes, { ls_a: 0 }, 9000, { sc_1: ranges.sc_1 }).map(({ startMs, endMs }) => [startMs, endMs]);
+  assert.deepEqual(noRange, [[0, 2500], [2500, 7000], [null, null]]);
+  // Waktu bagian sesudah bagian berikutnya (rentang scene lebih awal) tidak menghasilkan rentang terbalik.
+  assert.deepEqual(sectionSpans(fromScenes, { ls_c: 8000 }, 9000, ranges)[2].endMs, 9000);
+  assert.equal(sectionSpans([SECTIONS[2], { ...SECTIONS[0], fromSceneId: 'sc_0' }], { ls_c: 3000 }, 9000, ranges)[0].endMs, null);
+});
+
 test('lirik turunan rentang penuh: semua baris bagian di dalamnya, tanpa bagian sebagian, "semua" diurai ke Karakter', () => {
   const all = deriveRange(spans({ ls_a: 0, ls_b: 3000, ls_c: 6000 }), { startMs: 0, endMs: 6000 }, CHARACTERS);
   assert.deepEqual(all.lines.map((item) => item.id), ['a1', 'a2', 'b1', 'b2']);

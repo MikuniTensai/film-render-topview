@@ -50,16 +50,21 @@ export function compileLyrics(sections, assets, { singerMarkers = false } = {}) 
 }
 
 /**
- * Rentang tiap bagian di satu versi lagu (RENCANA-MUSIK MU6 butir 1): mulai dari `sectionTimes`, selesai = mulai bagian
- * berikutnya, atau akhir lagu untuk bagian terakhir. Bagian tanpa waktu, atau yang bagian berikutnya belum diberi waktu,
+ * Rentang tiap bagian di satu versi lagu. Bagian dari scene (`fromSceneId`) memakai rentang scene itu di `ranges`, tanpa
+ * menandai waktu bagian terpisah (diputus Ay no. 35). Bagian lain: mulai dari `sectionTimes`, selesai = mulai bagian
+ * berikutnya, atau akhir lagu untuk bagian terakhir. Bagian tanpa waktu, atau yang bagian berikutnya belum punya waktu,
  * tidak punya rentang: ditandai, tidak ditebak.
  */
-export function sectionSpans(sections, sectionTimes, durationMs) {
+export function sectionSpans(sections, sectionTimes, durationMs, ranges = {}) {
+  const sceneRange = (section) => (section.fromSceneId && ranges[section.fromSceneId]) || null;
+  const startOf = (section) => sceneRange(section)?.startMs ?? sectionTimes[section.id] ?? null;
   return sections.map((section, index) => {
+    const range = sceneRange(section);
+    if (range) return { section, startMs: range.startMs, endMs: range.endMs };
     const startMs = sectionTimes[section.id] ?? null;
     const next = sections[index + 1];
-    const endMs = next ? (sectionTimes[next.id] ?? null) : durationMs;
-    return { section, startMs, endMs: startMs === null ? null : endMs };
+    const endMs = next ? startOf(next) : durationMs;
+    return { section, startMs, endMs: startMs !== null && endMs > startMs ? endMs : null };
   });
 }
 

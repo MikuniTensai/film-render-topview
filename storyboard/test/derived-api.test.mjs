@@ -183,3 +183,20 @@ test('lirik diubah sesudah waktu ditandai: versi lagu diberi peringatan "lirik v
   assert.ok((await derived()).problems.includes('Versi lagu ini dibuat dari lirik versi lama; waktu bagian bisa tidak cocok.'));
   assert.equal((await derived()).lines[0].text, 'Satu lagi', 'id bagian dan baris tetap, jadi waktu bagian tetap berlaku');
 });
+
+test('bagian dari scene memakai rentang scene itu: lirik dan penyanyi turunan tanpa menandai waktu bagian (Ay no. 35)', async () => {
+  const drafted = (await api('POST', inProject('/music/lyrics-from-scenes'))).data.sections;
+  drafted[0].singers = [vinka.id];
+  const saved = await api('PUT', inProject('/music/lyrics'), { sections: drafted });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.deepEqual((await times({})).data.sectionTimes, {}, 'tidak ada waktu bagian yang ditandai');
+  const first = saved.data.lyrics.sections[0];
+  assert.equal(first.fromSceneId, scene.id);
+
+  const result = await derived();
+  assert.deepEqual(result.range, { startMs: 0, endMs: 4500 });
+  assert.deepEqual(result.lines.map((item) => [item.sectionId, item.text]), first.lines.map((item) => [first.id, item.text]));
+  assert.equal(result.lines.at(-1).endMs, 4500, 'baris dibagi rata di rentang scene');
+  assert.deepEqual(result.partialSections, []);
+  assert.deepEqual(result.singers, [vinka.id]);
+});

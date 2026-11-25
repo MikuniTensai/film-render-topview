@@ -6,7 +6,8 @@
   pesan di bawah adalah pesan galat server, bukan teks UI final.
 - Lanjutan `kontrak-mention-wajah.md` (skema v6). Yang tidak disebut di sini tetap berlaku.
 - Alur MV (keputusan no. 32): lirik ditulis dan dikunci, musik dibuat dari lirik terkunci atau diunggah, waktu bagian
-  ditandai di lagu aktif, scene memilih rentang dan centang lip sync per karakter, lalu MV dirakit.
+  ditandai di lagu aktif, scene memilih rentang dan centang lip sync per karakter, lalu MV dirakit. Sejak keputusan
+  no. 35 langkah tandai waktu bagian dilewati untuk bagian dari scene: rentang scene menjadi waktunya.
 
 ## Status paket
 
@@ -17,7 +18,7 @@
 | MU3 | lirik, kunci, kompilasi, draf musik, audio acuan | berlaku (bagian 4 sampai 6) |
 | MU5 | unggah lagu, versi, lagu aktif, berkas dengan `Range` | berlaku (bagian 7) |
 | MU11 | suara acuan Karakter: deskripsi, izin, rekaman | berlaku (bagian 8) |
-| MU6 | waktu bagian, rentang scene (potongan MU7 butir 1), lirik dan penyanyi turunan, centang lip sync | berlaku (bagian 9) |
+| MU6 | waktu bagian, rentang scene (potongan MU7 butir 1), lirik dan penyanyi turunan, centang lip sync | berlaku (bagian 9); waktu bagian dari scene memakai rentang scene (Ay no. 35) |
 | MU4, MU7, MU8, MU12 | generate musik, masalah rentang dan potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 11 masih usulan |
 
 ## Keputusan MQ6 sampai MQ10
@@ -31,6 +32,15 @@ MQ6 sampai MQ10 di RENCANA-MUSIK bagian 10 diputus Ay no. 33 (25 Nov, "terima sa
 | MQ8 | rekaman suara member belum boleh diunggah tanpa centang izin | `asset.voice.consent` wajib sebelum unggah rekaman (bagian 8) |
 | MQ9 | satu klip lip sync per karakter, centang bawaan mati | `scene.lipSync` bawaan `{}` |
 | MQ10 | dua uji lip sync kecil (S2 Seedance, S4 avatar) | belum ada kode |
+
+## Keputusan no. 35
+
+Diputus Ay no. 35 (25 Nov, "terima saran semua"):
+
+| Butir | Putusan | Akibat di kontrak |
+|---|---|---|
+| Waktu bagian | tidak ditandai terpisah. Bagian lirik dari scene (`fromSceneId`) memakai rentang scene itu di versi lagu sebagai waktunya | bagian 9. Lirik dan penyanyi turunan scene jalan tanpa langkah tandai waktu bagian; tidak ada layar Waktu |
+| Penanda penyanyi | tetap bentuk server: per bagian, deskripsi suara tanpa nama karakter | bagian 4.4, tanpa perubahan kode |
 
 ## 1. Skema proyek versi 7
 
@@ -155,7 +165,8 @@ Pagi datang, ikat sepatu
 ```
 
 - Penanda bagian `[label]` selalu ada, bagian dipisah satu baris kosong.
-- Bila `draft.singerMarkers` nyala (MQ6, diputus Ay no. 33): penanda menjadi `[label: <deskripsi suara>]`. Deskripsi
+- Bila `draft.singerMarkers` nyala (MQ6, diputus Ay no. 33; bentuk per bagian tanpa nama dipertahankan, diputus Ay
+  no. 35): penanda menjadi `[label: <deskripsi suara>]`. Deskripsi
   diambil dari `voice.description` aset `voiceAssetId` bagian itu; bila `voiceAssetId` kosong, dari `voice.description`
   tiap penyanyi bagian yang punya deskripsi, digabung dengan `; `. Tanpa deskripsi, penanda tetap `[label]`.
 - Nama karakter tidak pernah dikirim (bisa ikut dinyanyikan). `"semua"` tidak menambah teks. Pengecualian penyanyi per
@@ -288,11 +299,16 @@ Hanya aset `kind: "character"`; aset lain 400. `voice` bawaan `null` dan baru di
 | `GET /scenes/<sid>/derived[?track=<tid>]` | bawaan lagu aktif | `{ trackId, range, lines, singers, partialSections, problems }` |
 | `PATCH /scenes/<sid>` | ditambah `lipSync` | `{ ok: true }` seperti sebelumnya |
 
-- Waktu bagian: bilangan bulat milidetik, `0 <= startMs < durasi lagu`, naik ketat menurut urutan bagian lirik; `null`
-  atau tidak dikirim = tanpa waktu. Id bagian yang tidak ada di lirik: 400. Event `music` (`tracks`).
-- Rentang bagian: mulai dari waktunya, selesai = waktu bagian berikutnya, atau akhir lagu untuk bagian terakhir. Bagian
-  tanpa waktu, dan bagian yang bagian berikutnya belum diberi waktu, tidak punya rentang: disebut di `problems` dan
-  liriknya tidak diturunkan. Tidak ada tebakan.
+- Rentang bagian dari scene (diputus Ay no. 35): bagian yang `fromSceneId`-nya punya rentang scene di versi lagu itu
+  memakai rentang tersebut apa adanya. Waktu bagian tidak perlu ditandai untuk bagian ini, dan `sectionTimes`-nya
+  diabaikan selama rentang scene ada.
+- Bagian lain (tanpa `fromSceneId`, atau scene asalnya belum punya rentang): mulai dari waktu bagian, selesai = mulai
+  bagian berikutnya (rentang scene atau waktu bagiannya), atau akhir lagu untuk bagian terakhir. Selesai yang tidak
+  sesudah mulai dianggap tidak ada. Bagian tanpa waktu, dan bagian yang bagian berikutnya belum punya waktu, tidak punya
+  rentang: disebut di `problems` dan liriknya tidak diturunkan. Tidak ada tebakan.
+- Waktu bagian (`PUT section-times`) tetap ada hanya untuk bagian lain itu dan belum punya layar: bilangan bulat
+  milidetik, `0 <= startMs < durasi lagu`, naik ketat menurut urutan bagian lirik; `null` atau tidak dikirim = tanpa
+  waktu. Id bagian yang tidak ada di lirik: 400. Event `music` (`tracks`).
 - Rentang scene (diambil dari MU7 butir 1 karena lirik turunan butuh rentang): bilangan bulat, `0 <= startMs < endMs <=
   durasi`, disimpan per versi di `tracks[].ranges`. Masalah antar scene (tumpang tindih, celah, terlalu pendek) belum
   dihitung; itu MU7 butir 2. Hapus memakai `DELETE` karena badan JSON harus objek. Event `music` (`tracks`).
