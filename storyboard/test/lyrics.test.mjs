@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { audioFit, compileLyrics, lyricsFingerprint, sectionsFromScenes } from '../server/lyrics.mjs';
+import { audioFit, compileLyrics, deriveRange, lyricsFingerprint, sectionSpans, sectionsFromScenes, untimedLabels } from '../server/lyrics.mjs';
 import { normalizeMusicConfig } from '../server/topview.mjs';
 import { greatToGrowV6 } from './fixtures/proyek-gtg.mjs';
 
@@ -110,4 +110,52 @@ test('kecocokan audio acuan dengan batas model: format, durasi, dan ukuran', () 
   assert.match(audioFit(audio('mr_a.wav', 30, 10485761), model('Topview Music'))[0], /Terlalu besar untuk Topview Music/);
   assert.equal(audioFit(audio('mr_a.wav', 3, 10485761), model('Minimax Music 2.6')).length, 2);
   assert.match(audioFit(audio('mr_a.wav', 30), { displayName: 'Model X', limits: { audio: null } })[0], /Model X tidak menyebut batas audio acuan/);
+});
+
+// ---------- MU6: waktu bagian dan lirik turunan ----------
+
+const line = (id, singers = null) => ({ id, text: `baris ${id}`, singers });
+const SECTIONS = [
+  { id: 'ls_a', label: 'Intro', singers: ['as_1'], lines: [line('a1'), line('a2')] },
+  { id: 'ls_b', label: 'Verse', singers: ['semua'], lines: [line('b1', ['as_2']), line('b2')] },
+  { id: 'ls_c', label: 'Chorus', singers: ['as_1', 'as_2'], lines: [line('c1'), line('c2'), line('c3')] },
+];
+const CHARACTERS = ['as_1', 'as_2', 'as_3'];
+const spans = (times, duration = 9000) => sectionSpans(SECTIONS, times, duration);
+
+test('rentang bagian: selesai = mulai bagian berikut atau akhir lagu; bagian tanpa waktu tidak ditebak', () => {
+  assert.deepEqual(spans({ ls_a: 0, ls_b: 3000, ls_c: 6000 }).map(({ startMs, endMs }) => [startMs, endMs]), [[0, 3000], [3000, 6000], [6000, 9000]]);
+  const gap = spans({ ls_a: 0, ls_c: 6000 });
+  assert.deepEqual(gap.map(({ startMs, endMs }) => [startMs, endMs]), [[0, null], [null, null], [6000, 9000]]);
+  assert.deepEqual(untimedLabels(gap), ['Intro', 'Verse']);
+  assert.deepEqual(untimedLabels(spans({})), ['Intro', 'Verse', 'Chorus']);
+});
+
+test('lirik turunan rentang penuh: semua baris bagian di dalamnya, tanpa bagian sebagian, "semua" diurai ke Karakter', () => {
+  const all = deriveRange(spans({ ls_a: 0, ls_b: 3000, ls_c: 6000 }), { startMs: 0, endMs: 6000 }, CHARACTERS);
+  assert.deepEqual(all.lines.map((item) => item.id), ['a1', 'a2', 'b1', 'b2']);
+  assert.deepEqual(all.partialSections, []);
+  assert.deepEqual(all.singers, ['as_1', 'as_2', 'as_3']);
+  assert.deepEqual(all.lines[0], { sectionId: 'ls_a', id: 'a1', text: 'baris a1', singers: ['as_1'], startMs: 0, endMs: 1500, estimated: true });
+  assert.deepEqual(all.lines[2].singers, ['as_2'], 'penyanyi baris mengganti penyanyi bagian');
+  assert.deepEqual(all.lines[3].singers, ['semua']);
+});
+
+test('lirik turunan rentang sebagian: bagian terpotong ditandai, baris dibagi rata sebagai perkiraan', () => {
+  const part = deriveRange(spans({ ls_a: 0, ls_b: 3000, ls_c: 6000 }), { startMs: 1000, endMs: 4500 }, CHARACTERS);
+  assert.deepEqual(part.lines.map((item) => [item.id, item.startMs, item.endMs]), [['a1', 0, 1500], ['a2', 1500, 3000], ['b1', 3000, 4500]]);
+  assert.deepEqual(part.partialSections, [
+    { sectionId: 'ls_a', label: 'Intro', startMs: 0, endMs: 3000 },
+    { sectionId: 'ls_b', label: 'Verse', startMs: 3000, endMs: 6000 },
+  ]);
+  assert.deepEqual(part.singers, ['as_1', 'as_2'], 'baris "semua" di luar rentang tidak ikut');
+  // Batas tepat di ujung bagian: bagian sebelumnya tidak ikut.
+  assert.deepEqual(deriveRange(spans({ ls_a: 0, ls_b: 3000, ls_c: 6000 }), { startMs: 6000, endMs: 9000 }, CHARACTERS).lines.map((item) => item.id), ['c1', 'c2', 'c3']);
+});
+
+test('lirik turunan tanpa waktu bagian: kosong, bukan tebakan; penyanyi yang bukan Karakter lagi dibuang', () => {
+  assert.deepEqual(deriveRange(spans({}), { startMs: 0, endMs: 9000 }, CHARACTERS), { lines: [], singers: [], partialSections: [] });
+  const onlyChorus = deriveRange(spans({ ls_a: 0, ls_c: 6000 }), { startMs: 0, endMs: 9000 }, ['as_2']);
+  assert.deepEqual(onlyChorus.lines.map((item) => item.id), ['c1', 'c2', 'c3']);
+  assert.deepEqual(onlyChorus.singers, ['as_2']);
 });

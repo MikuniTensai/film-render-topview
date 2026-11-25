@@ -7,7 +7,7 @@ import { PROJECT_ID_PATTERN, assetsDir, musicDir } from './config.mjs';
 import * as store from './store.mjs';
 import * as topview from './topview.mjs';
 import * as music from './music.mjs';
-import { audioFit, compileLyrics, sectionsFromScenes } from './lyrics.mjs';
+import { audioFit, compileLyrics, deriveRange, sectionSpans, sectionsFromScenes, untimedLabels } from './lyrics.mjs';
 import { sendRanged } from './video-routes.mjs';
 
 const AUDIO_TYPES = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4' };
@@ -99,6 +99,35 @@ async function referenceOptions(projectId) {
   };
 }
 
+const spansOf = (project, track) => sectionSpans(project.music.lyrics.sections, track.sectionTimes, Math.round(track.durationSec * 1000));
+
+function untimedProblems(spans) {
+  const labels = untimedLabels(spans);
+  return labels.length ? [`Bagian belum punya rentang waktu di versi lagu ini: ${labels.join(', ')}. Liriknya tidak ikut diturunkan.`] : [];
+}
+
+/** Lirik, penyanyi, dan peringatan lip sync di rentang scene pada satu versi lagu, bawaannya lagu aktif (kontrak bagian 9). */
+function derived(projectId, sceneId, wantedTrackId) {
+  const { project, scene } = store.findScene(projectId, sceneId);
+  const { music: songs } = project;
+  const trackId = wantedTrackId || songs.activeTrackId;
+  const result = { trackId: trackId ?? null, range: null, lines: [], singers: [], partialSections: [], problems: [] };
+  if (!trackId) return { ...result, problems: ['Belum ada lagu aktif. Pilih versi lagu dulu.'] };
+  const track = songs.tracks.find((item) => item.id === trackId);
+  if (!track) throw new store.NotFoundError('Versi lagu');
+  const spans = spansOf(project, track);
+  const problems = untimedProblems(spans);
+  if (track.lyricsSha && track.lyricsSha !== songs.lyrics.sha) problems.push('Versi lagu ini dibuat dari lirik versi lama; waktu bagian bisa tidak cocok.');
+  const range = track.ranges[scene.id] ?? null;
+  if (!range) return { ...result, problems: ['Scene ini belum punya rentang di versi lagu ini.', ...problems] };
+  const characters = project.assets.filter((asset) => asset.kind === 'character');
+  const found = deriveRange(spans, range, characters.map((asset) => asset.id));
+  for (const asset of characters) {
+    if (scene.lipSync[asset.id] && !found.singers.includes(asset.id)) problems.push(`"${asset.name}" dicentang lip sync tapi tidak menyanyi di rentang scene ini.`);
+  }
+  return { trackId, range, ...found, problems };
+}
+
 const fitsFor = (audio, models) =>
   (models || []).map((model) => ({ submitModel: model.submitModel, displayName: model.displayName, problems: audioFit(audio, model) }));
 
@@ -141,6 +170,9 @@ export async function handleMusicApi({ method, parts, body, req, url, send }) {
       store.getProject(projectId);
       return ok(await topview.getMusicModels({ refresh: url.searchParams.get('refresh') === '1' }));
     }
+    if (method === 'GET' && rest[0] === 'scenes' && rest[1] && rest[2] === 'derived' && rest.length === 3) {
+      return ok(derived(projectId, rest[1], url.searchParams.get('track')));
+    }
     if (rest[0] === 'assets' && rest[1] && rest[2] === 'voice') return await handleVoice(projectId, rest[1], `${method} /${rest.slice(3).join('/')}`, { body, req, url, ok });
     if (rest[0] !== 'music') return null;
     if (route === 'GET /music') {
@@ -178,6 +210,15 @@ export async function handleMusicApi({ method, parts, body, req, url, send }) {
       if (tail === 'PATCH /') return ok({ track: store.updateTrack(projectId, rest[2], body) });
       if (tail === 'POST /activate') return ok({ activeTrackId: store.activateTrack(projectId, rest[2]) });
       if (tail === 'DELETE /') return ok({ music: await store.deleteTrack(projectId, rest[2]) });
+      if (tail === 'PUT /section-times') {
+        const sectionTimes = store.setSectionTimes(projectId, rest[2], body);
+        const project = store.getProject(projectId);
+        return ok({ sectionTimes, problems: untimedProblems(spansOf(project, project.music.tracks.find((item) => item.id === rest[2]))) });
+      }
+      if (rest[3] === 'ranges' && rest[4] && rest.length === 5) {
+        if (method === 'PUT') return ok({ range: store.setSceneRange(projectId, rest[2], rest[4], body) });
+        if (method === 'DELETE') return ok({ range: store.setSceneRange(projectId, rest[2], rest[4], null) });
+      }
     }
   } catch (err) {
     if (err instanceof store.ConflictError) return send(409, { error: err.message, code: err.code, ...err.extra });

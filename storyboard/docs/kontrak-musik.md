@@ -17,7 +17,8 @@
 | MU3 | lirik, kunci, kompilasi, draf musik, audio acuan | berlaku (bagian 4 sampai 6) |
 | MU5 | unggah lagu, versi, lagu aktif, berkas dengan `Range` | berlaku (bagian 7) |
 | MU11 | suara acuan Karakter: deskripsi, izin, rekaman | berlaku (bagian 8) |
-| MU4, MU6, MU7, MU8, MU12 | generate musik, waktu bagian dan scene turunan, potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 10 masih usulan |
+| MU6 | waktu bagian, rentang scene (potongan MU7 butir 1), lirik dan penyanyi turunan, centang lip sync | berlaku (bagian 9) |
+| MU4, MU7, MU8, MU12 | generate musik, masalah rentang dan potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 11 masih usulan |
 
 ## Keputusan yang belum dijawab Ay
 
@@ -278,16 +279,50 @@ Hanya aset `kind: "character"`; aset lain 400. `voice` bawaan `null` dan baru di
 - Rekaman tidak pernah dikirim ke Topview, termasuk `topview_clone_voice` (dicek tes `voice-api.test.mjs`). Event yang
   dipancarkan: `asset`, sama dengan perubahan aset lain.
 
-## 9. Belum terverifikasi
+## 9. Waktu bagian, rentang scene, scene turunan, lip sync (MU6)
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `PUT /music/tracks/<tid>/section-times` | `{ <sectionId>: startMs \| null }`, menggantikan semua waktu versi itu | `{ sectionTimes, problems }` |
+| `PUT /music/tracks/<tid>/ranges/<sceneId>` | `{ startMs, endMs }` | `{ range }` |
+| `DELETE /music/tracks/<tid>/ranges/<sceneId>` | hapus rentang | `{ range: null }` |
+| `GET /scenes/<sid>/derived[?track=<tid>]` | bawaan lagu aktif | `{ trackId, range, lines, singers, partialSections, problems }` |
+| `PATCH /scenes/<sid>` | ditambah `lipSync` | `{ ok: true }` seperti sebelumnya |
+
+- Waktu bagian: bilangan bulat milidetik, `0 <= startMs < durasi lagu`, naik ketat menurut urutan bagian lirik; `null`
+  atau tidak dikirim = tanpa waktu. Id bagian yang tidak ada di lirik: 400. Event `music` (`tracks`).
+- Rentang bagian: mulai dari waktunya, selesai = waktu bagian berikutnya, atau akhir lagu untuk bagian terakhir. Bagian
+  tanpa waktu, dan bagian yang bagian berikutnya belum diberi waktu, tidak punya rentang: disebut di `problems` dan
+  liriknya tidak diturunkan. Tidak ada tebakan.
+- Rentang scene (diambil dari MU7 butir 1 karena lirik turunan butuh rentang): bilangan bulat, `0 <= startMs < endMs <=
+  durasi`, disimpan per versi di `tracks[].ranges`. Masalah antar scene (tumpang tindih, celah, terlalu pendek) belum
+  dihitung; itu MU7 butir 2. Hapus memakai `DELETE` karena badan JSON harus objek. Event `music` (`tracks`).
+- Lirik turunan: baris dari bagian yang beririsan dengan rentang scene. Bagian yang hanya sebagian di dalam rentang ada di
+  `partialSections` (`{ sectionId, label, startMs, endMs }`). Waktu baris dibagi rata di dalam bagiannya, hanya untuk
+  tampilan, dan selalu `estimated: true`; baris yang perkiraannya di luar rentang tidak ikut.
+  `lines[]`: `{ sectionId, id, text, singers, startMs, endMs, estimated }`; `singers` baris = penyanyi baris atau bagian.
+- `singers` scene = gabungan penyanyi baris turunan; `"semua"` diurai ke semua aset Karakter proyek; urutan mengikuti
+  daftar aset; id yang bukan Karakter lagi dibuang.
+- `problems`: belum ada lagu aktif; scene tanpa rentang di versi itu; bagian tanpa rentang waktu; versi lagu dibuat dari
+  lirik versi lama; karakter dicentang lip sync yang tidak menyanyi di rentang (peringatan, tidak menahan simpan).
+- `lipSync`: objek `{ <assetId>: true }` menggantikan centang scene itu; hanya aset Karakter proyek ini, nilai selain
+  `true` ditolak 400 (karakter yang tidak dicentang tidak dikirim). Bawaan `{}` (MQ9, belum dijawab Ay). Simpan tidak
+  memancarkan event, sama dengan isian scene lain.
+- Aset dihapus: centang lip sync dibuang; event `asset` hapus kini membawa `lipSyncSceneIds` (scene yang centangnya
+  berubah). Penyanyi lirik dilepas seperti 4.5.
+- Penyanyi dan centang tidak ditulis ke prompt panel gambar. Prompt klip lip sync diatur MU12.
+- Belum: "samakan dengan bagian" (rentang menempel ke waktu bagian) dan isi cepat rentang dari `fromSceneId` (RENCANA
+  R5 butir 3) adalah aksi UI di MU9 yang memakai rute di atas.
+
+## 10. Belum terverifikasi
 
 - Semua yang butuh Topview asli: bentuk jawaban konfigurasi di akun Ay, arti `maxPromptLength`, cara Topview menghitung
   panjang lirik, apakah penanda `[label: deskripsi]` dituruti atau ikut dinyanyikan (S1).
 - Jalur `fileId` audio (`ta_upload_*`): belum dipanggil.
 - Tes memakai Topview tiruan dan berkas audio buatan sendiri; tidak ada generate musik asli.
 
-## 10. Rute paket berikutnya (usulan, belum ada)
+## 11. Rute paket berikutnya (usulan, belum ada)
 
-`POST /music/preview`, `POST /music/generate`, `POST /music/resume` (MU4); `PUT /music/tracks/<tid>/section-times`,
-`GET /scenes/<sid>/derived`, `lipSync` di `PATCH /scenes/<sid>` (MU6); `PUT /music/tracks/<tid>/ranges/<sceneId>`,
-`POST /music/tracks/<tid>/cuts/<sceneId>[/topview]` (MU7); `GET /mv/summary`, `POST /mv/export`,
+`POST /music/preview`, `POST /music/generate`, `POST /music/resume` (MU4); masalah rentang di jawaban `PUT .../ranges`
+dan `POST /music/tracks/<tid>/cuts/<sceneId>[/topview]` (MU7); `GET /mv/summary`, `POST /mv/export`,
 `POST /mv/export/<eid>/cancel` (MU8); `POST /scenes/<sid>/lipsync-clips` (MU12). Bentuknya mengikuti RENCANA-MUSIK bagian 7 sampai paketnya dikerjakan.

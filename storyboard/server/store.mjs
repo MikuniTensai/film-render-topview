@@ -513,10 +513,12 @@ export function addScene(projectId) {
 
 export function updateScene(projectId, sceneId, patch) {
   const { project, scene } = findScene(projectId, sceneId);
+  const lipSync = 'lipSync' in patch ? checkLipSync(project, patch.lipSync) : null;
   Object.assign(
     scene,
     pickStrings(patch, SCENE_FIELDS, SCENE_LIMITS),
   );
+  if (lipSync) scene.lipSync = lipSync;
   save(project);
   return scene;
 }
@@ -901,9 +903,10 @@ export async function deleteAsset(projectId, assetId, { confirm = false } = {}) 
   }
   await trashImages(project, [...asset.images, ...asset.faceImages, ...(asset.voice?.audio ? [asset.voice.audio] : [])], assetsDir(project.id));
   project.assets = project.assets.filter((item) => item.id !== assetId);
+  const lipSyncSceneIds = project.scenes.filter((scene) => scene.lipSync[assetId]).map((scene) => scene.id);
   const sections = detachSinger(project, assetId);
   save(project);
-  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId), rewrittenPrompts });
+  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId), rewrittenPrompts, lipSyncSceneIds });
   log('info', `Aset "${asset.name}" dihapus.`, { projectId });
   if (sections === null) return;
   emit('music', { projectId, changed: 'lyrics', music: project.music });
@@ -1494,6 +1497,76 @@ export async function deleteTrack(projectId, trackId) {
   if (project.music.activeTrackId === trackId) project.music.activeTrackId = null;
   musicChanged(project, 'tracks');
   return project.music;
+}
+
+const trackMs = (track) => Math.round(track.durationSec * 1000);
+
+function checkMs(value, where) {
+  if (!Number.isInteger(value) || value < 0) throw new InputError(`${where} harus bilangan bulat milidetik, 0 atau lebih.`);
+  return value;
+}
+
+/**
+ * Waktu mulai bagian lirik di satu versi lagu (MU6 butir 1), menggantikan semua waktu versi itu. Harus naik sesuai urutan
+ * bagian dan di dalam lagu. Bagian tanpa waktu dibiarkan kosong, tidak ditebak.
+ */
+export function setSectionTimes(projectId, trackId, input) {
+  const project = getProject(projectId);
+  const track = findTrack(project, trackId);
+  checkObject(input, 'waktu bagian');
+  const { sections } = project.music.lyrics;
+  const unknown = Object.keys(input).filter((id) => !sections.some((section) => section.id === id));
+  if (unknown.length) throw new InputError(`Bagian lirik tidak ditemukan: ${unknown.join(', ')}.`);
+  const times = {};
+  let previous = null;
+  for (const section of sections) {
+    if (!(section.id in input) || input[section.id] === null) continue;
+    const startMs = checkMs(input[section.id], `Waktu bagian "${section.label}"`);
+    if (startMs >= trackMs(track)) throw new InputError(`Waktu bagian "${section.label}" melewati akhir lagu.`);
+    if (previous && startMs <= previous.startMs) {
+      throw new InputError(`Waktu bagian "${section.label}" harus sesudah "${previous.label}" (urutan bagian lirik).`);
+    }
+    times[section.id] = startMs;
+    previous = { label: section.label, startMs };
+  }
+  track.sectionTimes = times;
+  musicChanged(project, 'tracks');
+  return track.sectionTimes;
+}
+
+/**
+ * Rentang scene di satu versi lagu (RENCANA-MUSIK MU7 butir 1, diambil lebih dulu karena lirik turunan MU6 butuh rentang).
+ * `null` menghapus rentang. Masalah antar scene (tumpang tindih, celah) dihitung saat dibaca di MU7.
+ */
+export function setSceneRange(projectId, trackId, sceneId, input) {
+  const { project, scene } = findScene(projectId, sceneId);
+  const track = findTrack(project, trackId);
+  if (input === null) {
+    delete track.ranges[scene.id];
+  } else {
+    checkObject(input, 'rentang');
+    const startMs = checkMs(input.startMs, 'Mulai rentang');
+    const endMs = checkMs(input.endMs, 'Selesai rentang');
+    if (startMs >= endMs) throw new InputError('Selesai rentang harus sesudah mulainya.');
+    if (endMs > trackMs(track)) throw new InputError('Rentang melewati akhir lagu.');
+    track.ranges[scene.id] = { startMs, endMs };
+  }
+  musicChanged(project, 'tracks');
+  return track.ranges[scene.id] ?? null;
+}
+
+/** Centang lip sync per karakter di scene (MU6 butir 4). Karakter yang bukan penyanyi di rentang scene hanya diperingatkan. */
+function checkLipSync(project, value) {
+  checkObject(value, 'lipSync');
+  const out = {};
+  for (const [assetId, checked] of Object.entries(value)) {
+    if (checked !== true) throw new InputError('Centang lip sync hanya bernilai true; karakter yang tidak dicentang tidak dikirim.');
+    if (!project.assets.some((asset) => asset.id === assetId && asset.kind === 'character')) {
+      throw new InputError(`Lip sync hanya untuk aset Karakter proyek ini (${assetId}).`);
+    }
+    out[assetId] = true;
+  }
+  return out;
 }
 
 /** Panjang lagu untuk ringkasan: lagu aktif, atau angka yang diketik di Pengaturan bila belum ada lagu aktif. */

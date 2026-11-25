@@ -1,5 +1,6 @@
 // Lirik lagu proyek MV: sidik, draf dari lirik scene, teks terkirim, dan kecocokan audio acuan
-// (docs/kontrak-musik.md bagian 4 dan 6). Murni: tanpa berkas dan tanpa jaringan.
+// (docs/kontrak-musik.md bagian 4 dan 6), serta waktu bagian dan lirik turunan scene (bagian 9). Murni: tanpa berkas dan
+// tanpa jaringan.
 import crypto from 'node:crypto';
 
 export const ALL_SINGERS = 'semua';
@@ -46,6 +47,51 @@ export function compileLyrics(sections, assets, { singerMarkers = false } = {}) 
       return [tag, ...section.lines.map((line) => line.text)].join('\n');
     })
     .join('\n\n');
+}
+
+/**
+ * Rentang tiap bagian di satu versi lagu (RENCANA-MUSIK MU6 butir 1): mulai dari `sectionTimes`, selesai = mulai bagian
+ * berikutnya, atau akhir lagu untuk bagian terakhir. Bagian tanpa waktu, atau yang bagian berikutnya belum diberi waktu,
+ * tidak punya rentang: ditandai, tidak ditebak.
+ */
+export function sectionSpans(sections, sectionTimes, durationMs) {
+  return sections.map((section, index) => {
+    const startMs = sectionTimes[section.id] ?? null;
+    const next = sections[index + 1];
+    const endMs = next ? (sectionTimes[next.id] ?? null) : durationMs;
+    return { section, startMs, endMs: startMs === null ? null : endMs };
+  });
+}
+
+/** Label bagian yang belum punya rentang di versi lagu ini. */
+export function untimedLabels(spans) {
+  return spans.filter((span) => span.startMs === null || span.endMs === null).map((span) => span.section.label);
+}
+
+/**
+ * Lirik dan penyanyi turunan untuk satu rentang scene (MU6 butir 2 dan 3). Baris dibagi rata di dalam bagiannya hanya
+ * untuk tampilan (`estimated`), karena waktu per baris tidak dicatat. `characterIds` dipakai mengurai "semua".
+ */
+export function deriveRange(spans, range, characterIds) {
+  const lines = [];
+  const partialSections = [];
+  const singers = new Set();
+  for (const { section, startMs, endMs } of spans) {
+    if (startMs === null || endMs === null || startMs >= range.endMs || endMs <= range.startMs) continue;
+    if (startMs < range.startMs || endMs > range.endMs) {
+      partialSections.push({ sectionId: section.id, label: section.label, startMs, endMs });
+    }
+    const step = (endMs - startMs) / Math.max(section.lines.length, 1);
+    section.lines.forEach((line, index) => {
+      const lineStart = Math.round(startMs + step * index);
+      const lineEnd = Math.round(startMs + step * (index + 1));
+      if (lineStart >= range.endMs || lineEnd <= range.startMs) return;
+      const lineSingers = line.singers ?? section.singers;
+      for (const id of lineSingers) for (const singer of id === ALL_SINGERS ? characterIds : [id]) singers.add(singer);
+      lines.push({ sectionId: section.id, id: line.id, text: line.text, singers: lineSingers, startMs: lineStart, endMs: lineEnd, estimated: true });
+    });
+  }
+  return { lines, singers: characterIds.filter((id) => singers.has(id)), partialSections };
 }
 
 const angka = (value) => value.toLocaleString('id-ID');
