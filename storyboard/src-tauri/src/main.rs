@@ -173,7 +173,7 @@ fn start_server(app: &AppHandle, port: u16) -> Result<(), (String, String)> {
         .resource_dir()
         .map(|dir| dir.join("aplikasi-node"))
         .map_err(|err| ("Berkas aplikasi tidak ditemukan".to_string(), format!("{err}")))?;
-    let node = node_bin();
+    let node = node_bin(&app_dir);
 
     let mut cmd = Command::new(&node);
     cmd.arg(app_dir.join("server/index.mjs"))
@@ -274,15 +274,17 @@ fn stop_server(app: &AppHandle) {
     let _ = child.wait();
 }
 
-// Node dari PATH dulu. Cadangan untuk peluncur yang PATH-nya pendek (systemd --user hanya
-// /usr/local/bin:/usr/bin); di PC Ay node ada di ~/.local/bin, bukan paket sistem.
-fn node_bin() -> PathBuf {
+// Node resmi yang ikut di paket (scripts/siapkan-tauri.mjs) dipakai dulu, supaya tidak
+// bergantung pada Node di PC. Bila tidak ada, PATH lalu lokasi umum (PATH systemd --user
+// hanya /usr/local/bin:/usr/bin; di PC Ay node ada di ~/.local/bin).
+fn node_bin(app_dir: &Path) -> PathBuf {
     let path = env::var_os("PATH").unwrap_or_default();
     let fallbacks = home()
         .map(|h| h.join(".local/bin"))
         .into_iter()
         .chain([PathBuf::from("/usr/local/bin"), PathBuf::from("/usr/bin")]);
-    env::split_paths(&path)
+    std::iter::once(app_dir.join("node/bin"))
+        .chain(env::split_paths(&path))
         .chain(fallbacks)
         .map(|dir| dir.join("node"))
         .find(|p| p.is_file())
@@ -394,6 +396,15 @@ mod tests {
         assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o700);
         assert!(!is_empty_dir(&to).unwrap());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn node_bin_prefers_bundled_node() {
+        let app_dir = scratch("node");
+        fs::create_dir_all(app_dir.join("node/bin")).unwrap();
+        fs::write(app_dir.join("node/bin/node"), "").unwrap();
+        assert_eq!(node_bin(&app_dir), app_dir.join("node/bin/node"));
+        fs::remove_dir_all(&app_dir).unwrap();
     }
 
     #[test]
