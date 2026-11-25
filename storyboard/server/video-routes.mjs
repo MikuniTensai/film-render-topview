@@ -55,8 +55,13 @@ export function serveVideo(req, res, pathname) {
   const [projectId, file, ...extra] = pathname.slice('/videos/'.length).split('/');
   const full = !extra.length && PROJECT_ID_PATTERN.test(projectId) ? video.videoFile(projectId, file) : null;
   if (!full) return false;
+  sendRanged(req, res, full, { mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' }[file.split('.').pop()]);
+  return true;
+}
+
+/** Berkas media dengan dukungan Range (206, 416 di luar ukuran). Nama berkas unik per hasil, jadi aman di-cache lama. */
+export function sendRanged(req, res, full, type) {
   const size = fs.statSync(full).size;
-  const type = { mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' }[file.split('.').pop()];
   const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' };
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   if (range && (range[1] || range[2])) {
@@ -65,13 +70,12 @@ export function serveVideo(req, res, pathname) {
     if (start > end || start >= size) {
       res.writeHead(416, { 'Content-Range': `bytes */${size}` });
       res.end();
-      return true;
+      return;
     }
     res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
     fs.createReadStream(full, { start, end }).pipe(res);
-    return true;
+    return;
   }
   res.writeHead(200, { ...headers, 'Content-Length': size });
   fs.createReadStream(full).pipe(res);
-  return true;
 }

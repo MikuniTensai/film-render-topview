@@ -34,8 +34,9 @@ const activeVideo = (clip) => clip.videos.find((video) => video.id === clip.acti
  * Ringkasan V5: klip produksi yang selesai dan yang belum, per scene dan total, dibanding panjang lagu.
  * Klip uji lip sync tidak dihitung. `estimates`: id klip -> kredit dari pratinjau terakhir; klip tanpa
  * angka dihitung jumlahnya, tidak dijumlah sebagai nol. Tidak memanggil Topview.
+ * `song`: panjang lagu dalam detik (lagu aktif, musik.js songSeconds); bawaannya isian Pengaturan.
  */
-export function summarizeDurations(project, models = [], estimates = {}) {
+export function summarizeDurations(project, models = [], estimates = {}, song = project.settings.songDurationSec ?? null) {
   const empty = () => ({ seconds: 0, count: 0, unknown: 0 });
   const add = (bucket, seconds) => {
     bucket.count += 1;
@@ -64,7 +65,6 @@ export function summarizeDurations(project, models = [], estimates = {}) {
     }
     return row;
   });
-  const song = project.settings.songDurationSec ?? null;
   const planned = total.done.seconds + total.pending.seconds;
   return {
     scenes,

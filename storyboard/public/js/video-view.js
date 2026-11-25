@@ -27,6 +27,7 @@ import { CostFact, CreditNotice } from './biaya-view.js';
 import { Icon } from './icons.js';
 import { LockedModel, ModelPicker } from './komponen.js';
 import { clipModel, durationOptions, formatSeconds, parseSongLength, summarizeDurations } from './video-summary.js';
+import { songSeconds } from './musik.js';
 
 const PROMPT_LIMIT = 3500;
 // Label tampilan untuk tiga taskType yang dipakai aplikasi; nilai model dan parameternya tetap dari Topview.
@@ -619,8 +620,9 @@ export const askDeleteClip = (clip) =>
 // ---------- Ringkasan durasi (V5) ----------
 
 export function DurationSummary() {
-  const { project, videoModels, clipEstimates } = useStore();
-  const summary = summarizeDurations(project, videoModels.list, clipEstimates);
+  const { project, videoModels, clipEstimates, music } = useStore();
+  const summary = summarizeDurations(project, videoModels.list, clipEstimates, songSeconds(music, project.settings));
+  const fromTrack = Boolean(music.data?.activeTrackId) && summary.song === music.songDurationSec;
   const { done, pending, credits } = summary.total;
   const amount = (bucket) => `${bucket.seconds} detik, ${bucket.count} klip${bucket.unknown ? ` (${bucket.unknown} tanpa durasi)` : ''}`;
   return html`
@@ -629,7 +631,7 @@ export function DurationSummary() {
       <ul class="dur-list">
         <li><span class="meta">Klip selesai</span><span class="numeric">${amount(done)}</span></li>
         <li><span class="meta">Belum dibuat</span><span class="numeric">${amount(pending)}</span></li>
-        <li><span class="meta">Panjang lagu</span><span class="numeric">${summary.song === null ? 'Belum diketahui' : `${formatSeconds(summary.song)} (${summary.song} detik)`}</span></li>
+        <li><span class="meta">Panjang lagu</span><span class="numeric">${summary.song === null ? 'Belum diketahui' : `${formatSeconds(summary.song)} (${summary.song} detik, ${fromTrack ? 'lagu aktif' : 'isian Pengaturan'})`}</span></li>
         ${summary.gap !== null
           ? html`<li><span class="meta">Selisih</span><span class="numeric">${summary.gap === 0 ? 'Pas' : summary.gap > 0 ? `Kurang ${summary.gap} detik` : `Lebih ${-summary.gap} detik`}</span></li>`
           : null}
@@ -642,7 +644,7 @@ export function DurationSummary() {
       </ul>
       <p class="meta">
         ${summary.song === null
-          ? 'Lagu belum ada, jadi total klip belum bisa dibandingkan dengan lagu. Isi panjangnya di Pengaturan setelah lagu jadi.'
+          ? 'Belum ada lagu aktif, jadi total klip belum bisa dibandingkan dengan lagu. Pilih lagu aktif di tab Musik, atau isi panjangnya di Pengaturan.'
           : 'Klip uji lip sync tidak dihitung.'}
         ${' '}Perkiraan kredit diambil dari hitungan terakhir di isian klip atau dialog Generate.
       </p>
@@ -838,6 +840,8 @@ export function VideoSettingsSection({ settings, ready }) {
 }
 
 export function SongSection({ settings }) {
+  const { music } = useStore();
+  const active = music.data?.tracks.find((track) => track.id === music.data.activeTrackId) || null;
   const [text, setText] = useState(settings.songDurationSec === null ? '' : formatSeconds(settings.songDurationSec));
   const parsed = parseSongLength(text);
   const invalid = Number.isNaN(parsed) || (parsed !== null && (parsed < 1 || parsed > 3600));
@@ -869,6 +873,9 @@ export function SongSection({ settings }) {
           ${invalid ? 'Tulis seperti 3:05, atau jumlah detik (1 sampai 3600).' : 'Hanya untuk membandingkan durasi klip, tidak dikirim ke Topview.'}
         </span>
       </div>
+      ${active
+        ? html`<p class="meta">Ringkasan klip memakai panjang lagu aktif "${active.title}" (${formatSeconds(active.durationSec)}). Isian ini dipakai bila belum ada lagu aktif.</p>`
+        : null}
     </section>
   `;
 }

@@ -12,6 +12,7 @@ import {
   PROJECT_ID_PATTERN,
   assetsDir,
   imagesDir,
+  musicDir,
   projectDir,
   projectFile,
   trashDir,
@@ -20,6 +21,7 @@ import {
 import { buildGreatToGrowContent } from './seed.mjs';
 import { emit, log } from './bus.mjs';
 import { mentionToken, parseMentions } from './plan.mjs';
+import { ALL_SINGERS, lyricsFingerprint } from './lyrics.mjs';
 
 export function newId(prefix) {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
@@ -57,7 +59,18 @@ export class UploadError extends Error {
   }
 }
 
-export const PROJECT_VERSION = 6;
+export const PROJECT_VERSION = 7;
+
+/** Bagian Musik proyek yang masih kosong (skema versi 7, docs/kontrak-musik.md bagian 1). */
+const emptyMusic = () => ({
+  lyrics: { sections: [], lockedAt: null, sha: null },
+  // singerMarkers bawaan nyala: MQ6, diputus Ay no. 33.
+  draft: { model: null, styles: '', instrumental: false, enhancePrompt: false, singerMarkers: true, reference: null },
+  references: [],
+  tracks: [],
+  activeTrackId: null,
+  job: null,
+});
 
 // Isian teks scene yang bisa ditulis Claude, dengan batas panjangnya.
 export const SCENE_LIMITS = { title: 120, concept: 2000, lyrics: 4000, note: 2000, styleOverride: 2000 };
@@ -107,6 +120,7 @@ export function loadProjects() {
     fs.mkdirSync(trashDir(project.id), { recursive: true });
     fs.mkdirSync(assetsDir(project.id), { recursive: true });
     fs.mkdirSync(videosDir(project.id), { recursive: true });
+    fs.mkdirSync(musicDir(project.id), { recursive: true });
     projects.set(project.id, project);
     const recovered = recoverInterruptedJobs(project);
     if (upgraded || recovered) persist(project);
@@ -148,15 +162,20 @@ function upgradeProject(project, id, file) {
   project.settings.videoModel ??= null;
   // Versi 6 (kontrak-mention-wajah.md): detail wajah aset Character.
   for (const asset of project.assets) asset.faceImages ??= [];
+  // Versi 7 (kontrak-musik.md): musik proyek dan suara acuan aset. scene.lyrics tidak disentuh.
+  project.music ??= emptyMusic();
+  for (const asset of project.assets) asset.voice ??= null;
   for (const scene of project.scenes) normalizeScene(scene);
   return true;
 }
 
-// Field versi 3 (scene), 4 (panel), dan 5 (model panel, klip) dari versi lama atau dari template.
+// Field versi 3 (scene), 4 (panel), 5 (model panel, klip), dan 7 (lip sync) dari versi lama atau dari template.
 function normalizeScene(scene) {
   scene.concept ??= '';
   scene.draft ??= null;
   scene.clips ??= [];
+  scene.lipSync ??= {};
+  for (const clip of scene.clips) clip.lipSync ??= null;
   for (const panel of scene.panels) {
     panel.assetIds ??= [];
     panel.model ??= null;
@@ -343,11 +362,13 @@ export function createProject({ title, template = 'kosong', brief, settings, sce
     },
     scenes: content.scenes.map(normalizeScene),
     assets: [],
+    music: emptyMusic(),
   };
   fs.mkdirSync(imagesDir(project.id), { recursive: true });
   fs.mkdirSync(trashDir(project.id), { recursive: true });
   fs.mkdirSync(assetsDir(project.id), { recursive: true });
   fs.mkdirSync(videosDir(project.id), { recursive: true });
+  fs.mkdirSync(musicDir(project.id), { recursive: true });
   projects.set(project.id, project);
   persist(project);
   const label = fromClaude ? 'daftar scene dari Claude' : TEMPLATES[template].label.toLowerCase();
@@ -483,6 +504,7 @@ export function addScene(projectId) {
     panels: [],
     draft: null,
     clips: [],
+    lipSync: {},
   };
   project.scenes.push(scene);
   structureChanged(project);
@@ -491,10 +513,12 @@ export function addScene(projectId) {
 
 export function updateScene(projectId, sceneId, patch) {
   const { project, scene } = findScene(projectId, sceneId);
+  const lipSync = 'lipSync' in patch ? checkLipSync(project, patch.lipSync) : null;
   Object.assign(
     scene,
     pickStrings(patch, SCENE_FIELDS, SCENE_LIMITS),
   );
+  if (lipSync) scene.lipSync = lipSync;
   save(project);
   return scene;
 }
@@ -828,6 +852,7 @@ export async function createAsset(projectId, input) {
     images: [],
     activeImageId: null,
     faceImages: [],
+    voice: null,
     job: null,
     draft: null,
     topview: {},
@@ -876,11 +901,16 @@ export async function deleteAsset(projectId, assetId, { confirm = false } = {}) 
       rewrittenPrompts.push({ panelId: panel.id, prompt: panel.prompt });
     }
   }
-  await trashImages(project, [...asset.images, ...asset.faceImages], assetsDir(project.id));
+  await trashImages(project, [...asset.images, ...asset.faceImages, ...(asset.voice?.audio ? [asset.voice.audio] : [])], assetsDir(project.id));
   project.assets = project.assets.filter((item) => item.id !== assetId);
+  const lipSyncSceneIds = project.scenes.filter((scene) => scene.lipSync[assetId]).map((scene) => scene.id);
+  const sections = detachSinger(project, assetId);
   save(project);
-  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId), rewrittenPrompts });
+  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId), rewrittenPrompts, lipSyncSceneIds });
   log('info', `Aset "${asset.name}" dihapus.`, { projectId });
+  if (sections === null) return;
+  emit('music', { projectId, changed: 'lyrics', music: project.music });
+  if (sections.length) log('info', `Aset "${asset.name}" dilepas dari penyanyi lirik: ${sections.join(', ')}.`, { projectId });
 }
 
 export async function addAssetImageFromPanel(projectId, assetId, from) {
@@ -1126,6 +1156,7 @@ export function addClip(projectId, sceneId, input = {}) {
     videos: [],
     activeVideoId: null,
     job: null,
+    lipSync: null,
   };
   scene.clips.push(clip);
   structureChanged(project);
@@ -1201,4 +1232,419 @@ export function addClipVideo(clipId, video) {
   emitClip(project, scene, clip);
   emit('projects', null);
   return clip;
+}
+
+// ---------- Musik proyek (skema versi 7, docs/kontrak-musik.md) ----------
+
+export const LYRICS_LIMITS = { sections: 60, lines: 80, label: 60, line: 300 };
+export const MUSIC_LIMITS = { styles: 4000, model: 160, title: 120, references: 10, tracks: 50 };
+const DRAFT_FLAGS = ['instrumental', 'enhancePrompt', 'singerMarkers'];
+
+// Simpan teks yang diketik (lirik, draf) tidak lewat sini, supaya teks di klien tidak tertimpa (pola updateScene).
+function musicChanged(project, changed) {
+  save(project);
+  emit('music', { projectId: project.id, changed, music: project.music });
+}
+
+/** Rekaman suara Karakter boleh jadi audio acuan hanya bila ada izinnya (RENCANA-MUSIK MU3 butir 7). */
+export const hasUsableVoice = (asset) => Boolean(asset.kind === 'character' && asset.voice?.audio && asset.voice.consent);
+
+function lyricText(value, max, where) {
+  if (typeof value !== 'string' || !value.trim()) throw new InputError(`${where} tidak boleh kosong.`);
+  const text = value.trim();
+  if (text.length > max) throw new InputError(`${where} terlalu panjang (maksimal ${max} karakter).`);
+  if (/[\r\n]/.test(text)) throw new InputError(`${where} harus satu baris.`);
+  return text;
+}
+
+function checkSingers(project, value, where) {
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string') || new Set(value).size !== value.length) {
+    throw new InputError(`${where}: penyanyi harus daftar tanpa duplikat.`);
+  }
+  if (value.includes(ALL_SINGERS)) {
+    if (value.length > 1) throw new InputError(`${where}: "${ALL_SINGERS}" tidak digabung dengan penyanyi lain.`);
+    return [ALL_SINGERS];
+  }
+  const unknown = value.filter((id) => !project.assets.some((asset) => asset.id === id && asset.kind === 'character'));
+  if (unknown.length) throw new InputError(`${where}: penyanyi harus aset Karakter proyek ini (${unknown.join(', ')}).`);
+  return [...value];
+}
+
+/** Menggantikan seluruh lirik lagu (kontrak 4.1). Id bagian dan baris yang sudah tersimpan dipertahankan. */
+export function setLyrics(projectId, input) {
+  const project = getProject(projectId);
+  const { lyrics } = project.music;
+  if (lyrics.lockedAt) throw new ConflictError('lyrics-locked', 'Lirik sudah dikunci. Buka kunci dulu untuk mengubahnya.');
+  if (!Array.isArray(input) || input.length > LYRICS_LIMITS.sections) {
+    throw new InputError(`Lirik harus daftar bagian, paling banyak ${LYRICS_LIMITS.sections}.`);
+  }
+  const known = new Set(lyrics.sections.flatMap((section) => [section.id, ...section.lines.map((line) => line.id)]));
+  const used = new Set();
+  // Waktu bagian (MU6) menunjuk id bagian, jadi id lama dipakai lagi; id asing atau ganda diganti id baru.
+  const keepId = (id, prefix) => {
+    const kept = typeof id === 'string' && id.startsWith(`${prefix}_`) && known.has(id) && !used.has(id) ? id : newId(prefix);
+    used.add(kept);
+    return kept;
+  };
+  const sections = input.map((item, index) => {
+    const where = `Bagian ${index + 1}`;
+    checkObject(item, where);
+    const label = lyricText(item.label, LYRICS_LIMITS.label, `${where}: label`);
+    if (/[\[\]]/.test(label)) throw new InputError(`${where}: label tidak boleh memuat kurung siku.`);
+    const voiceAssetId = item.voiceAssetId ?? null;
+    if (voiceAssetId !== null && !project.assets.some((asset) => asset.id === voiceAssetId && asset.kind === 'character')) {
+      throw new InputError(`${where}: suara acuan harus aset Karakter proyek ini.`);
+    }
+    const lines = item.lines ?? [];
+    if (!Array.isArray(lines) || lines.length > LYRICS_LIMITS.lines) {
+      throw new InputError(`${where}: baris harus daftar, paling banyak ${LYRICS_LIMITS.lines}.`);
+    }
+    return {
+      id: keepId(item.id, 'ls'),
+      label,
+      singers: checkSingers(project, item.singers ?? [], where),
+      voiceAssetId,
+      fromSceneId: project.scenes.some((scene) => scene.id === item.fromSceneId) ? item.fromSceneId : null,
+      lines: lines.map((line, lineIndex) => {
+        const lineWhere = `${where} baris ${lineIndex + 1}`;
+        checkObject(line, lineWhere);
+        const singers = line.singers ?? null;
+        if (singers !== null && !singers.length) throw new InputError(`${lineWhere}: penyanyi baris harus kosong (ikut bagian) atau berisi.`);
+        return {
+          id: keepId(line.id, 'll'),
+          text: lyricText(line.text, LYRICS_LIMITS.line, lineWhere),
+          singers: singers === null ? null : checkSingers(project, singers, lineWhere),
+        };
+      }),
+    };
+  });
+  lyrics.sections = sections;
+  lyrics.sha = lyricsFingerprint(sections);
+  save(project);
+  return lyrics;
+}
+
+/** Versi lagu yang dibuat dari lirik yang isinya sudah berbeda ("dari lirik versi lama"). */
+export const staleTrackIds = (music) => music.tracks.filter((track) => track.lyricsSha && track.lyricsSha !== music.lyrics.sha).map((track) => track.id);
+
+/** Kunci atau buka kunci lirik (kontrak 4.3). Versi lagu tidak pernah dihapus di sini. */
+export function lockLyrics(projectId, locked) {
+  const project = getProject(projectId);
+  const { lyrics } = project.music;
+  if (locked === Boolean(lyrics.lockedAt)) throw new InputError(locked ? 'Lirik sudah dikunci.' : 'Lirik tidak sedang dikunci.');
+  if (locked && !lyrics.sections.length) throw new InputError('Lirik masih kosong. Tulis lirik dulu sebelum menguncinya.');
+  lyrics.lockedAt = locked ? new Date().toISOString() : null;
+  lyrics.sha = lyricsFingerprint(lyrics.sections);
+  musicChanged(project, 'lyrics');
+  return { lyrics, staleTrackIds: staleTrackIds(project.music) };
+}
+
+/**
+ * Melepas aset yang dihapus dari lirik, draf, dan centang lip sync. Lirik terkunci tetap terkunci.
+ * null = musik tidak berubah; selain itu label bagian lirik yang penyanyinya berubah.
+ */
+function detachSinger(project, assetId) {
+  const { lyrics } = project.music;
+  for (const scene of project.scenes) delete scene.lipSync[assetId];
+  const sections = [];
+  for (const section of lyrics.sections) {
+    const lines = section.lines.filter((line) => line.singers?.includes(assetId));
+    if (!section.singers.includes(assetId) && section.voiceAssetId !== assetId && !lines.length) continue;
+    section.singers = section.singers.filter((id) => id !== assetId);
+    if (section.voiceAssetId === assetId) section.voiceAssetId = null;
+    for (const line of lines) {
+      const rest = line.singers.filter((id) => id !== assetId);
+      line.singers = rest.length ? rest : null;
+    }
+    sections.push(section.label);
+  }
+  const referenced = dropVoiceReference(project, assetId);
+  return sections.length || referenced ? sections : null;
+}
+
+function checkReference(project, value) {
+  if (value === null) return null;
+  checkObject(value, 'reference');
+  if (value.kind === 'unggah') {
+    if (!project.music.references.some((item) => item.id === value.referenceId)) throw new NotFoundError('Audio acuan');
+    return { kind: 'unggah', referenceId: value.referenceId };
+  }
+  if (value.kind !== 'karakter') throw new InputError('Jenis audio acuan harus unggah atau karakter.');
+  const asset = project.assets.find((item) => item.id === value.assetId);
+  if (asset?.kind !== 'character') throw new InputError('Suara acuan hanya dari aset Karakter proyek ini.');
+  if (!hasUsableVoice(asset)) throw new InputError(`Karakter "${asset.name}" belum punya rekaman suara yang berizin.`);
+  return { kind: 'karakter', assetId: asset.id };
+}
+
+/** Isian generate musik (kontrak bagian 5). Keberadaan model di Topview dicek saat kompilasi dan pratinjau. */
+export function updateMusicDraft(projectId, patch) {
+  const project = getProject(projectId);
+  checkObject(patch, 'draf musik');
+  const extra = Object.keys(patch).filter((key) => !['model', 'styles', 'reference', ...DRAFT_FLAGS].includes(key));
+  if (extra.length) throw new InputError(`Isian draf musik tidak dikenal: ${extra.join(', ')}.`);
+  const next = pickStrings(patch, ['model', 'styles'], MUSIC_LIMITS);
+  if ('model' in next) next.model = next.model?.trim() || null;
+  if ('styles' in next) next.styles ??= '';
+  for (const key of DRAFT_FLAGS) {
+    if (!(key in patch)) continue;
+    if (typeof patch[key] !== 'boolean') throw new InputError(`Isian "${key}" harus benar atau salah.`);
+    next[key] = patch[key];
+  }
+  if ('reference' in patch) next.reference = checkReference(project, patch.reference);
+  Object.assign(project.music.draft, next);
+  save(project);
+  return project.music.draft;
+}
+
+/** Dipanggil sebelum berkas unggahan dibaca: 404 proyek dan batas jumlah lebih dulu. */
+export function checkMusicRoom(projectId, list) {
+  if (getProject(projectId).music[list].length < MUSIC_LIMITS[list]) return;
+  throw new InputError(`Maksimal ${MUSIC_LIMITS[list]} ${list === 'tracks' ? 'versi lagu' : 'audio acuan'} per proyek.`);
+}
+
+/** `saved`: `{ id, file, mime, bytes, durationSec }` dari berkas yang sudah ditulis ke folder music/. */
+export function addMusicReference(projectId, saved, originalName) {
+  const project = getProject(projectId);
+  const reference = { ...saved, originalName: displayName(originalName), clipStart: null, clipEnd: null, topview: {}, createdAt: new Date().toISOString() };
+  project.music.references.push(reference);
+  musicChanged(project, 'references');
+  return reference;
+}
+
+export async function deleteMusicReference(projectId, referenceId) {
+  const project = getProject(projectId);
+  const { music } = project;
+  const reference = music.references.find((item) => item.id === referenceId);
+  if (!reference) throw new NotFoundError('Audio acuan');
+  await trashImages(project, [reference], musicDir(project.id));
+  music.references = music.references.filter((item) => item.id !== referenceId);
+  if (music.draft.reference?.referenceId === referenceId) music.draft.reference = null;
+  musicChanged(project, 'references');
+  return music.draft;
+}
+
+function findTrack(project, trackId) {
+  const track = project.music.tracks.find((item) => item.id === trackId);
+  if (!track) throw new NotFoundError('Versi lagu');
+  return track;
+}
+
+function trackTitle(value, fallback) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value !== 'string' || !value.trim()) throw new InputError('Judul versi lagu tidak boleh kosong.');
+  const title = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (title.length > MUSIC_LIMITS.title) throw new InputError(`Judul versi lagu terlalu panjang (maksimal ${MUSIC_LIMITS.title} karakter).`);
+  return title;
+}
+
+/** Versi lagu dari unggahan (kontrak bagian 7). `saved` dari saveAudioUpload. Tidak otomatis aktif. */
+export function addUploadedTrack(projectId, saved, { title, originalName }) {
+  const project = getProject(projectId);
+  const { music } = project;
+  const fromName = displayName(originalName)?.replace(/\.[^.]+$/, '').trim();
+  const track = {
+    ...saved,
+    title: trackTitle(title, (fromName || `Lagu ${music.tracks.length + 1}`).slice(0, MUSIC_LIMITS.title)),
+    source: 'unggah',
+    request: null,
+    lyricsSha: music.lyrics.sha,
+    sectionTimes: {},
+    taskId: null,
+    outputIndex: null,
+    estimate: null,
+    actualCredits: null,
+    ranges: {},
+    cuts: {},
+    singerCuts: {},
+    createdAt: new Date().toISOString(),
+  };
+  music.tracks.push(track);
+  musicChanged(project, 'tracks');
+  return track;
+}
+
+export function updateTrack(projectId, trackId, patch) {
+  const project = getProject(projectId);
+  const track = findTrack(project, trackId);
+  checkObject(patch, 'versi lagu');
+  const extra = Object.keys(patch).filter((key) => key !== 'title');
+  if (extra.length) throw new InputError(`Isian versi lagu tidak dikenal: ${extra.join(', ')}.`);
+  if ('title' in patch) track.title = trackTitle(patch.title ?? '', track.title);
+  musicChanged(project, 'tracks');
+  return track;
+}
+
+export function activateTrack(projectId, trackId) {
+  const project = getProject(projectId);
+  project.music.activeTrackId = findTrack(project, trackId).id;
+  musicChanged(project, 'tracks');
+  return project.music.activeTrackId;
+}
+
+/**
+ * Berkas ke trash/. Ditolak bila klip dengan job aktif memakai potongan versi ini. Lagu aktif yang dihapus tidak
+ * diganti versi lain, karena rentang scene disimpan per versi. Node canvas tidak pernah dihapus.
+ */
+export async function deleteTrack(projectId, trackId) {
+  const project = getProject(projectId);
+  const track = findTrack(project, trackId);
+  const busy = project.scenes
+    .flatMap((scene) => scene.clips)
+    .filter((clip) => hasActiveJob(clip) && (clip.lipSync?.trackId === trackId || (clip.references || []).some((ref) => ref.origin?.trackId === trackId)));
+  if (busy.length) throw new InputError(`Versi lagu ini dipakai ${busy.length} klip yang sedang dibuat. Tunggu klipnya selesai dulu.`);
+  await trashImages(project, [track], musicDir(project.id));
+  project.music.tracks = project.music.tracks.filter((item) => item.id !== trackId);
+  if (project.music.activeTrackId === trackId) project.music.activeTrackId = null;
+  musicChanged(project, 'tracks');
+  return project.music;
+}
+
+const trackMs = (track) => Math.round(track.durationSec * 1000);
+
+function checkMs(value, where) {
+  if (!Number.isInteger(value) || value < 0) throw new InputError(`${where} harus bilangan bulat milidetik, 0 atau lebih.`);
+  return value;
+}
+
+/**
+ * Waktu mulai bagian lirik di satu versi lagu (MU6 butir 1), menggantikan semua waktu versi itu. Harus naik sesuai urutan
+ * bagian dan di dalam lagu. Bagian tanpa waktu dibiarkan kosong, tidak ditebak.
+ */
+export function setSectionTimes(projectId, trackId, input) {
+  const project = getProject(projectId);
+  const track = findTrack(project, trackId);
+  checkObject(input, 'waktu bagian');
+  const { sections } = project.music.lyrics;
+  const unknown = Object.keys(input).filter((id) => !sections.some((section) => section.id === id));
+  if (unknown.length) throw new InputError(`Bagian lirik tidak ditemukan: ${unknown.join(', ')}.`);
+  const times = {};
+  let previous = null;
+  for (const section of sections) {
+    if (!(section.id in input) || input[section.id] === null) continue;
+    const startMs = checkMs(input[section.id], `Waktu bagian "${section.label}"`);
+    if (startMs >= trackMs(track)) throw new InputError(`Waktu bagian "${section.label}" melewati akhir lagu.`);
+    if (previous && startMs <= previous.startMs) {
+      throw new InputError(`Waktu bagian "${section.label}" harus sesudah "${previous.label}" (urutan bagian lirik).`);
+    }
+    times[section.id] = startMs;
+    previous = { label: section.label, startMs };
+  }
+  track.sectionTimes = times;
+  musicChanged(project, 'tracks');
+  return track.sectionTimes;
+}
+
+/**
+ * Rentang scene di satu versi lagu (RENCANA-MUSIK MU7 butir 1, diambil lebih dulu karena lirik turunan MU6 butuh rentang).
+ * `null` menghapus rentang. Masalah antar scene (tumpang tindih, celah) dihitung saat dibaca di MU7.
+ */
+export function setSceneRange(projectId, trackId, sceneId, input) {
+  const { project, scene } = findScene(projectId, sceneId);
+  const track = findTrack(project, trackId);
+  if (input === null) {
+    delete track.ranges[scene.id];
+  } else {
+    checkObject(input, 'rentang');
+    const startMs = checkMs(input.startMs, 'Mulai rentang');
+    const endMs = checkMs(input.endMs, 'Selesai rentang');
+    if (startMs >= endMs) throw new InputError('Selesai rentang harus sesudah mulainya.');
+    if (endMs > trackMs(track)) throw new InputError('Rentang melewati akhir lagu.');
+    track.ranges[scene.id] = { startMs, endMs };
+  }
+  musicChanged(project, 'tracks');
+  return track.ranges[scene.id] ?? null;
+}
+
+/** Centang lip sync per karakter di scene (MU6 butir 4). Karakter yang bukan penyanyi di rentang scene hanya diperingatkan. */
+function checkLipSync(project, value) {
+  checkObject(value, 'lipSync');
+  const out = {};
+  for (const [assetId, checked] of Object.entries(value)) {
+    if (checked !== true) throw new InputError('Centang lip sync hanya bernilai true; karakter yang tidak dicentang tidak dikirim.');
+    if (!project.assets.some((asset) => asset.id === assetId && asset.kind === 'character')) {
+      throw new InputError(`Lip sync hanya untuk aset Karakter proyek ini (${assetId}).`);
+    }
+    out[assetId] = true;
+  }
+  return out;
+}
+
+/** Panjang lagu untuk ringkasan: lagu aktif, atau angka yang diketik di Pengaturan bila belum ada lagu aktif. */
+export function songDurationSec(project) {
+  const active = project.music.tracks.find((track) => track.id === project.music.activeTrackId);
+  return active?.durationSec ?? project.settings.songDurationSec;
+}
+
+// ---------- Suara acuan aset Karakter (MU11, kontrak-musik.md bagian 8) ----------
+
+export const VOICE_LIMITS = { description: 300 };
+// Teks pernyataan disimpan server, bukan dari klien, supaya isi izin yang tercatat selalu sama dan tidak kosong.
+export const VOICE_CONSENT_TEXT =
+  'Saya pemilik suara di rekaman ini, atau pemiliknya sudah mengizinkan rekaman ini dipakai sebagai acuan suara di proyek ini.';
+
+function findCharacter(projectId, assetId) {
+  const found = findAsset(projectId, assetId);
+  if (found.asset.kind !== 'character') throw new InputError('Suara acuan hanya untuk aset Karakter.');
+  return found;
+}
+
+const emptyVoice = () => ({ description: '', audio: null, consent: null });
+
+/** Rekaman yang tidak lagi boleh jadi acuan dilepas dari draf musik. Mengembalikan true bila draf berubah. */
+function dropVoiceReference(project, assetId) {
+  const { draft } = project.music;
+  if (draft.reference?.kind !== 'karakter' || draft.reference.assetId !== assetId) return false;
+  draft.reference = null;
+  return true;
+}
+
+/** Deskripsi suara dan centang izin. Mencabut izin tidak menghapus rekaman; rekaman hanya tidak bisa dipilih. */
+export function setAssetVoice(projectId, assetId, patch) {
+  const { project, asset } = findCharacter(projectId, assetId);
+  checkObject(patch, 'suara acuan');
+  const extra = Object.keys(patch).filter((key) => !['description', 'consent'].includes(key));
+  if (extra.length) throw new InputError(`Isian suara acuan tidak dikenal: ${extra.join(', ')}.`);
+  if ('consent' in patch && typeof patch.consent !== 'boolean') throw new InputError('Isian "consent" harus benar atau salah.');
+  const description = 'description' in patch ? checkText(patch.description, 'description', VOICE_LIMITS.description).trim() : null;
+  asset.voice ??= emptyVoice();
+  if (description !== null) asset.voice.description = description;
+  let draftChanged = false;
+  if ('consent' in patch) {
+    if (!patch.consent) {
+      asset.voice.consent = null;
+      draftChanged = dropVoiceReference(project, assetId);
+    } else if (!asset.voice.consent) {
+      asset.voice.consent = { confirmedAt: new Date().toISOString(), text: VOICE_CONSENT_TEXT };
+    }
+  }
+  assetChanged(project, asset);
+  if (draftChanged) emit('music', { projectId, changed: 'draft', music: project.music });
+  return asset;
+}
+
+/** Dipanggil sebelum berkas dibaca: rekaman tanpa centang izin ditolak tanpa menyimpan apa pun. */
+export function checkVoiceUpload(projectId, assetId) {
+  const { asset } = findCharacter(projectId, assetId);
+  if (!asset.voice?.consent) throw new InputError('Centang pernyataan izin pemilik suara dulu sebelum mengunggah rekaman.');
+}
+
+/** `saved` dari saveAudioUpload ke folder assets/. Rekaman lama (bila ada) pindah ke trash/. */
+export async function setVoiceAudio(projectId, assetId, saved, originalName) {
+  const { project, asset } = findCharacter(projectId, assetId);
+  // Izin bisa dicabut selagi berkas masih diunggah.
+  if (!asset.voice?.consent) throw new InputError('Izin pemilik suara dicabut selama unggah. Rekaman tidak disimpan.');
+  if (asset.voice.audio) await trashImages(project, [asset.voice.audio], assetsDir(project.id));
+  asset.voice.audio = { ...saved, originalName: displayName(originalName), createdAt: new Date().toISOString() };
+  return assetChanged(project, asset);
+}
+
+export async function deleteVoiceAudio(projectId, assetId) {
+  const { project, asset } = findCharacter(projectId, assetId);
+  if (!asset.voice?.audio) throw new NotFoundError('Rekaman suara');
+  await trashImages(project, [asset.voice.audio], assetsDir(project.id));
+  asset.voice.audio = null;
+  const draftChanged = dropVoiceReference(project, assetId);
+  assetChanged(project, asset);
+  if (draftChanged) emit('music', { projectId, changed: 'draft', music: project.music });
+  return asset;
 }

@@ -1,0 +1,70 @@
+{
+  "canvasId": "canvas_uji",
+  "capabilities": [
+    {
+      "parametersSchema": { "additionalProperties": false, "type": "object", "properties": {} },
+      "taskType": "audio_design",
+      "defaults": {},
+      "requiredParameters": [],
+      "parameterEnums": {},
+      "displayName": "Seed Audio 1.0",
+      "inputs": [
+        { "role": "reference_audio", "min": 0, "max": 8, "mediaKinds": ["audio"] },
+        { "role": "reference_image", "min": 0, "max": 8, "mediaKinds": ["image"] },
+        { "role": "reference_video", "min": 0, "max": 8, "mediaKinds": ["video"] }
+      ],
+      "mediaType": "audio",
+      "model": "seed-audio-1.0"
+    },
+    {
+      "parametersSchema": { "additionalProperties": false, "type": "object", "properties": {} },
+      "taskType": "music",
+      "defaults": {},
+      "requiredParameters": [],
+      "parameterEnums": {},
+      "displayName": "Minimax Music 2.6",
+      "inputs": [
+        { "role": "reference_audio", "min": 0, "max": 8, "mediaKinds": ["audio"] },
+        { "role": "reference_image", "min": 0, "max": 8, "mediaKinds": ["image"] },
+        { "role": "reference_video", "min": 0, "max": 8, "mediaKinds": ["video"] }
+      ],
+      "mediaType": "audio",
+      "model": "minimax-music-2.6"
+    },
+    {
+      "parametersSchema": { "additionalProperties": false, "type": "object", "properties": {} },
+      "taskType": "music",
+      "defaults": {},
+      "requiredParameters": [],
+      "parameterEnums": {},
+      "displayName": "Topview Music",
+      "inputs": [
+        { "role": "reference_audio", "min": 0, "max": 8, "mediaKinds": ["audio"] },
+        { "role": "reference_image", "min": 0, "max": 8, "mediaKinds": ["image"] },
+        { "role": "reference_video", "min": 0, "max": 8, "mediaKinds": ["video"] }
+      ],
+      "mediaType": "audio",
+      "model": "topview-music"
+    },
+    {
+      "parametersSchema": {
+        "additionalProperties": false,
+        "type": "object",
+        "properties": {
+          "description": { "minLength": 1, "type": "string", "maxLength": 2048 },
+          "script": { "minLength": 1, "type": "string", "maxLength": 1024 }
+        }
+      },
+      "taskType": "voice_design",
+      "defaults": {},
+      "requiredParameters": ["description", "script"],
+      "parameterEnums": {},
+      "displayName": "Qwen3 TTS",
+      "inputs": [],
+      "mediaType": "audio",
+      "model": "qwen3-tts"
+    }
+  ],
+  "capabilityVersion": "sha256:ce91c71cac446fb64e04ff7a8e69cfd90518b9a5492cd9d81656556fde60d18b",
+  "defaultPolicyVersion": "2026-11-10.1"
+}

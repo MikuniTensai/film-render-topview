@@ -8,7 +8,7 @@ import { SceneList } from './komponen.js';
 export const APP_NAME = 'Papan Storyboard';
 
 // Layar yang diberi tempat kolom kanan dan rel di 1240px ke atas.
-const SIDE_TABS = ['scene', 'galeri', 'aset'];
+const SIDE_TABS = ['scene', 'galeri', 'aset', 'musik'];
 
 function TopviewStatus({ topview }) {
   if (topview.checking) return html`<span class="meta" role="status">Memeriksa Topview…</span>`;
@@ -83,7 +83,7 @@ function ProjectTopbar({ state, project, tabs }) {
         <${Icon} name="arrows-left-right" />
       </a>
       <span class="topbar-sep" aria-hidden="true"></span>
-      <nav class="tabs" aria-label="Bagian proyek">
+      <nav class="tabs tabs-6" aria-label="Bagian proyek">
         ${Object.entries(tabs).map(
           ([key, item]) => html`
             <a key=${key} class="tab" href=${projectHref(key)} aria-current=${state.route.tab === key ? 'page' : null}>

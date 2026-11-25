@@ -1,0 +1,343 @@
+# Kontrak musik proyek MV: skema v7, lirik, versi lagu
+
+- Pemilik: Tia, jalur `jalur/musik`, 2026-11-25. Dasar: `docs/rencana-ui-referensi-4/RENCANA-MUSIK.md` (Revisi 1, bagian R,
+  3, 5, 6, 7) di repo utama, keputusan Ay no. 30 dan 32 (`KEPUTUSAN-G0.md`), hasil cek gratis di `docs/s0-musik.md`.
+- Sisi server. UI (paket MU9) mengikuti mockup Musik v2 yang disetujui Ay (keputusan no. 33, sha256 `125bd21b…`). Teks
+  pesan di bawah adalah pesan galat server, bukan teks UI final.
+- Lanjutan `kontrak-mention-wajah.md` (skema v6). Yang tidak disebut di sini tetap berlaku.
+- Alur MV (keputusan no. 32): lirik ditulis dan dikunci, musik dibuat dari lirik terkunci atau diunggah, waktu bagian
+  ditandai di lagu aktif, scene memilih rentang dan centang lip sync per karakter, lalu MV dirakit. Sejak keputusan
+  no. 35 langkah tandai waktu bagian dilewati untuk bagian dari scene: rentang scene menjadi waktunya.
+
+## Status paket
+
+| Paket | Isi | Status di kontrak ini |
+|---|---|---|
+| MU1 | skema v7, migrasi | berlaku (bagian 1) |
+| MU2 | klien musik Topview | hanya baca konfigurasi model (bagian 3); perkiraan, submit, pantau, unduh belum ada |
+| MU3 | lirik, kunci, kompilasi, draf musik, audio acuan | berlaku (bagian 4 sampai 6) |
+| MU5 | unggah lagu, versi, lagu aktif, berkas dengan `Range` | berlaku (bagian 7) |
+| MU11 | suara acuan Karakter: deskripsi, izin, rekaman | berlaku (bagian 8) |
+| MU6 | waktu bagian, rentang scene (potongan MU7 butir 1), lirik dan penyanyi turunan, centang lip sync | berlaku (bagian 9); waktu bagian dari scene memakai rentang scene (Ay no. 35) |
+| MU4, MU7, MU8, MU12 | generate musik, masalah rentang dan potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 11 masih usulan |
+
+## Keputusan MQ6 sampai MQ10
+
+MQ6 sampai MQ10 di RENCANA-MUSIK bagian 10 diputus Ay no. 33 (25 Nov, "terima saran semua"): usulan Sulastri dipakai.
+
+| No | Putusan (usulan Sulastri, diputus Ay no. 33) | Akibat di kontrak |
+|---|---|---|
+| MQ6 | penanda penyanyi ikut di lirik terkirim, bisa dimatikan | `music.draft.singerMarkers` bawaan `true` (bagian 5). RENCANA bagian 6 menulis bawaan `false`; brief Nisa 25 Nov meminta bawaan nyala |
+| MQ7 | tanpa audio acuan dulu | `music.draft.reference` bawaan `null`; audio acuan belum dikirim (bagian 6) |
+| MQ8 | rekaman suara member belum boleh diunggah tanpa centang izin | `asset.voice.consent` wajib sebelum unggah rekaman (bagian 8) |
+| MQ9 | satu klip lip sync per karakter, centang bawaan mati | `scene.lipSync` bawaan `{}` |
+| MQ10 | dua uji lip sync kecil (S2 Seedance, S4 avatar) | belum ada kode |
+
+## Keputusan no. 35
+
+Diputus Ay no. 35 (25 Nov, "terima saran semua"):
+
+| Butir | Putusan | Akibat di kontrak |
+|---|---|---|
+| Waktu bagian | tidak ditandai terpisah. Bagian lirik dari scene (`fromSceneId`) memakai rentang scene itu di versi lagu sebagai waktunya | bagian 9. Lirik dan penyanyi turunan scene jalan tanpa langkah tandai waktu bagian; tidak ada layar Waktu |
+| Penanda penyanyi | tetap bentuk server: per bagian, deskripsi suara tanpa nama karakter | bagian 4.4, tanpa perubahan kode |
+
+## 1. Skema proyek versi 7
+
+Proyek versi 1 sampai 6 naik ke 7 saat dimuat. Salinan `project.v<lama>.json` dibuat sekali sebelum naik dan tidak
+ditimpa. Tidak ada field lama yang dihapus atau diubah; `scene.lyrics` tetap apa adanya. Berkas audio di
+`data/projects/<id>/music/`.
+
+| Lokasi | Field baru | Bawaan migrasi | Isi |
+|---|---|---|---|
+| proyek | `music` | objek di bawah | |
+| `music` | `lyrics` | `{ sections: [], lockedAt: null, sha: null }` | sumber kebenaran lirik (bagian 4) |
+| `music` | `draft` | `{ model: null, styles: '', instrumental: false, enhancePrompt: false, singerMarkers: true, reference: null }` | isian generate musik (bagian 5) |
+| `music` | `references` | `[]` | audio acuan unggahan: `{ id: 'mr_…', file, mime, bytes, durationSec, originalName, clipStart: null, clipEnd: null, topview: {}, createdAt }` |
+| `music` | `tracks` | `[]` | versi lagu (bagian 7) |
+| `music` | `activeTrackId` | `null` | |
+| `music` | `job` | `null` | diisi MU4; bentuk sama dengan `panel.job` ditambah `taskId` Topview |
+| scene | `lipSync` | `{}` | `{ <assetId>: true }`, hanya aset Karakter. Rutenya MU6 |
+| aset | `voice` | `null` | `{ description, audio: { id, file, mime, bytes, durationSec, originalName, createdAt } \| null, consent: { confirmedAt, text } \| null }`. Hanya dipakai aset Karakter. Rutenya MU11 |
+| klip | `lipSync` | `null` | `{ assetId \| 'semua', trackId, sceneId, startMs, endMs, engine: 'seedance' \| 'avatar' }`. Diisi MU12 |
+| klip | `references[].origin` | tidak diisi | `{ kind: 'scene-cut' \| 'singer-cut', trackId, sceneId, assetId }` (`assetId` `null` untuk `scene-cut`). Diisi MU7. RENCANA bagian 6 menulis `origin` sebagai teks dengan `trackId` di sampingnya; objek dipilih supaya `origin.trackId` di bagian 7 berarti satu hal |
+
+- `clip.purpose` nilai `lipsync` baru diterima rute klip di MU12. Sampai itu tetap `produksi` dan `uji-lipsync`.
+- `settings.songDurationSec` tidak dihapus: dipakai bila belum ada lagu aktif.
+- URL bertanda tangan, `uploadUrl`, dan token tidak pernah disimpan.
+
+## 2. Event
+
+`music`: `{ projectId, changed, music }`, dengan `changed` salah satu dari `lyrics`, `draft`, `references`, `tracks`.
+Dipancarkan saat kunci atau buka kunci lirik, audio acuan atau versi lagu berubah, dan saat aset yang dipakai lirik
+dihapus. Simpan teks yang diketik (`PUT music/lyrics`, `PATCH music/draft`) tidak memancarkan event, sama dengan isian
+scene, supaya teks yang sedang diketik tidak tertimpa. `changed: "draft"` dipancarkan hanya bila server sendiri mengubah
+draf: audio acuan Karakter dilepas karena izin dicabut atau rekamannya dihapus (bagian 8).
+
+## 3. Model musik (`GET /api/projects/<id>/music-models[?refresh=1]`)
+
+Dibaca dari `topview_get_generation_config` (`type: music`, `taskType: ai_music`, `includeRawConfig: true`), cache 5
+menit. Tidak ada nama model, batas, atau daftar field yang ditulis tetap di server.
+
+```json
+{ "models": [ {
+  "submitModel": "Minimax Music 2.6", "displayName": "Minimax Music 2.6",
+  "requiredSubmitFields": ["taskType", "model"], "options": {},
+  "limits": { "lyrics": 3500, "styles": 2000,
+              "audio": { "extensions": ["mp3", "wav"], "minDurationSec": 6, "maxDurationSec": 500, "maxBytes": 10485760, "maxCount": 1 } },
+  "styleTags": ["Dancehall", "…"]
+} ] }
+```
+
+- `submitModel` dikirim persis ke Topview; nilainya nama tampilan, bukan kode (`s0-musik.md` bagian 4).
+- `limits.lyrics`, `limits.styles`, dan `limits.audio` bernilai `null` bila Topview tidak mengirimnya. `options` berisi
+  `submitParameterOptions` bila ada.
+- `limits.styles` dibaca dari `maxPromptLength`: needs-verification apakah itu batas isian `styles`.
+- Topview belum terhubung: 401 `NOT_CONNECTED`.
+
+## 4. Lirik lagu
+
+### 4.1 Bentuk
+
+```json
+{ "sections": [ {
+    "id": "ls_0a1b2c3d4e5f", "label": "Verse 1",
+    "singers": ["as_…"], "voiceAssetId": null, "fromSceneId": "sc_…",
+    "lines": [ { "id": "ll_…", "text": "Pagi datang, ikat sepatu", "singers": null } ]
+  } ],
+  "lockedAt": null, "sha": "…" }
+```
+
+| Field | Aturan |
+|---|---|
+| `sections` | paling banyak 60 |
+| `label` | 1 sampai 60 karakter, tanpa `[`, `]`, atau baris baru (menjadi penanda `[label]` di lirik terkirim) |
+| `singers` bagian | daftar id aset Karakter proyek ini tanpa duplikat, atau `["semua"]` saja, atau `[]` (belum ditentukan) |
+| `voiceAssetId` | `null` atau id aset Karakter: suara acuan bagian ini, dipakai penanda penyanyi (4.4) |
+| `fromSceneId` | scene asal bila bagian dibuat dari lirik scene; id scene yang tidak ada disimpan sebagai `null` |
+| `lines` | paling banyak 80 per bagian; boleh kosong (bagian instrumental) |
+| `lines[].text` | 1 sampai 300 karakter, satu baris |
+| `lines[].singers` | `null` = ikut bagian; atau daftar seperti `singers` bagian, tidak boleh kosong |
+| `id` | buatan server. Id yang dikirim dipertahankan hanya bila sudah ada di lirik tersimpan; selain itu diganti id baru |
+| `sha` | sha256 dari label bagian dan teks baris berurutan; `null` bila lirik kosong. Penyanyi tidak ikut dihitung, jadi mengganti penyanyi tidak membuat versi lagu "dari lirik versi lama" |
+
+Aset yang kategorinya diganti dari Karakter tetap tersimpan sebagai penyanyi, tapi dilewati saat kompilasi dan ditolak
+di simpan berikutnya sampai dilepas.
+
+### 4.2 Rute (`/api/projects/<id>`)
+
+| Rute | Isi | Jawaban |
+|---|---|---|
+| `GET /music` | | `{ music, songDurationSec }`; `songDurationSec` = durasi lagu aktif, atau `settings.songDurationSec` bila belum ada lagu aktif |
+| `POST /music/lyrics-from-scenes` | "Ambil dari lirik scene" | `{ sections }`, draf tanpa id. **Tidak menyimpan** |
+| `PUT /music/lyrics` | `{ sections }`, menggantikan seluruh lirik | `{ lyrics }` |
+| `POST /music/lyrics/lock` | | `{ lyrics, staleTrackIds }` |
+| `POST /music/lyrics/unlock` | | `{ lyrics, staleTrackIds }` |
+| `GET /music/lyrics/compiled[?model=<submitModel>]` | teks yang akan dikirim | lihat 4.4 |
+
+- Draf dari scene: satu bagian per scene yang liriknya berisi, urut scene; `label` dari judul scene; baris dari lirik
+  scene dipecah per baris (baris kosong dibuang, spasi tepi dibuang); `singers: []`; `fromSceneId` diisi. `scene.lyrics`
+  tidak diubah. Draf baru tersimpan bila UI mengirimnya lewat `PUT /music/lyrics`.
+- `PUT /music/lyrics` saat terkunci: **409** `lyrics-locked`. Isian tidak sah: 400 dengan pesan yang menyebut bagian dan
+  baris.
+
+### 4.3 Kunci
+
+- Kunci menyimpan `lockedAt` (waktu) dan `sha`. Lirik kosong tidak bisa dikunci (400). Mengunci lirik yang sudah
+  terkunci atau membuka yang tidak terkunci: 400.
+- Saat terkunci, teks dan penyanyi tidak bisa diubah lewat `PUT`. Pengecualian: aset yang dihapus dilepas dari lirik
+  (4.5) dan lirik tetap terkunci.
+- Buka kunci mengosongkan `lockedAt`; `sha` selalu sidik lirik sekarang. Versi lagu tidak dihapus.
+- `staleTrackIds`: id versi lagu yang `lyricsSha`-nya terisi dan berbeda dari `lyrics.sha` ("dari lirik versi lama").
+  Sesudah buka kunci daftar ini baru bertambah ketika lirik diubah dan disimpan.
+- Generate musik dengan lirik tidak terkunci ditolak di MU4; sampai itu `problems` di 4.4 sudah memuatnya.
+
+### 4.4 Kompilasi lirik terkirim
+
+Jawaban: `{ model, modelName, modelSource, text, chars, limit, singerMarkers, problems }`.
+
+```
+[Intro]
+B! P! A! (hey!)
+
+[Verse 1: suara perempuan hangat, alto]
+Pagi datang, ikat sepatu
+```
+
+- Penanda bagian `[label]` selalu ada, bagian dipisah satu baris kosong.
+- Bila `draft.singerMarkers` nyala (MQ6, diputus Ay no. 33; bentuk per bagian tanpa nama dipertahankan, diputus Ay
+  no. 35): penanda menjadi `[label: <deskripsi suara>]`. Deskripsi
+  diambil dari `voice.description` aset `voiceAssetId` bagian itu; bila `voiceAssetId` kosong, dari `voice.description`
+  tiap penyanyi bagian yang punya deskripsi, digabung dengan `; `. Tanpa deskripsi, penanda tetap `[label]`.
+- Nama karakter tidak pernah dikirim (bisa ikut dinyanyikan). `"semua"` tidak menambah teks. Pengecualian penyanyi per
+  baris tidak ditulis ke lirik terkirim; dipakai scene turunan dan lip sync (MU6, MU12).
+- `model`: `?model=`, lalu `draft.model`, lalu model pertama dari konfigurasi; `modelSource` menyebut asalnya (`query`,
+  `draft`, atau `first`). Model yang tidak ada di konfigurasi: 400. Topview belum terhubung: `model`, `modelName`, dan
+  `limit` bernilai `null`, teks tetap dikembalikan.
+- `chars` = `text.length` (unit UTF-16). `limit` = `limits.lyrics` model itu, atau `null`.
+- `problems` (tiap butir menahan kirim): lirik kosong; lirik belum dikunci; `chars` di atas `limit`; batas model tidak
+  terbaca (Topview belum terhubung atau model tanpa `maxLyricsLength`). Teks tidak pernah dipotong.
+
+### 4.5 Aset dihapus
+
+`DELETE assets/<aid>` melepas aset itu dari `singers` bagian dan baris (`singers` baris yang jadi kosong menjadi `null`),
+dari `voiceAssetId`, dari `draft.reference` (jenis `karakter`), dan dari `scene.lipSync`. Bila lirik berubah: event
+`music` (`changed: "lyrics"`) dan satu catatan log yang menyebut bagian yang berubah. Lirik terkunci tetap terkunci.
+
+## 5. Draf musik (`PATCH /api/projects/<id>/music/draft`)
+
+Badan: sebagian dari field di bawah. Jawaban `{ draft }`. Field tak dikenal: 400.
+
+| Field | Aturan |
+|---|---|
+| `model` | `submitModel`, teks maks 160, atau `null` (= model pertama dari konfigurasi). Keberadaannya dicek saat kompilasi dan pratinjau, bukan saat simpan |
+| `styles` | teks maks 4000 (batas simpan). Batas model (`limits.styles`) dicek di pratinjau MU4, teks tidak dipotong |
+| `instrumental`, `enhancePrompt`, `singerMarkers` | boolean |
+| `reference` | `null`, `{ kind: "unggah", referenceId }`, atau `{ kind: "karakter", assetId }` (bagian 6) |
+
+Style bawaan kosong. Tombol "Pakai deskripsi dari brief" adalah aksi UI yang mengirim `styles`; server tidak mengisi
+sendiri.
+
+## 6. Audio acuan
+
+Satu audio acuan per lagu (`maxAudios: 1` di konfigurasi).
+
+| Rute | Isi | Jawaban |
+|---|---|---|
+| `POST /music/references?name=<nama berkas>` | berkas mentah, `Content-Type: audio/*` atau `application/octet-stream` | `{ reference }` |
+| `DELETE /music/references/<rid>` | berkas ke `trash/`; bila sedang dipilih draf, `draft.reference` menjadi `null` | `{ ok: true, draft }` |
+| `GET /music/reference-options` | calon acuan dan kecocokannya per model | lihat di bawah |
+
+- Unggah: MP3, WAV, atau M4A; jenis dari byte awal, lalu `ffprobe` harus menemukan stream audio dan durasi. Maks 20 MB,
+  paling banyak 10 berkas. Galat: 400 kosong, 413 terlalu besar, 415 bukan audio atau `ffprobe` gagal, 503 `ffprobe`
+  tidak terpasang.
+- `reference` jenis `unggah`: `referenceId` harus ada di `music.references`. Jenis `karakter`: aset Karakter yang punya
+  rekaman suara dan izin (`voice.audio` dan `voice.consent`, MU11); selain itu 400.
+- `GET /music/reference-options`:
+  `{ sendable, note, items: [{ kind, id, name, mime, bytes, durationSec, selected, fits: [{ submitModel, displayName, problems }] }] }`.
+  `items` = semua unggahan dan semua rekaman suara Karakter yang berizin. `problems` per model: format tidak diterima,
+  lebih pendek atau lebih panjang dari batas durasi, atau lebih besar dari batas ukuran, semuanya dari `limits.audio`.
+  Topview belum terhubung: `fits: []` dan `note` menyebutnya.
+- `sendable` sekarang selalu `false`: jalur `fileId` (`ta_upload_credential`) baru terbaca di skema dan dokumen, belum
+  dibuktikan (`s0-musik.md` bagian 2). Pratinjau MU4 harus menulis "audio acuan belum didukung Topview lewat aplikasi"
+  dan tidak mengirim `referenceAudio` selama `sendable` `false`.
+- Rekaman tidak pernah dikirim ke `topview_clone_voice`.
+
+## 7. Versi lagu
+
+| Field | Isi |
+|---|---|
+| `id` | `mt_` + 12 hex |
+| `title` | maks 120. Unggahan: `?title=`, atau nama berkas tanpa ekstensi, atau `Lagu <n>` |
+| `source` | `unggah` (MU5) atau `topview` (MU4) |
+| `file`, `mime`, `bytes`, `durationSec` | berkas di `music/`; durasi dari `ffprobe`, dibulatkan ke milidetik |
+| `request` | `null` untuk unggahan; MU4 mengisi `{ model, modelName, lyrics, styles, instrumental, enhancePrompt, reference }` |
+| `lyricsSha` | `music.lyrics.sha` saat versi dibuat atau diunggah (bisa `null`) |
+| `sectionTimes` | `{ <sectionId>: startMs }`, diisi MU6 |
+| `taskId`, `outputIndex`, `estimate`, `actualCredits` | `null` untuk unggahan; diisi MU4 |
+| `ranges`, `cuts`, `singerCuts` | `{}`; diisi MU7 |
+| `createdAt` | |
+
+| Rute | Isi | Jawaban |
+|---|---|---|
+| `POST /music/tracks?name=<nama berkas>&title=<judul>` | berkas mentah seperti audio acuan | `{ track }` |
+| `PATCH /music/tracks/<tid>` | `{ title }` | `{ track }` |
+| `POST /music/tracks/<tid>/activate` | | `{ activeTrackId }` |
+| `DELETE /music/tracks/<tid>` | berkas ke `trash/` | `{ music }` |
+
+- Unggah lagu: MP3, WAV, M4A, maks 100 MB (batas audio unggah canvas di dokumen plugin), paling banyak 50 versi. Berkas
+  dialirkan ke `<id>.part`, dicek byte awal dan `ffprobe`, lalu di-rename; gagal berarti tidak ada berkas tersisa.
+  Berkas yang punya stream video (selain gambar sampul) ditolak 415.
+- Versi pertama tidak otomatis aktif: Ay memilihnya lewat `activate`.
+- Hapus: ditolak 400 bila ada klip dengan job aktif yang memakai potongan versi itu (`references[].origin.trackId` atau
+  `lipSync.trackId`). Bila yang dihapus lagu aktif, `activeTrackId` menjadi `null` dan tidak diganti versi lain, karena
+  rentang scene disimpan per versi. Node canvas tidak pernah dihapus.
+- `DELETE` membalas `{ music }`, bukan `{ project }` seperti usulan RENCANA bagian 7: yang berubah hanya `music`.
+- Durasi lagu aktif sampai ke klien lewat `songDurationSec` di `GET /music` (bagian 4.2). Ringkasan klip dihitung di
+  klien (`public/js/video-summary.js`); sejak MU9 angkanya durasi lagu aktif dari `GET /music`, dan
+  `settings.songDurationSec` hanya dipakai bila belum ada lagu aktif.
+
+Berkas: `GET /music-files/<id proyek>/<berkas>` untuk `mt_…` dan `mr_…` di `music/`, serta `av_…` (rekaman suara
+Karakter) di `assets/` (`.mp3`, `.wav`, `.m4a`), mendukung `Range` (206, dan 416 bila di luar ukuran) supaya pemutar
+bisa melompat. Nama lain atau berkas yang tidak ada: 404.
+
+## 8. Suara acuan Karakter (MU11)
+
+Hanya aset `kind: "character"`; aset lain 400. `voice` bawaan `null` dan baru dibuat saat pertama kali diisi.
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `GET /assets/<aid>/voice` | | `{ voice, consentText, fits, note }` |
+| `PUT /assets/<aid>/voice` | sebagian dari `{ description, consent }` | `{ asset }` |
+| `POST /assets/<aid>/voice/audio?name=<nama berkas>` | berkas mentah seperti audio acuan | `{ asset }` |
+| `DELETE /assets/<aid>/voice/audio` | berkas ke `trash/` | `{ asset }` |
+
+- `description`: teks maks 300, spasi tepi dibuang. Dipakai penanda penyanyi di lirik terkirim (4.4), jadi pendek.
+- `consent`: boolean. `true` menyimpan `{ confirmedAt, text }` sekali; centang ulang tidak mengganti waktu. `text` adalah
+  pernyataan dari server (`consentText`), bukan kiriman klien:
+  "Saya pemilik suara di rekaman ini, atau pemiliknya sudah mengizinkan rekaman ini dipakai sebagai acuan suara di
+  proyek ini." Kalimat usulan Tia ini dipakai apa adanya (diputus Ay no. 33).
+- `false` mencabut izin: `consent` menjadi `null`, rekaman **tidak** dihapus, tidak muncul di `reference-options`, tidak
+  bisa dipilih sebagai acuan, dan bila sedang dipilih di draf musik, `draft.reference` menjadi `null` (event `music`,
+  `changed: "draft"`).
+- Unggah rekaman: ditolak 400 tanpa izin, sebelum berkas dibaca. Jenis, ukuran (maks 20 MB), dan `ffprobe` sama dengan
+  audio acuan (bagian 6). Berkas `av_<12 hex>.<ext>` di `assets/`. Rekaman baru menggantikan yang lama (yang lama ke
+  `trash/`). Bila izin dicabut selagi berkas diunggah, berkas dibuang dan jawabannya 400.
+- Hapus rekaman tidak mencabut izin. Hapus aset memindahkan rekamannya ke `trash/` bersama gambar aset.
+- `fits`: kecocokan rekaman dengan batas audio acuan tiap model (`limits.audio` dari konfigurasi, sama dengan bagian 6),
+  `[]` bila belum ada rekaman. `note` terisi bila Topview belum terhubung.
+- Rekaman tidak pernah dikirim ke Topview, termasuk `topview_clone_voice` (dicek tes `voice-api.test.mjs`). Event yang
+  dipancarkan: `asset`, sama dengan perubahan aset lain.
+
+## 9. Waktu bagian, rentang scene, scene turunan, lip sync (MU6)
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `PUT /music/tracks/<tid>/section-times` | `{ <sectionId>: startMs \| null }`, menggantikan semua waktu versi itu | `{ sectionTimes, problems }` |
+| `PUT /music/tracks/<tid>/ranges/<sceneId>` | `{ startMs, endMs }` | `{ range }` |
+| `DELETE /music/tracks/<tid>/ranges/<sceneId>` | hapus rentang | `{ range: null }` |
+| `GET /scenes/<sid>/derived[?track=<tid>]` | bawaan lagu aktif | `{ trackId, range, lines, singers, partialSections, problems }` |
+| `PATCH /scenes/<sid>` | ditambah `lipSync` | `{ ok: true }` seperti sebelumnya |
+
+- Rentang bagian dari scene (diputus Ay no. 35): bagian yang `fromSceneId`-nya punya rentang scene di versi lagu itu
+  memakai rentang tersebut apa adanya. Waktu bagian tidak perlu ditandai untuk bagian ini, dan `sectionTimes`-nya
+  diabaikan selama rentang scene ada.
+- Bagian lain (tanpa `fromSceneId`, atau scene asalnya belum punya rentang): mulai dari waktu bagian, selesai = mulai
+  bagian berikutnya (rentang scene atau waktu bagiannya), atau akhir lagu untuk bagian terakhir. Selesai yang tidak
+  sesudah mulai dianggap tidak ada. Bagian tanpa waktu, dan bagian yang bagian berikutnya belum punya waktu, tidak punya
+  rentang: disebut di `problems` dan liriknya tidak diturunkan. Tidak ada tebakan.
+- Waktu bagian (`PUT section-times`) tetap ada hanya untuk bagian lain itu dan belum punya layar: bilangan bulat
+  milidetik, `0 <= startMs < durasi lagu`, naik ketat menurut urutan bagian lirik; `null` atau tidak dikirim = tanpa
+  waktu. Id bagian yang tidak ada di lirik: 400. Event `music` (`tracks`).
+- Rentang scene (diambil dari MU7 butir 1 karena lirik turunan butuh rentang): bilangan bulat, `0 <= startMs < endMs <=
+  durasi`, disimpan per versi di `tracks[].ranges`. Masalah antar scene (tumpang tindih, celah, terlalu pendek) belum
+  dihitung; itu MU7 butir 2. Hapus memakai `DELETE` karena badan JSON harus objek. Event `music` (`tracks`).
+- Lirik turunan: baris dari bagian yang beririsan dengan rentang scene. Bagian yang hanya sebagian di dalam rentang ada di
+  `partialSections` (`{ sectionId, label, startMs, endMs }`). Waktu baris dibagi rata di dalam bagiannya, hanya untuk
+  tampilan, dan selalu `estimated: true`; baris yang perkiraannya di luar rentang tidak ikut.
+  `lines[]`: `{ sectionId, id, text, singers, startMs, endMs, estimated }`; `singers` baris = penyanyi baris atau bagian.
+- `singers` scene = gabungan penyanyi baris turunan; `"semua"` diurai ke semua aset Karakter proyek; urutan mengikuti
+  daftar aset; id yang bukan Karakter lagi dibuang.
+- `problems`: belum ada lagu aktif; scene tanpa rentang di versi itu; bagian tanpa rentang waktu; versi lagu dibuat dari
+  lirik versi lama; karakter dicentang lip sync yang tidak menyanyi di rentang (peringatan, tidak menahan simpan).
+- `lipSync`: objek `{ <assetId>: true }` menggantikan centang scene itu; hanya aset Karakter proyek ini, nilai selain
+  `true` ditolak 400 (karakter yang tidak dicentang tidak dikirim). Bawaan `{}` (MQ9, diputus Ay no. 33). Simpan tidak
+  memancarkan event, sama dengan isian scene lain.
+- Aset dihapus: centang lip sync dibuang; event `asset` hapus kini membawa `lipSyncSceneIds` (scene yang centangnya
+  berubah). Penyanyi lirik dilepas seperti 4.5.
+- Penyanyi dan centang tidak ditulis ke prompt panel gambar. Prompt klip lip sync diatur MU12.
+- Belum: "samakan dengan bagian" (rentang menempel ke waktu bagian) dan isi cepat rentang dari `fromSceneId` (RENCANA
+  R5 butir 3) adalah aksi UI di MU9 yang memakai rute di atas.
+
+## 10. Belum terverifikasi
+
+- Semua yang butuh Topview asli: bentuk jawaban konfigurasi di akun Ay, arti `maxPromptLength`, cara Topview menghitung
+  panjang lirik, apakah penanda `[label: deskripsi]` dituruti atau ikut dinyanyikan (S1).
+- Jalur `fileId` audio (`ta_upload_*`): belum dipanggil.
+- Tes memakai Topview tiruan dan berkas audio buatan sendiri; tidak ada generate musik asli.
+
+## 11. Rute paket berikutnya (usulan, belum ada)
+
+`POST /music/preview`, `POST /music/generate`, `POST /music/resume` (MU4); masalah rentang di jawaban `PUT .../ranges`
+dan `POST /music/tracks/<tid>/cuts/<sceneId>[/topview]` (MU7); `GET /mv/summary`, `POST /mv/export`,
+`POST /mv/export/<eid>/cancel` (MU8); `POST /scenes/<sid>/lipsync-clips` (MU12). Bentuknya mengikuti RENCANA-MUSIK bagian 7 sampai paketnya dikerjakan.

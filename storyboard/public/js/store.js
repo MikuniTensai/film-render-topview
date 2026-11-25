@@ -42,6 +42,11 @@ const state = {
   assetKind: 'all',
   selectedAssetId: null,
   mountingAssets: {}, // id aset -> true selama POST assets/<id>/topview berjalan
+  // Tab Musik (docs/kontrak-musik.md): jawaban GET /music terakhir. `songDurationSec` = durasi lagu aktif dari server.
+  music: { status: 'idle', data: null, songDurationSec: null, error: null },
+  musicModels: { status: 'idle', list: [], error: null },
+  // GET /music/lyrics/compiled terakhir: teks yang akan dikirim ke model musik dan hitungannya.
+  compiled: { status: 'idle', data: null, error: null },
 };
 
 const listeners = new Set();
@@ -171,8 +176,9 @@ const SAVE_DELAY = 500;
 const pending = new Map(); // key -> { path, patch, timer, apply }
 
 // `done`: dipanggil dengan balasan server bila tidak ada patch lebih baru untuk entitas itu.
-function queueSave(key, path, patch, apply, done = null) {
-  const entry = pending.get(key) || { path, patch: {}, timer: null, apply, done };
+// `method` 'put' untuk rute yang menggantikan isi utuh (lirik): patch berikutnya menimpa kunci yang sama.
+function queueSave(key, path, patch, apply, done = null, method = 'patch') {
+  const entry = pending.get(key) || { path, patch: {}, timer: null, apply, done, method };
   Object.assign(entry.patch, patch);
   clearTimeout(entry.timer);
   entry.timer = setTimeout(() => sendSave(key), SAVE_DELAY);
@@ -186,7 +192,7 @@ async function sendSave(key) {
   clearTimeout(entry.timer);
   pending.delete(key);
   try {
-    const result = await api.patch(entry.path, entry.patch);
+    const result = await api[entry.method](entry.path, entry.patch);
     if (entry.done && !pending.has(key)) entry.done(result);
     if (!pending.size) setState({ saveStatus: 'saved' });
   } catch (err) {
@@ -328,6 +334,9 @@ export async function openProject(projectId) {
     review: null,
     assetKind: 'all',
     selectedAssetId: null,
+    music: { status: 'idle', data: null, songDurationSec: null, error: null },
+    musicModels: { status: 'idle', list: [], error: null },
+    compiled: { status: 'idle', data: null, error: null },
   });
   // Menyambung ke penulisan Claude yang masih berjalan setelah halaman dimuat ulang (activeJob).
   checkClaude();
@@ -342,6 +351,7 @@ export async function openProject(projectId) {
     state.log = log;
     applyProject(project);
     loadModels();
+    loadMusic();
   } catch (err) {
     if (state.route.projectId !== projectId) return;
     setState({ loading: false, loadError: err.message });
@@ -887,6 +897,191 @@ export async function applyDrafts(items) {
   changed();
 }
 
+// ---------- Musik proyek MV (docs/kontrak-musik.md) ----------
+
+export const musicFileUrl = (file, projectId = state.project?.id) => `/music-files/${projectId}/${file}`;
+
+/** GET /music: lirik, draf, versi lagu, dan durasi lagu aktif. Ketikan lirik yang belum terkirim ditempel ulang. */
+export async function loadMusic() {
+  const projectId = state.project?.id;
+  if (!projectId) return;
+  if (state.music.status !== 'ready') setState({ music: { ...state.music, status: 'loading', error: null } });
+  try {
+    const data = await api.get(`/api/projects/${projectId}/music`);
+    if (state.project?.id !== projectId) return;
+    if (!data?.music) throw new Error('Jawaban server tidak memuat data musik.');
+    state.music = { status: 'ready', data: data.music, songDurationSec: data.songDurationSec, error: null };
+    reapplyPending();
+    changed();
+    // Teks terkirim baru diminta setelah layar Lirik atau Lagu pernah dibuka (status bukan idle lagi).
+    if (state.compiled.status !== 'idle') refreshCompiled();
+  } catch (err) {
+    if (state.project?.id === projectId) setState({ music: { ...state.music, status: 'error', error: err.message } });
+  }
+}
+
+/** Model musik dari konfigurasi Topview (kontrak bagian 3). 401 NOT_CONNECTED = Topview belum terhubung. */
+export async function loadMusicModels({ refresh = false } = {}) {
+  const projectId = state.project?.id;
+  if (!projectId) return;
+  setState({ musicModels: { ...state.musicModels, status: 'loading', error: null } });
+  try {
+    const { models } = await api.get(`/api/projects/${projectId}/music-models${refresh ? '?refresh=1' : ''}`);
+    if (state.project?.id === projectId) setState({ musicModels: { status: 'ready', list: models, error: null } });
+  } catch (err) {
+    if (state.project?.id !== projectId) return;
+    const status = err.code === 'NOT_CONNECTED' ? 'disconnected' : 'error';
+    setState({ musicModels: { status, list: [], error: err.message } });
+  }
+}
+
+/** Teks lirik yang dikirim dan hitungannya, dari lirik yang sudah tersimpan di server (kontrak 4.4). */
+export async function refreshCompiled() {
+  const projectId = state.project?.id;
+  if (!projectId) return;
+  if (state.compiled.status === 'idle') setState({ compiled: { ...state.compiled, status: 'loading' } });
+  try {
+    const data = await api.get(`/api/projects/${projectId}/music/lyrics/compiled`);
+    if (state.project?.id === projectId) setState({ compiled: { status: 'ready', data, error: null } });
+  } catch (err) {
+    if (state.project?.id === projectId) setState({ compiled: { ...state.compiled, status: 'error', error: err.message } });
+  }
+}
+
+const lyricsEdit = { version: 0, queued: 0 };
+
+/**
+ * Mengganti lirik lokal lalu menyimpannya utuh (PUT, kontrak 4.2). Lirik dengan baris kosong atau terlalu panjang
+ * tidak dikirim (`problem` dari musik.js lyricsProblem); yang tersimpan tetap versi sah terakhir.
+ */
+export function editLyrics(sections, problem) {
+  const music = state.music.data;
+  if (!music) return;
+  const projectId = state.project.id;
+  music.lyrics = { ...music.lyrics, sections };
+  lyricsEdit.version += 1;
+  if (!problem) {
+    lyricsEdit.queued = lyricsEdit.version;
+    queueSave(
+      `lyrics:${projectId}`,
+      `${base()}/music/lyrics`,
+      { sections },
+      (p) => {
+        if (state.project?.id === projectId && state.music.data) state.music.data.lyrics.sections = p.sections;
+      },
+      // Id baris dan bagian baru dibuat server; dipakai hanya bila tidak ada ketikan sesudah kiriman ini.
+      (result) => {
+        if (state.project?.id !== projectId || !state.music.data) return;
+        if (lyricsEdit.version === lyricsEdit.queued) {
+          state.music.data.lyrics = result.lyrics;
+          changed();
+        }
+        refreshCompiled();
+      },
+      'put',
+    );
+  }
+  changed();
+}
+
+/** Draf lirik dari lirik scene (R5 butir 1). Tidak menyimpan apa pun. */
+export const lyricsFromScenes = async () => (await api.post(`${base()}/music/lyrics-from-scenes`)).sections;
+
+/** Menyimpan draf yang sudah Ay periksa sebagai lirik lagu. */
+export async function saveLyrics(sections) {
+  await flushSaves();
+  const projectId = state.project.id;
+  const { lyrics } = await api.put(`${base()}/music/lyrics`, { sections });
+  if (state.project?.id === projectId && state.music.data) {
+    state.music.data.lyrics = lyrics;
+    changed();
+    refreshCompiled();
+  }
+}
+
+/** Kunci atau buka kunci lirik. Server memancarkan event `music`, yang memuat ulang GET /music. */
+export async function lockLyrics(locked) {
+  await flushSaves();
+  const projectId = state.project.id;
+  const { lyrics } = await api.post(`${base()}/music/lyrics/${locked ? 'lock' : 'unlock'}`);
+  if (state.project?.id === projectId && state.music.data) {
+    state.music.data.lyrics = lyrics;
+    changed();
+  }
+}
+
+/** Isian draf lagu (PATCH music/draft, kontrak bagian 5). */
+export function editMusicDraft(patch) {
+  const music = state.music.data;
+  if (!music) return;
+  const projectId = state.project.id;
+  Object.assign(music.draft, patch);
+  queueSave(
+    `music-draft:${projectId}`,
+    `${base()}/music/draft`,
+    patch,
+    (p) => {
+      if (state.project?.id === projectId && state.music.data) Object.assign(state.music.data.draft, p);
+    },
+    () => {
+      if ('singerMarkers' in patch || 'model' in patch) refreshCompiled();
+    },
+  );
+  changed();
+}
+
+export const referenceOptions = () => api.get(`${base()}/music/reference-options`);
+
+export async function uploadTrack(file, signal) {
+  const query = new URLSearchParams({ name: file.name });
+  await api.upload(`${base()}/music/tracks?${query}`, file, signal);
+  await loadMusic();
+}
+
+export async function activateTrack(trackId) {
+  await api.post(`${base()}/music/tracks/${trackId}/activate`);
+  await loadMusic();
+}
+
+export async function deleteTrack(trackId) {
+  await api.delete(`${base()}/music/tracks/${trackId}`);
+  await loadMusic();
+}
+
+// Suara acuan Karakter (kontrak bagian 8). Jawaban { asset } menggantikan aset lokal.
+export const getVoice = (assetId) => api.get(`${base()}/assets/${assetId}/voice`);
+
+export function editVoiceDescription(assetId, description) {
+  const asset = findAsset(assetId);
+  if (!asset) return;
+  const apply = (p) => {
+    const target = findAsset(assetId);
+    if (target) target.voice = { description: '', audio: null, consent: null, ...target.voice, description: p.description };
+  };
+  apply({ description });
+  queueSave(`voice:${assetId}`, `${base()}/assets/${assetId}/voice`, { description }, apply, null, 'put');
+  changed();
+}
+
+export async function setVoiceConsent(assetId, consent) {
+  await flushSaves();
+  const projectId = state.project.id;
+  const { asset } = await api.put(`${base()}/assets/${assetId}/voice`, { consent });
+  if (state.project?.id === projectId) putAsset(asset);
+}
+
+export async function uploadVoiceAudio(assetId, file, signal) {
+  const projectId = state.project.id;
+  const { asset } = await api.upload(`${base()}/assets/${assetId}/voice/audio?name=${encodeURIComponent(file.name)}`, file, signal);
+  if (state.project?.id === projectId) putAsset(asset);
+}
+
+export async function deleteVoiceAudio(assetId) {
+  const projectId = state.project.id;
+  const { asset } = await api.delete(`${base()}/assets/${assetId}/voice/audio`);
+  if (state.project?.id === projectId) putAsset(asset);
+}
+
 // ---------- Event dari server ----------
 // Server menyiarkan perubahan semua proyek. Yang bukan milik proyek yang sedang
 // dibuka diabaikan.
@@ -956,6 +1151,12 @@ export function connectEvents() {
     if (!isOpen(data.projectId)) return;
     if (data.asset) putAsset(data.asset);
     else dropAsset(data.id, data.rewrittenPrompts);
+    // Deskripsi suara Karakter ikut di penanda penyanyi lirik terkirim (kontrak 4.4).
+    if (state.compiled.status !== 'idle') refreshCompiled();
+  });
+  // Lirik dikunci, versi lagu atau draf diubah server: ambil ulang supaya durasi lagu aktif ikut benar.
+  on('music', (data) => {
+    if (isOpen(data.projectId)) loadMusic();
   });
   on('log', (entry) => {
     if (entry.projectId && !isOpen(entry.projectId)) return;
@@ -968,8 +1169,10 @@ export function connectEvents() {
       // Sambungan sempat putus: ambil ulang supaya status gambar tidak tertinggal.
       setState({ live: true });
       if (state.route.name === 'projects') loadProjects();
-      else if (state.project) reloadProject();
-      else openProject(state.route.projectId);
+      else if (state.project) {
+        reloadProject();
+        loadMusic();
+      } else openProject(state.route.projectId);
       refreshTopview();
       // Event job yang terlewat selama putus diambil langsung.
       for (const job of Object.values(state.claudeJobs)) if (job.status === 'running') refreshJob(job.id);

@@ -122,7 +122,8 @@ test('buat dan ubah aset: event asset tanpa event project, kategori dan batas di
   const { asset } = created.data;
   const patched = await api('PATCH', inProject(mv, `/assets/${asset.id}`), { description: 'Woman, white blazer, chrome earrings.' });
   assert.equal(patched.data.asset.description, 'Woman, white blazer, chrome earrings.');
-  assert.deepEqual(events.map((event) => event.type).filter((type) => type !== 'log'), ['asset', 'asset']);
+  // `topview` (saldo) datang dari pembaruan latar sesudah generate di before(); saat suite ramai ia bisa tiba di sini.
+  assert.deepEqual(events.map((event) => event.type).filter((type) => type !== 'log' && type !== 'topview'), ['asset', 'asset']);
   assert.deepEqual(events.filter((event) => event.type === 'asset').at(-1).data, { projectId: mv, id: asset.id, asset: patched.data.asset });
 
   for (const body of [{ kind: 'product', name: 'X' }, { kind: 'prop', name: '' }, { kind: 'prop', name: 'X', description: 'x'.repeat(601) }]) {
@@ -243,7 +244,7 @@ test('hapus aset yang dipakai panel: 409 dengan daftar panel, lalu ?confirm=1 me
   const after = await project();
   assert.ok(!after.assets.some((item) => item.id === asset.id));
   assert.deepEqual(after.scenes[1].panels[0].assetIds, []);
-  assert.deepEqual(events.find((event) => event.type === 'asset').data, { projectId: mv, id: asset.id, asset: null, detachedPanelIds: [panelId], rewrittenPrompts: [] });
+  assert.deepEqual(events.find((event) => event.type === 'asset').data, { projectId: mv, id: asset.id, asset: null, detachedPanelIds: [panelId], rewrittenPrompts: [], lipSyncSceneIds: [] });
 });
 
 test('tidak ada jalur generate untuk aset: rute tak dikenal, tanpa submit', async () => {

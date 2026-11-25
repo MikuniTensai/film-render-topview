@@ -80,11 +80,11 @@ test('versi 3 naik ke 4: assets [] dan assetIds [] di tiap panel, field lain tid
   assert.equal(project.version, store.PROJECT_VERSION);
   assert.deepEqual(project.assets, []);
   const old = v3(V3_ID);
-  const { version, assets, scenes, ...rest } = project;
+  const { version, assets, scenes, music, ...rest } = project;
   const { version: oldVersion, scenes: oldScenes, ...oldRest } = old;
   assert.deepEqual({ ...rest, settings: dropV5Settings(rest.settings) }, oldRest);
   assert.deepEqual(
-    scenes.map(({ clips, ...scene }) => ({ ...scene, panels: scene.panels.map(({ assetIds, model, ...item }) => (assert.deepEqual(assetIds, []), item)) })),
+    scenes.map(({ clips, lipSync, ...scene }) => ({ ...scene, panels: scene.panels.map(({ assetIds, model, ...item }) => (assert.deepEqual(assetIds, []), item)) })),
     oldScenes,
   );
   const onDisk = JSON.parse(fs.readFileSync(projectPath(V3_ID), 'utf8'));

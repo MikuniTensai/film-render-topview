@@ -18,6 +18,7 @@ import { GalleryView } from './gallery-view.js';
 import { SettingsView } from './settings-view.js';
 import { LogView } from './log-view.js';
 import { AssetTree, AssetView } from './aset-view.js';
+import { MusikTree, MusikView } from './musik-view.js';
 import { DialogHost } from './dialogs.js';
 import { APP_NAME, Notices, PlainTopbar, ProjectShell } from './kerangka.js';
 
@@ -26,19 +27,27 @@ const TABS = {
   scene: { label: 'Scene', view: SceneView },
   galeri: { label: 'Galeri', view: GalleryView },
   aset: { label: 'Aset', view: AssetView, tree: AssetTree },
+  musik: { label: 'Musik', view: MusikView, tree: MusikTree },
   pengaturan: { label: 'Pengaturan', view: SettingsView },
   log: { label: 'Log', view: LogView },
 };
 
-// Alamat: "#/" menu proyek, "#/p/<id proyek>/<tab>" isi satu proyek.
+// Proyek MV membuka tab Musik paling depan; proyek lain menaruhnya sesudah Aset (mockup Musik v2, keputusan no. 33).
+function tabsFor(project) {
+  if (project.brief?.videoType !== 'mv') return TABS;
+  const { musik, ...rest } = TABS;
+  return { musik, ...rest };
+}
+
+// Alamat: "#/" menu proyek, "#/p/<id proyek>/<tab>[/<langkah>]" isi satu proyek; langkah hanya untuk tab Musik.
 function parseHash() {
   const [path, query = ''] = window.location.hash.replace(/^#\/?/, '').split('?');
-  const [head, projectId, tab] = path.split('/');
+  const [head, projectId, tab, step] = path.split('/');
   const params = new URLSearchParams(query);
   if (head === 'p' && projectId) {
-    return { route: { name: 'project', projectId, tab: TABS[tab] ? tab : 'scene' }, params };
+    return { route: { name: 'project', projectId, tab: TABS[tab] ? tab : 'scene', step: step || null }, params };
   }
-  return { route: { name: 'projects', projectId: null, tab: null }, params };
+  return { route: { name: 'projects', projectId: null, tab: null, step: null }, params };
 }
 
 // Server mengembalikan browser ke alamat asal ditambah ?topview=... setelah halaman izin Topview.
@@ -65,7 +74,7 @@ function syncRoute() {
   } else if (getState().project?.id !== route.projectId) {
     openProject(route.projectId);
   }
-  if (previous.name !== route.name || previous.projectId !== route.projectId || previous.tab !== route.tab) {
+  if (previous.name !== route.name || previous.projectId !== route.projectId || previous.tab !== route.tab || previous.step !== route.step) {
     window.scrollTo(0, 0);
   }
 }
@@ -111,7 +120,7 @@ function ProjectPage({ state }) {
   const View = TABS[route.tab].view;
 
   return html`
-    <${ProjectShell} state=${state} project=${project} tabs=${TABS}>
+    <${ProjectShell} state=${state} project=${project} tabs=${tabsFor(project)}>
       <${View} key=${project.id} />
     <//>
   `;
