@@ -148,6 +148,56 @@ async function buildData() {
     });
   });
 
+  // Klip video (skema v5): selesai, rencana, ditolak langganan di Post-Chorus; berjalan di Chorus.
+  const { videosDir } = await import('../server/config.mjs');
+  const { VIDEO_UJI_MP4 } = await import('../test/fixtures/video-uji.mjs');
+  const framed = (scene) => scene.panels.filter((panel) => panel.activeImageId);
+  const clip = (scene, title, extra) => ({
+    id: store.newId('vc'),
+    title,
+    mode: 'image_to_video',
+    purpose: 'produksi',
+    model: null,
+    prompt: 'The woman holds a hero pose, then turns her wrist. Slow push-in, steady camera.',
+    startFrame: { panelId: framed(scene)[0].id, imageId: framed(scene)[0].activeImageId },
+    endFrame: null,
+    references: [],
+    params: {},
+    videos: [],
+    activeVideoId: null,
+    job: null,
+    ...extra,
+  });
+  const post = project.scenes.find((scene) => scene.title === 'Post-Chorus') || project.scenes[4];
+  const videoId = store.newId('vid');
+  fs.mkdirSync(videosDir(project.id), { recursive: true });
+  fs.writeFileSync(path.join(videosDir(project.id), `${videoId}.mp4`), VIDEO_UJI_MP4);
+  post.clips.push(
+    clip(post, 'Pose Hero ke Pose Key', {
+      params: { duration: 15, resolution: 720 },
+      videos: [{
+        id: videoId, file: `${videoId}.mp4`, mime: 'video/mp4', bytes: VIDEO_UJI_MP4.length, durationSec: 15, canvasId: 'canvas_lama',
+        nodeId: 'node_uji_video_1', taskId: 'task_uji_video_1', model: 'seedance-2.5', modelName: 'Seedance 2.5', taskType: 'image_to_video',
+        params: { duration: 15, resolution: 720, nativeAudio: false }, prompt: 'DATA UJI', capabilityVersion: null, createdAt: new Date(clock).toISOString(),
+      }],
+      activeVideoId: videoId,
+    }),
+    clip(post, 'Pose Hero ke Pose Box', { params: { duration: 10 } }),
+    clip(post, 'Ditolak langganan', {
+      job: { status: 'failed', stage: 'submit', error: 'Please subscribe to generate.', canvasId: 'canvas_lama', model: 'seedance-2.5', modelName: 'Seedance 2.5', taskType: 'image_to_video', parameters: { duration: 10, resolution: 720 } },
+    }),
+  );
+  const chorus = project.scenes.find((scene) => scene.title === 'Chorus') || project.scenes[3];
+  chorus.clips.push(
+    clip(chorus, 'Sedang dibuat', {
+      job: {
+        status: 'running', startedAt: new Date(clock).toISOString(), canvasId: 'canvas_lama', model: 'seedance-2.5', modelName: 'Seedance 2.5',
+        taskType: 'image_to_video', parameters: { duration: 4, resolution: 480, nativeAudio: false }, prompt: 'DATA UJI', inputs: [],
+        nodeId: 'node_uji_running', taskId: 'task_uji_running',
+      },
+    }),
+  );
+
   store.updateProjectTitle(project.id, project.title); // memicu simpan project.json
   await store.flushWrites();
   return project;
@@ -170,15 +220,39 @@ if (!serve) process.exit(0);
 // Unduhan hasil generate memakai alamat HTTPS dari Topview. Di sini alamat
 // tiruan itu dijawab lokal dengan PNG 1x1, sama seperti pipeline.test.mjs.
 const { DOWNLOAD_HOST } = await import('../test/fake-topview.mjs');
+const { VIDEO_UJI_MP4 } = await import('../test/fixtures/video-uji.mjs');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const realFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.startsWith(DOWNLOAD_HOST)) {
-    return Promise.resolve(new Response(PNG, { status: 200, headers: { 'Content-Type': 'image/png' } }));
+    const video = /\.mp4\?/.test(url);
+    return Promise.resolve(new Response(video ? VIDEO_UJI_MP4 : PNG, { status: 200, headers: { 'Content-Type': video ? 'video/mp4' : 'image/png' } }));
   }
   return realFetch(input, init);
 };
+
+// Node gambar data uji dan satu potongan lagu dikenal canvas tiruan, supaya pratinjau klip dan pemilih audio
+// bisa dicoba. Klip "Sedang dibuat" punya task di tiruan supaya pemantauannya tidak gagal. Proyek dibaca
+// langsung dari disk karena server belum memuatnya di titik ini.
+{
+  const { PROJECTS_DIR } = await import('../server/config.mjs');
+  const listProjects = () => fs.readdirSync(PROJECTS_DIR).map((id) => ({ id }));
+  const getProject = (id) => JSON.parse(fs.readFileSync(path.join(PROJECTS_DIR, id, 'project.json'), 'utf8'));
+  for (const summary of listProjects()) {
+    for (const scene of getProject(summary.id).scenes) {
+      for (const image of scene.panels.flatMap((panel) => panel.images)) {
+        if (image.nodeId && !fake.state.nodes.some((node) => node.id === image.nodeId)) {
+          fake.state.nodes.push({ id: image.nodeId, type: 'image', shortCode: image.nodeId.replace('node_uji_', 'img_'), x: -5000, y: 0, width: 480, height: 270 });
+        }
+      }
+    }
+  }
+  fake.state.nodes.push({ id: 'node_uji_audio_1', type: 'audio', title: 'potongan-lagu-chorus.mp3', shortCode: 'aud_1', durationMs: 14_500, x: -5000, y: 600, width: 320, height: 80 });
+  fake.state.nodes.push({ id: 'node_uji_running', type: 'video', x: -5000, y: 900, width: 480, height: 270 });
+  // Hitungan poll sangat negatif: klip ini tetap "sedang dibuat" selama server uji hidup, supaya keadaannya bisa dilihat.
+  fake.state.tasks.set('task_uji_running', { nodeId: 'node_uji_running', polls: -1e9, outcome: 'success', video: true, durationMs: 4000 });
+}
 
 const app = await import('../server/index.mjs');
 await app.ready;
