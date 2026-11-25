@@ -15,6 +15,7 @@ import {
 } from './store.js';
 import { ConfirmDialog, Dialog, formatCredit, formatTime, parametersLabel } from './ui.js';
 import { Icon } from './icons.js';
+import { ClaudeWriteDialog } from './claude-view.js';
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -220,6 +221,9 @@ export function DialogHost() {
   if (dialog.type === 'generate') return html`<${GenerateDialog} key=${dialog.panelIds.join()} panelIds=${dialog.panelIds} />`;
   if (dialog.type === 'image') {
     return html`<${ImageDialog} key=${dialog.imageId} panelId=${dialog.panelId} imageId=${dialog.imageId} />`;
+  }
+  if (dialog.type === 'claude-write') {
+    return html`<${ClaudeWriteDialog} sceneId=${dialog.sceneId} showJob=${Boolean(dialog.showJob)} />`;
   }
   if (dialog.type === 'confirm') {
     return html`<${ConfirmDialog}

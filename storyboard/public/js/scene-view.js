@@ -19,12 +19,14 @@ import { Frame, JobError, Rail, RailButton, ScenePicker, Versions, activeImage, 
 import { Icon } from './icons.js';
 import { Estimate } from './settings-view.js';
 import { LogMini } from './log-view.js';
+import { ReviewView, SceneClaude, lyricsLabel } from './claude-view.js';
 
 const PROMPT_LIMIT = 3500;
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
-function SceneForm({ scene, index, total }) {
+function SceneForm({ scene, index, total, videoType }) {
   const edit = (key) => (event) => editScene(scene.id, { [key]: event.target.value });
+  const lyricsOptional = lyricsLabel(videoType) !== lyricsLabel('mv');
   const busy = scene.panels.some(isBusy);
   const imageCount = scene.panels.reduce((sum, panel) => sum + panel.images.length, 0);
 
@@ -49,7 +51,7 @@ function SceneForm({ scene, index, total }) {
     <details class="island scene-form" open=${open} onToggle=${(event) => setOpen(event.target.open)}>
       <summary class="scene-form-summary">
         <h2 class="slate">${heading}</h2>
-        <span class="meta">Judul, lirik, dan catatan adegan</span>
+        <span class="meta">Judul, konsep, lirik, dan catatan adegan</span>
       </summary>
       <div class="scene-form-body">
       <label class="field">
@@ -57,8 +59,13 @@ function SceneForm({ scene, index, total }) {
         <input class="input" type="text" maxlength="120" value=${scene.title} onInput=${edit('title')} />
       </label>
       <label class="field">
-        <span class="field-label">Lirik bagian ini</span>
+        <span class="field-label">Konsep</span>
+        <textarea class="textarea" rows="3" maxlength="2000" value=${scene.concept ?? ''} onInput=${edit('concept')}></textarea>
+      </label>
+      <label class="field">
+        <span class="field-label">${lyricsLabel(videoType)}</span>
         <textarea class="textarea" rows="5" maxlength="4000" value=${scene.lyrics} onInput=${edit('lyrics')}></textarea>
+        ${lyricsOptional ? html`<span class="field-hint">Boleh kosong.</span>` : null}
       </label>
       <label class="field">
         <span class="field-label">Catatan adegan</span>
@@ -76,6 +83,7 @@ function SceneForm({ scene, index, total }) {
         ></textarea>
         <span class="field-hint">Kosongkan untuk memakai gaya default di Pengaturan.</span>
       </label>
+      <${SceneClaude} scene=${scene} />
       <div class="button-row">
         <button type="button" class="button" disabled=${index === 0} onClick=${() => attempt(() => moveScene(scene.id, -1))}>
           Naikkan
@@ -284,8 +292,11 @@ function PanelFields({ panel, ratio, defaultRatio, ratios, settings, connected }
 }
 
 export function SceneView() {
-  const { project, selectedSceneId, selectedPanelId, topview } = useStore();
+  const { project, selectedSceneId, selectedPanelId, topview, review } = useStore();
   const scenes = project.scenes;
+
+  // Layar tinjau draf mengambil zona tengah sampai kolom kanan (mockup layar 9).
+  if (review) return html`<${ReviewView} />`;
 
   if (!scenes.length) {
     return html`
@@ -339,7 +350,13 @@ export function SceneView() {
             `}
       </div>
       <div class="zone-side scene-side">
-        <${SceneForm} key=${scene.id} scene=${scene} index=${index} total=${scenes.length} />
+        <${SceneForm}
+          key=${scene.id}
+          scene=${scene}
+          index=${index}
+          total=${scenes.length}
+          videoType=${project.brief?.videoType}
+        />
         <${LogMini} />
       </div>
       <${SceneRail} scene=${scene} panel=${panel} />
