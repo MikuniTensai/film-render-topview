@@ -723,6 +723,70 @@ export function modelForPanel(panel) {
   return state.models.list.find((item) => item.model === id) || null;
 }
 
+// ---------- Busana (docs/kontrak-busana.md bagian 3) ----------
+
+const outfitPath = (assetId, outfitId = null, tail = '') => `${base()}/assets/${assetId}/outfits${outfitId ? `/${outfitId}` : ''}${tail}`;
+
+/** Balasan `{ asset }` dipasang bila proyeknya masih yang dibuka. */
+async function withAsset(request) {
+  const projectId = state.project.id;
+  const data = await request;
+  if (state.project?.id === projectId && data.asset) putAsset(data.asset);
+  return data;
+}
+
+// Prompt panel yang sebutan setelannya diganti server (hapus setelan yang dipakai, kontrak-busana 2.2).
+function applyRewrittenPrompts(rewrittenPrompts = []) {
+  for (const { panelId, prompt } of rewrittenPrompts) {
+    const found = findPanel(panelId);
+    if (found) found.panel.prompt = prompt;
+  }
+}
+
+export const createOutfit = (assetId, body) => withAsset(api.post(outfitPath(assetId), body));
+export const editOutfit = (assetId, outfitId, patch) => withAsset(api.patch(outfitPath(assetId, outfitId), patch));
+/** Balasan membawa `followingPanels`: panel yang memakai setelan utama baru di generate berikutnya. */
+export const setMainOutfit = (assetId, outfitId) => withAsset(api.patch(`${base()}/assets/${assetId}`, { mainOutfitId: outfitId }));
+export const uploadOutfitImage = (assetId, outfitId, file) =>
+  withAsset(api.upload(outfitPath(assetId, outfitId, `/images?name=${encodeURIComponent(file.name)}`), file));
+export const outfitImageFromPanel = (assetId, outfitId, panelId, imageId) =>
+  withAsset(api.post(outfitPath(assetId, outfitId, '/images/from-panel'), { panelId, imageId }));
+export const deleteOutfitImage = (assetId, outfitId, imageId) => withAsset(api.delete(outfitPath(assetId, outfitId, `/images/${imageId}`)));
+export const previewRedesign = async (assetId, outfitId, body) => (await api.post(outfitPath(assetId, outfitId, '/redesign/preview'), body)).plan;
+// Job berikutnya tiba lewat event aset (kontrak-busana 6.4).
+export const startRedesign = (assetId, outfitId, body) => api.post(outfitPath(assetId, outfitId, '/redesign'), body);
+export const cancelRedesign = (assetId, outfitId) => withAsset(api.post(outfitPath(assetId, outfitId, '/redesign/cancel')));
+
+/** `confirm`: setelan disebut panel; sebutannya menjadi karakter dengan setelan utama (kontrak-busana 2.2). */
+export async function deleteOutfit(assetId, outfitId, { confirm = false } = {}) {
+  const projectId = state.project.id;
+  const data = await api.delete(outfitPath(assetId, outfitId, confirm ? '?confirm=1' : ''));
+  if (state.project?.id === projectId) {
+    applyRewrittenPrompts(data.rewrittenPrompts);
+    changed();
+  }
+  return data;
+}
+
+/** Pasang kartu setelan ke canvas proyek. Tidak pernah otomatis sesudah ganti versi (keputusan Ay no. 38 butir 4). */
+export async function mountOutfit(assetId, outfitId) {
+  await flushSaves();
+  setState({ mountingAssets: { ...state.mountingAssets, [outfitId]: true } });
+  try {
+    await withAsset(api.post(outfitPath(assetId, outfitId, '/topview')));
+  } finally {
+    const { [outfitId]: _, ...rest } = state.mountingAssets;
+    setState({ mountingAssets: rest });
+  }
+}
+
+/** Draf Claude untuk satu isian Busana; hasilnya hanya di job, tidak tersimpan (keputusan Ay no. 38 butir 2). */
+export async function startOutfitTextJob(body) {
+  const { job } = await api.post(`${base()}/claude/outfit-text`, body);
+  trackJob(job);
+  return job;
+}
+
 /** `confirm`: aset dipakai panel; server melepasnya dari panel itu (kontrak 2.3). */
 export async function deleteAsset(assetId, { confirm = false } = {}) {
   await flushSaves();
@@ -1149,8 +1213,11 @@ export function connectEvents() {
   // Hanya aset itu yang diganti (kontrak-aset.md bagian 3), supaya teks yang sedang diketik tidak tertimpa.
   on('asset', (data) => {
     if (!isOpen(data.projectId)) return;
-    if (data.asset) putAsset(data.asset);
-    else dropAsset(data.id, data.rewrittenPrompts);
+    if (data.asset) {
+      // Hapus setelan yang dipakai juga membawa prompt panel yang ditulis ulang (kontrak-busana 2.2).
+      applyRewrittenPrompts(data.rewrittenPrompts);
+      putAsset(data.asset);
+    } else dropAsset(data.id, data.rewrittenPrompts);
     // Deskripsi suara Karakter ikut di penanda penyanyi lirik terkirim (kontrak 4.4).
     if (state.compiled.status !== 'idle') refreshCompiled();
   });

@@ -19,6 +19,7 @@ import { ClaudeWriteDialog } from './claude-view.js';
 import { VideoGenerateDialog } from './video-view.js';
 import { AddAssetDialog, AssetGalleryDialog, FaceCropDialog, GenerateAssets, MakeAssetDialog, PickAssetsDialog, makeAsset } from './aset-view.js';
 import { CostFact, CreditNotice } from './biaya-view.js';
+import { OutfitGalleryDialog, RedesignDialog } from './busana-view.js';
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -287,6 +288,10 @@ export function DialogHost() {
   if (dialog.type === 'asset-gallery') return html`<${AssetGalleryDialog} key=${dialog.assetId} assetId=${dialog.assetId} />`;
   if (dialog.type === 'asset-pick') return html`<${PickAssetsDialog} key=${dialog.panelId} panelId=${dialog.panelId} />`;
   if (dialog.type === 'face-crop') return html`<${FaceCropDialog} panelId=${dialog.panelId} imageId=${dialog.imageId} assetId=${dialog.assetId} />`;
+  if (dialog.type === 'outfit-redesign') {
+    return html`<${RedesignDialog} key=${dialog.outfitId} assetId=${dialog.assetId} outfitId=${dialog.outfitId} baseImageId=${dialog.baseImageId} />`;
+  }
+  if (dialog.type === 'outfit-gallery') return html`<${OutfitGalleryDialog} key=${dialog.outfitId} assetId=${dialog.assetId} outfitId=${dialog.outfitId} />`;
   if (dialog.type === 'confirm') {
     return html`<${ConfirmDialog}
       key=${dialog.title}

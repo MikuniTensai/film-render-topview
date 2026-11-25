@@ -39,10 +39,14 @@ const dir = (id, ...rest) => path.join(dataDir, 'projects', id, ...rest);
 const original = greatToGrowV6(GTG_ID);
 const originalText = JSON.stringify(original, null, 2);
 
-/** Proyek tanpa field versi 7, untuk dibandingkan dengan isi sebelum migrasi. */
+/** Proyek tanpa field versi 7 dan sesudahnya, untuk dibandingkan dengan isi sebelum migrasi. Versi 8: schema-v8.test.mjs. */
 function withoutV7(project) {
   const { music, ...rest } = structuredClone(project);
-  for (const asset of rest.assets) delete asset.voice;
+  for (const asset of rest.assets) {
+    delete asset.voice;
+    delete asset.outfits;
+    delete asset.mainOutfitId;
+  }
   for (const scene of rest.scenes) {
     delete scene.lipSync;
     for (const clip of scene.clips) delete clip.lipSync;
@@ -70,12 +74,11 @@ before(async () => {
 
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
-test('versi 6 berbentuk data Ay naik ke 7: 12 scene, 6 aset, gambar, dan klip utuh; hanya field baru yang bertambah', () => {
-  assert.equal(store.PROJECT_VERSION, 7);
+test('versi 6 berbentuk data Ay naik ke terbaru: 12 scene, 6 aset, gambar, dan klip utuh; hanya field baru yang bertambah', () => {
   const project = store.getProject(GTG_ID);
   assert.equal(project.scenes.length, 12);
   assert.equal(project.assets.length, 6);
-  assert.deepEqual(withoutV7(project), { ...original, version: 7 });
+  assert.deepEqual(withoutV7(project), { ...original, version: store.PROJECT_VERSION });
   assert.deepEqual(project.music, EMPTY_MUSIC);
   assert.ok(project.scenes.every((scene) => JSON.stringify(scene.lipSync) === '{}' && scene.clips.every((clip) => clip.lipSync === null)));
   assert.ok(project.assets.every((asset) => asset.voice === null));
@@ -83,9 +86,9 @@ test('versi 6 berbentuk data Ay naik ke 7: 12 scene, 6 aset, gambar, dan klip ut
   assert.deepEqual(project.scenes.map((scene) => scene.lyrics), original.scenes.map((scene) => scene.lyrics));
 });
 
-test('versi 6 ke 7 di disk: project.json versi 7, salinan project.v6.json sama persis, berkas media tidak tersentuh', () => {
+test('versi 6 ke terbaru di disk: project.json versi terbaru, salinan project.v6.json sama persis, berkas media tidak tersentuh', () => {
   const onDisk = JSON.parse(fs.readFileSync(dir(GTG_ID, 'project.json'), 'utf8'));
-  assert.equal(onDisk.version, 7);
+  assert.equal(onDisk.version, store.PROJECT_VERSION);
   assert.deepEqual(onDisk, store.getProject(GTG_ID));
   assert.equal(fs.readFileSync(dir(GTG_ID, 'project.v6.json'), 'utf8'), originalText);
   const files = greatToGrowFiles(original);
@@ -96,9 +99,9 @@ test('versi 6 ke 7 di disk: project.json versi 7, salinan project.v6.json sama p
 });
 
 for (const [version, id] of Object.entries(OLD)) {
-  test(`versi ${version} naik ke 7: field musik bawaan, isi lama tetap, salinan project.v${version}.json`, () => {
+  test(`versi ${version} naik ke terbaru: field musik bawaan, isi lama tetap, salinan project.v${version}.json`, () => {
     const project = store.getProject(id);
-    assert.equal(project.version, 7);
+    assert.equal(project.version, store.PROJECT_VERSION);
     assert.deepEqual(project.music, EMPTY_MUSIC);
     assert.deepEqual(project.scenes[0].lipSync, {});
     assert.equal(project.scenes[0].lyrics, 'lirik lama');
@@ -106,15 +109,15 @@ for (const [version, id] of Object.entries(OLD)) {
     if (Number(version) >= 4) assert.equal(project.assets[0].voice, null);
     if (Number(version) >= 5) assert.equal(project.scenes[0].clips[0].lipSync, null);
     assert.deepEqual(JSON.parse(fs.readFileSync(dir(id, `project.v${version}.json`), 'utf8')), oldProject(Number(version), id));
-    assert.equal(JSON.parse(fs.readFileSync(dir(id, 'project.json'), 'utf8')).version, 7);
+    assert.equal(JSON.parse(fs.readFileSync(dir(id, 'project.json'), 'utf8')).version, store.PROJECT_VERSION);
   });
 }
 
-test('versi 7 dimuat apa adanya: isi musik tidak tertimpa, tidak ada salinan baru', () => {
+// Versi 8 menaikkan proyek v7, jadi salinan project.v7.json kini dibuat (schema-v8.test.mjs).
+test('versi 7 dimuat: isi musik tidak tertimpa', () => {
   const project = store.getProject(V7_ID);
   assert.equal(project.music.draft.styles, 'k-pop 124 BPM');
   assert.equal(project.music.draft.singerMarkers, false);
-  assert.equal(fs.existsSync(dir(V7_ID, 'project.v7.json')), false);
 });
 
 test('proyek, scene, aset, dan klip baru membawa field versi 7', async () => {

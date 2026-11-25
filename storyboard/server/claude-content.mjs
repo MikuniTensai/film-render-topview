@@ -5,6 +5,7 @@ import {
   ASSET_LIMITS,
   InputError,
   MAX_CLAUDE_SCENES,
+  OUTFIT_LIMITS,
   SCENE_FIELDS,
   SCENE_LIMITS,
   checkAspectRatio,
@@ -289,5 +290,94 @@ export function assetDescriptionPrompt(project, asset, instruction, images = [])
     'Aset lain dan scene hanya konteks. Bila arahan tambahan ada, ikuti selama tidak bertentangan dengan aturan.',
     '',
     assetMaterial(project, { targetId: asset.id, instruction }),
+  ].join('\n');
+}
+
+// ---------- Teks Busana (keputusan Ay no. 38 butir 2) ----------
+// Draf untuk satu isian: nama setelan, deskripsi busana, atau instruksi desain ulang. Tidak disimpan di server;
+// layar menaruhnya di isian dan Ay yang menyimpan.
+
+export const OUTFIT_TEXT_FIELDS = ['name', 'description', 'instruction'];
+export const OUTFIT_TEXT_LIMITS = { name: OUTFIT_LIMITS.name, description: OUTFIT_LIMITS.description, instruction: OUTFIT_LIMITS.description };
+
+export const outfitTextSchema = (field) => ({
+  type: 'object',
+  additionalProperties: false,
+  required: ['text'],
+  properties: { text: text(OUTFIT_TEXT_LIMITS[field], 1) },
+});
+
+/** `{ field, draft }` dari permintaan: isian yang ditulis dan teks yang sedang tampil di layar (belum tentu tersimpan). */
+export function checkOutfitTextRequest(body) {
+  const { field, draft = {} } = body;
+  if (!OUTFIT_TEXT_FIELDS.includes(field)) throw new InputError('field harus name, description, atau instruction.');
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft)) throw new InputError('draft harus berupa objek.');
+  const extra = Object.keys(draft).filter((key) => !OUTFIT_TEXT_FIELDS.includes(key));
+  if (extra.length) throw new InputError(`Isian draft tidak dikenal: ${extra.join(', ')}.`);
+  for (const [key, value] of Object.entries(draft)) {
+    if (typeof value !== 'string' || value.length > OUTFIT_TEXT_LIMITS[key]) {
+      throw new InputError(`draft.${key} berupa teks, maksimal ${OUTFIT_TEXT_LIMITS[key]} karakter.`);
+    }
+  }
+  // Isian yang tidak dikirim memakai teks tersimpan setelan (lihat outfitTextPrompt).
+  return { field, draft: { ...draft } };
+}
+
+const OUTFIT_TASK = {
+  name: [
+    `Tulis text: nama pendek untuk setelan yang ditandai SETELAN SASARAN, 1 sampai 4 kata, maksimal ${OUTFIT_TEXT_LIMITS.name} karakter, bahasa Indonesia.`,
+    '- Nama menggambarkan busananya (warna, bahan, potongan), misalnya gaya "Glam hitam" atau "Jas biru tua".',
+    '- Nama harus berbeda dari nama setelan lain karakter ini, tanpa beda huruf besar. Tanpa tanda kutip.',
+  ],
+  description: [
+    `Tulis text: deskripsi busana untuk setelan yang ditandai SETELAN SASARAN, bahasa Inggris, maksimal ${OUTFIT_TEXT_LIMITS.description} karakter.`,
+    '- Hanya pakaian yang terlihat: atasan, bawahan, luaran, alas kaki, penutup kepala, aksesori, bahan, warna, potongan.',
+    '- Jangan menulis wajah, rambut, tubuh, nama orang, merek, atau teks. Deskripsi ini ditambahkan apa adanya ke prompt gambar.',
+  ],
+  instruction: [
+    `Tulis text: instruksi tambahan untuk satu kali desain ulang setelan yang ditandai SETELAN SASARAN, bahasa Inggris, maksimal ${OUTFIT_TEXT_LIMITS.instruction} karakter.`,
+    '- Instruksi berupa perubahan yang jelas terhadap deskripsi busana sekarang (misalnya bagian yang dipendekkan, ditambah, atau diganti warnanya), satu sampai tiga kalimat.',
+    '- Jangan mengulang seluruh deskripsi. Jangan meminta perubahan wajah, rambut, tubuh, latar, atau bentuk lembar gambar.',
+  ],
+};
+
+const outfitLine = (outfit, isTarget = false) => `- ${outfit.name}${isTarget ? ' (SETELAN SASARAN)' : ''}: ${orEmpty(outfit.description)}`;
+
+/**
+ * `asset`: Karakter pemilik setelan. `outfit`: setelan yang sudah ada, atau null untuk setelan baru. `draft`: teks yang
+ * sedang tampil di isian (nama, deskripsi, instruksi); isian yang dikirim menggantikan teks tersimpan setelan sasaran.
+ */
+export function outfitTextPrompt(project, asset, outfit, { field, draft }) {
+  const target = {
+    name: draft.name?.trim() || outfit?.name || '(belum bernama)',
+    description: draft.description ?? outfit?.description ?? '',
+  };
+  const own = asset.outfits.map((item) => (item === outfit ? outfitLine(target, true) : outfitLine(item)));
+  if (!outfit) own.push(outfitLine(target, true));
+  const others = project.assets
+    .filter((item) => item.kind === 'character' && item.id !== asset.id)
+    .flatMap((item) => [`${item.name}: ${orEmpty(item.description)}`, ...item.outfits.map((o) => `  ${outfitLine(o)}`)]);
+  const scenes = project.scenes.map((scene, i) => `Scene ${String(i + 1).padStart(2, '0')} ${orEmpty(scene.title)}: ${orEmpty(scene.concept)}`);
+  return [
+    ...OUTFIT_TASK[field],
+    '- Aturan busana di gaya visual proyek (misalnya berkerudung, tertutup, lengan panjang) wajib dipatuhi. Jangan menulis busana yang melanggarnya.',
+    '- Setelan karakter lain dan konsep scene hanya konteks supaya busana satu konsep dengan member lain.',
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      `Jenis video: ${videoTypeText(project.brief)}`,
+      'Gaya visual proyek (aturan busananya wajib):',
+      orEmpty(project.settings.stylePrompt),
+      ...(project.brief ? ['Cerita dan suasana:', orEmpty(project.brief.story)] : []),
+      `Karakter: ${asset.name}`,
+      `Deskripsi karakter: ${orEmpty(asset.description)}`,
+      `Setelan ${asset.name}:`,
+      ...own,
+      ...(field === 'instruction' ? ['Instruksi tambahan yang sedang ditulis:', orEmpty(draft.instruction)] : []),
+      'Karakter lain dan setelannya:',
+      ...(others.length ? others : ['(tidak ada)']),
+      'Konsep scene:',
+      ...(scenes.length ? scenes : ['(belum ada)']),
+    ]),
   ].join('\n');
 }

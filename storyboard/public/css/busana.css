@@ -1,0 +1,90 @@
+/* Busana per karakter (BS8). Dari mockup/2026-11-25-busana/cek/busana.css (mockup v1, SETUJU dengan perubahan,
+   keputusan Ay no. 38): hanya token yang sudah ada, tidak ada warna, ukuran teks, radius, atau bayangan baru. */
+
+/* ---------- Bagian Busana di detail aset Karakter ---------- */
+.busana-box { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.setelan-list { display: grid; gap: var(--space-2); }
+
+/* Setelan utama memakai garis pilihan kuning yang sama dengan versi aktif, karena kuning di aplikasi berarti
+   "yang dipakai sekarang". Kata "Setelan utama" tetap ditulis supaya tidak bergantung pada warna. */
+.setelan-row { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: var(--space-2) var(--space-3); align-items: start; padding: var(--space-2); border: 1px solid var(--color-border-control); border-radius: var(--radius-control); }
+.setelan-row.is-utama { border-color: var(--color-selected-outline); box-shadow: inset 0 0 0 1px var(--color-selected-outline); }
+.setelan-body { display: grid; gap: var(--space-1); min-width: 0; }
+.setelan-name { font-size: var(--text-md); font-weight: 700; overflow-wrap: anywhere; }
+.setelan-desc { font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; color: var(--color-text-secondary); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.setelan-body .meta { overflow-wrap: anywhere; }
+.setelan-utama { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--text-xs); line-height: 1.4; color: var(--color-text); }
+.setelan-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.setelan-actions .button { flex: 1 1 auto; }
+@media (min-width: 560px) { .setelan-actions .button { flex: 0 0 auto; } }
+.setelan-rename { grid-column: 1 / -1; display: grid; gap: var(--space-2); }
+.setelan-run { grid-column: 1 / -1; display: grid; gap: var(--space-2); min-width: 0; }
+
+/* Gambar setelan 16:9, bentuk yang sama dengan lembar turnaround gambar utama karakter. */
+.setelan-thumb { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-control); background: var(--color-matte); color: var(--color-text-on-matte-secondary); }
+.setelan-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.setelan-thumb .progress-line { position: absolute; inset: auto 0 0 0; }
+
+/* Setelan tanpa gambar: garis putus di bingkai hitam, supaya tidak terbaca sebagai gambar. */
+.ph { display: grid; place-items: center; width: 100%; height: 100%; padding: var(--space-1); border: 1px dashed var(--color-border-control); border-radius: inherit; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.4; text-align: center; color: var(--color-text-on-matte-secondary); background: var(--color-matte); }
+
+/* Versi setelan, buka tutup supaya daftar setelan tetap pendek. Lebar kolom mengikuti wadah, bukan layar. */
+.versi-box { display: grid; gap: var(--space-2); }
+.versi-box summary { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target); font-size: var(--text-md); cursor: pointer; text-decoration: underline; text-underline-offset: 0.2em; }
+.versi-box[open] { padding-bottom: var(--space-2); }
+.versi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: var(--space-2); list-style: none; padding: 0; }
+.versi { display: grid; gap: var(--space-1); align-content: start; min-width: 0; padding: var(--space-1); border: 1px solid var(--color-border-control); border-radius: var(--radius-control); background: var(--color-surface-raised); }
+.versi.is-active { border-color: var(--color-selected-outline); box-shadow: inset 0 0 0 1px var(--color-selected-outline); }
+.versi .setelan-thumb { width: 100%; }
+.versi-line { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; padding: 0 var(--space-1) var(--space-1); font-size: var(--text-md); }
+.versi-line .meta { margin-inline-start: auto; }
+.versi .setelan-actions { padding: 0 var(--space-1) var(--space-1); }
+.versi .setelan-actions .button { flex: 1 1 100%; }
+
+/* Konfirmasi di tempat (ganti utama, hapus) memakai kotak .run dengan daftar panel yang terkena. */
+.konfirmasi .used-list { margin: 0; }
+
+/* Tulis dengan Claude di bawah tiap isian teks Busana. */
+.claude-fill { display: grid; gap: var(--space-2); margin-top: var(--space-1); }
+
+/* ---------- Dialog Desain ulang busana ---------- */
+.busana-dialog-body { display: grid; gap: var(--space-5); }
+.dlg-part { display: grid; gap: var(--space-2); min-width: 0; }
+@media (min-width: 860px) {
+  .dlg-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-5); align-items: start; }
+}
+.dlg-cols > div { display: grid; gap: var(--space-5); min-width: 0; }
+
+/* Acuan yang dikirim: pola .ref-send di dialog Generate, ditambah centang di depan. */
+.acuan-list { display: grid; gap: var(--space-1); }
+.acuan-row { display: grid; grid-template-columns: auto 4.5rem minmax(0, 1fr); gap: var(--space-2) var(--space-3); align-items: center; min-height: var(--target); padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); background: var(--color-surface-raised); cursor: pointer; }
+.acuan-row input { width: 1.125rem; height: 1.125rem; accent-color: var(--color-text); }
+.acuan-row:has(input:disabled) { cursor: default; }
+.acuan-row img { width: 4.5rem; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 3px; background: var(--color-matte); }
+.acuan-text { display: grid; gap: 2px; min-width: 0; font-size: var(--text-md); }
+.acuan-text .meta { overflow-wrap: anywhere; }
+/* Acuan identitas: otomatis dan terkunci, jadi tanpa centang; ikon pin menggantikan kotak centang. */
+.acuan-row.is-locked { cursor: default; }
+.acuan-lock { display: grid; place-items: center; width: 1.125rem; color: var(--color-text-secondary); }
+
+/* Pengingat aturan busana dari gaya proyek. Teksnya dikutip apa adanya dari Pengaturan. */
+.aturan-box { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border-control); border-radius: var(--radius-control); background: var(--color-surface-sunken); }
+.aturan-box blockquote { margin: 0; padding-inline-start: var(--space-3); border-inline-start: 2px solid var(--color-border-control); font-size: var(--text-md); line-height: 1.5; overflow-wrap: anywhere; }
+.aturan-box .ref-state { font-size: var(--text-md); }
+
+/* Pilihan model. Topview belum tersedia (BS6), jadi kotaknya mati dan alasannya ditulis. */
+.engine-list { display: grid; gap: var(--space-2); }
+.engine { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-2); align-items: start; min-height: var(--target); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-control); border-radius: var(--radius-control); cursor: pointer; }
+.engine:has(input:checked) { border-color: var(--color-selected-outline); box-shadow: inset 0 0 0 1px var(--color-selected-outline); }
+.engine.is-off { cursor: not-allowed; }
+.engine.is-off strong { color: var(--color-text-secondary); }
+.engine input { width: 1.125rem; height: 1.125rem; margin-top: 2px; accent-color: var(--color-text); }
+.engine-body { display: grid; gap: 2px; min-width: 0; font-size: var(--text-md); }
+.engine-body strong { font-weight: 700; }
+
+/* ---------- Sebutan @ dengan setelan ---------- */
+/* Sub-pilihan setelan menjorok di bawah karakternya; gambar kecil 16:9 karena gambar setelan berbentuk lembar. */
+.mention-opt.is-sub { padding-inline-start: var(--space-6); }
+.mention-opt.is-sub .setelan-thumb { width: 3.5rem; }
+.mention-sub-sep { color: var(--color-text-secondary); font-weight: 400; }
+.panel-asset-thumb .setelan-thumb { width: 100%; height: 100%; }

@@ -22,6 +22,7 @@ import {
   imageUrl,
   modelForPanel,
   mountAsset,
+  mountOutfit,
   notify,
   openAsset,
   openDialog,
@@ -47,11 +48,17 @@ import {
   PANEL_ASSETS_MAX,
   UPLOAD_MAX_BYTES,
   MAX_FACE_IMAGES,
+  CODEX_REFERENCE_MAX,
+  activeOutfitImage,
   assetUsers,
+  codexMentions,
   faceImagesOf,
   finalPrompt,
   kindLabel,
+  outfitsOf,
   panelMentions,
+  panelOutfits,
+  panelRefStatus,
   referenceImageCount,
   referenceMax,
   referenceNotice,
@@ -60,8 +67,10 @@ import {
   sentFaces,
   uploadProblem,
 } from './aset.js';
-import { parseMentions, unmention } from './mention.js';
+import { outfitMentions, parseMentions, unmention } from './mention.js';
+import { CODEX_MODEL } from './model-groups.js';
 import { AssetClaude } from './claude-view.js';
+import { BusanaSection, busanaLine } from './busana-view.js';
 
 const WIDE = '(min-width: 1240px)';
 const UPLOAD_HINT = `JPG atau PNG, paling besar ${UPLOAD_MAX_BYTES / 1024 / 1024} MB. Gambar pertama jadi gambar utama aset.`;
@@ -99,7 +108,7 @@ function RefAction({ asset, action }) {
 }
 
 /** Galat unggah sebagai judul dan isi pesan (mockup layar 4e sampai 4g). */
-function uploadError(kind, detail) {
+export function uploadError(kind, detail) {
   if (kind === 'type') {
     return {
       title: 'Berkas ini bukan JPG atau PNG.',
@@ -118,7 +127,7 @@ function uploadError(kind, detail) {
   return { title: 'Gambar gagal diunggah.', text: detail, pickAgain: false };
 }
 
-function errorFromApi(err) {
+export function errorFromApi(err) {
   if (err.status === 415) return uploadError('type');
   if (err.status === 413) return uploadError('size');
   return uploadError('upload', err.message);
@@ -184,12 +193,12 @@ function DescriptionField({ id, value, onInput, hint = DESCRIPTION_HINT }) {
   `;
 }
 
-function galleryLabel(scenes, scene, panel) {
+export function galleryLabel(scenes, scene, panel) {
   return `${pad2(scenes.indexOf(scene) + 1)} ${scene.title || 'Tanpa judul'} / ${panel.title || 'Tanpa judul'}`;
 }
 
 /** Kisi gambar Galeri untuk dipilih satu (mockup 4h). */
-function GalleryPicker({ picked, onPick }) {
+export function GalleryPicker({ picked, onPick }) {
   const { project } = useStore();
   const images = allImages();
   if (!images.length) {
@@ -1229,6 +1238,7 @@ function AssetDetail({ asset, state }) {
         ${ref.showLog ? html`<a class="text-link" href=${projectHref('log')}>Buka tab Log</a>` : null}
         ${ref.needsSetup ? html`<a class="button" href=${projectHref('pengaturan')}>Buka Pengaturan</a>` : null}
       </div>
+      ${asset.kind === 'character' ? html`<${BusanaSection} key=${`busana-${asset.id}`} asset=${asset} state=${state} />` : null}
       ${asset.kind === 'character' ? html`<${FaceSection} key=${asset.id} asset=${asset} state=${state} />` : null}
       ${asset.kind === 'character' ? html`<${SuaraAcuan} key=${`suara-${asset.id}`} asset=${asset} />` : null}
       <label class="field">
@@ -1335,6 +1345,7 @@ function AssetCard({ asset, current, state, onPick }) {
           <span class="card-title">${asset.name}</span>
           <span class="asset-desc">${asset.description.trim() || 'Belum ada deskripsi.'}</span>
           ${ref.tone === 'ready' ? null : html`<${RefLine} state=${ref} className="card-ref" />`}
+          ${asset.kind === 'character' ? html`<span class="card-meta">${busanaLine(asset)}</span>` : null}
           <span class="card-meta numeric">${usedText(used)}</span>
         </span>
       </button>
@@ -1602,27 +1613,60 @@ export function PanelAssets({ project, scene, panel }) {
 
   const described = picked.filter((asset) => asset.description.trim()).length;
   const model = modelForPanel(panel);
-  const mentions = panelMentions(project, panel, model);
-  const refMax = referenceMax(model);
+  // Panel Codex: lampiran dihitung tanpa canvas, batas image_gen 5 (kontrak-busana bagian 4, mockup layar 4).
+  const codex = panel.model === CODEX_MODEL ? codexMentions(project, panel) : null;
+  const mentions = codex ? codex.mentions : panelMentions(project, panel, model);
+  const refMax = codex ? CODEX_REFERENCE_MAX : referenceMax(model);
+  const modelName = codex ? 'Codex' : model?.displayName;
   // Sama dengan yang dikirim server: detail wajah di atas batas acuan sudah dibuang.
-  const faces = sentFaces(project, mentions, refMax, panel.prompt);
-  const { prompt, assetChars } = finalPrompt(project, scene, panel, mentions, faces);
-  const canvasId = project.settings.canvasId;
-  const waiting = picked.filter((asset) => ['not-mounted', 'pending', 'no-primary', 'no-faces'].includes(referenceStatus(asset, canvasId)));
-  const over = prompt.length > FINAL_PROMPT_MAX;
+  const faces = codex ? codex.faces : sentFaces(project, mentions, refMax, panel.prompt);
+  const { prompt, assetChars, outfitChars } = finalPrompt(project, scene, panel, mentions, faces);
+  const worn = panelOutfits(project, panel);
+  const waiting = codex
+    ? []
+    : picked.filter((asset) => ['not-mounted', 'pending', 'no-primary', 'no-faces', 'outfit-not-mounted', 'outfit-pending', 'outfit-no-primary'].includes(panelRefStatus(project, panel, asset)));
+  const noImage = picked.filter((asset) => worn.has(asset.id) && !activeOutfitImage(worn.get(asset.id).outfit));
+  // Batas 4000 karakter hanya untuk Topview.
+  const over = !codex && prompt.length > FINAL_PROMPT_MAX;
   const mentioned = new Set(parseMentions(panel.prompt));
+  const tokens = new Map(outfitMentions(panel.prompt).map((item) => [item.assetId, item.outfitId]));
   const refCount = mentions.size + [...faces.values()].reduce((sum, n) => sum + n, 0);
+  const wornSent = [...mentions.keys()].filter((id) => worn.has(id)).length;
+  // Pengingat setelan hanya bila proyek sudah memakai Busana, supaya proyek tanpa setelan tidak diganggu.
+  const bareCharacters = picked.filter((asset) => asset.kind === 'character' && !worn.has(asset.id));
+  const usesBusana = assets.some((asset) => outfitsOf(asset).length);
   // Aset yang masih disebut dilepas bersama sebutannya, yang berubah jadi nama biasa (kontrak bagian 3).
   const release = (asset) =>
     editPanel(panel.id, {
       ...(mentioned.has(asset.id) ? { prompt: unmention(panel.prompt, asset.id, asset.name) } : {}),
       assetIds: panel.assetIds.filter((id) => id !== asset.id),
     });
+  // Kalimat per karakter, sama dengan dialog Generate (mockup busana catatan no. 11).
   const readyLine = (asset) => {
     const sent = faces.get(asset.id);
     const cut = faceImagesOf(asset).length - sent;
+    const outfit = worn.get(asset.id)?.outfit;
+    if (outfit) {
+      return { tone: 'ready', short: `${asset.name}: setelan ${outfit.name}${sent ? ` + ${sent} detail wajah` : ''}${cut ? `, ${cut} detail wajah tidak ikut` : ''}` };
+    }
     const short = sent ? `Gambar utama dan ${sent} detail wajah dikirim sebagai acuan` : 'Gambar dikirim sebagai acuan';
     return { tone: 'ready', short: cut ? `${short}, ${cut} detail wajah tidak ikut karena batas acuan` : short };
+  };
+  const lineOf = (asset) => {
+    if (mentions.has(asset.id)) return readyLine(asset);
+    const outfit = worn.get(asset.id)?.outfit;
+    if (outfit && !activeOutfitImage(outfit)) return { tone: 'info', short: `Setelan ${outfit.name} belum punya gambar, jadi Generate ditahan. Buat gambarnya di tab Aset, bagian Busana.` };
+    if (outfit && !codex) {
+      const status = panelRefStatus(project, panel, asset);
+      if (status.startsWith('outfit-')) return { tone: 'info', short: `Setelan ${outfit.name} belum siap di canvas Topview. Pasang ke canvas di tab Aset, bagian Busana; Codex tidak butuh canvas.` };
+    }
+    return refState(asset, refContext(state, asset));
+  };
+  const viaText = (asset) => {
+    if (!mentioned.has(asset.id)) return 'Dari Pilih aset, tidak disebut di prompt';
+    const outfit = worn.get(asset.id)?.outfit;
+    const pinned = tokens.has(asset.id) ? asset.outfits?.find((item) => item.id === tokens.get(asset.id)) : null;
+    return `Disebut di prompt: @${asset.name}${pinned ? ` · ${pinned.name}` : ''}${outfit && !pinned ? ', ikut setelan utama' : ''}`;
   };
 
   return html`
@@ -1635,13 +1679,16 @@ export function PanelAssets({ project, scene, panel }) {
         ${picked.map(
           (asset) => html`
             <li class="panel-asset" key=${asset.id}>
-              <${AssetThumb} asset=${asset} />
+              ${worn.get(asset.id) && activeOutfitImage(worn.get(asset.id).outfit)
+                ? html`<span class="panel-asset-thumb"><span class="setelan-thumb"><img src=${assetImageUrl(activeOutfitImage(worn.get(asset.id).outfit))} alt="" loading="lazy" /></span></span>`
+                : html`<${AssetThumb} asset=${asset} />`}
               <span class="panel-asset-text">
-                <span class="panel-asset-name">${asset.name} <span class="meta">${kindLabel(asset.kind)}</span></span>
-                <${RefLine} state=${mentions.has(asset.id) ? readyLine(asset) : refState(asset, refContext(state, asset))} />
-                <span class="panel-asset-via">
-                  ${mentioned.has(asset.id) ? `Disebut di prompt: @${asset.name}` : 'Dari Pilih aset, tidak disebut di prompt'}
+                <span class="panel-asset-name">
+                  ${asset.name}${worn.get(asset.id) ? html` <span class="mention-sub-sep">·</span> ${worn.get(asset.id).outfit.name}` : null}
+                  ${' '}<span class="meta">${kindLabel(asset.kind)}</span>
                 </span>
+                <${RefLine} state=${lineOf(asset)} />
+                <span class="panel-asset-via">${viaText(asset)}</span>
               </span>
               <button
                 type="button"
@@ -1662,11 +1709,23 @@ export function PanelAssets({ project, scene, panel }) {
               <span>Gambar acuan untuk Generate</span>
               <strong>${refCount} dari ${refMax}</strong>
               <span class="meta">
-                Batas ${model.displayName} di Topview. Gambar utama dan detail wajah dihitung satu per satu.
+                ${codex ? 'Batas image_gen Codex (uji 25 Nov).' : `Batas ${modelName} di Topview.`}
+                ${wornSent ? ' Gambar setelan, gambar utama, dan detail wajah dihitung satu per satu.' : ' Gambar utama dan detail wajah dihitung satu per satu.'}
               </span>
             </div>
-            <${ReferenceNotice} notice=${referenceNotice(model.displayName, referenceImageCount(project, mentions), mentions.size, refMax)} />
+            <${ReferenceNotice} notice=${referenceNotice(modelName, referenceImageCount(project, mentions), mentions.size, refMax, wornSent)} />
           `
+        : null}
+      ${noImage.length
+        ? html`<p class="message message-error" role="alert">
+            Setelan ${noImage.map((asset) => `${asset.name} · ${worn.get(asset.id).outfit.name}`).join(', ')} belum punya gambar, jadi Generate ditahan. Buat
+            atau unggah gambarnya di tab Aset, bagian Busana, atau sebut karakternya tanpa setelan.
+          </p>`
+        : null}
+      ${bareCharacters.length && usesBusana
+        ? html`<${RefLine}
+            state=${{ tone: 'info', short: `${bareCharacters.map((asset) => asset.name).join(', ')} belum punya setelan bergambar. Buat di tab Aset, bagian Busana, supaya busananya sama di semua panel.` }}
+          />`
         : null}
       <div class="button-row">
         <button type="button" class="button" onClick=${() => pickAssets(panel.id)}><${Icon} name="stack" />Pilih aset</button>
@@ -1677,7 +1736,7 @@ export function PanelAssets({ project, scene, panel }) {
             ? `${refCount} gambar acuan dan deskripsi ${described} aset ikut terkirim saat Generate.`
             : `Deskripsi ${described} aset ikut terkirim saat Generate.`,
           picked.length > described ? `${picked.length - described} aset belum punya deskripsi.` : '',
-          !mentions.size && model && picked.some((asset) => referenceStatus(asset, canvasId) === 'ready')
+          !codex && !mentions.size && model && picked.some((asset) => panelRefStatus(project, panel, asset) === 'ready')
             ? `${model.displayName} tidak menerima gambar acuan, jadi gambar aset tidak ikut terkirim.`
             : '',
           waiting.length
@@ -1694,9 +1753,9 @@ export function PanelAssets({ project, scene, panel }) {
       ${over
         ? html`
             <p class="message message-error" role="alert">
-              Prompt akhir ${prompt.length} karakter, batas Topview ${FINAL_PROMPT_MAX}. Deskripsi aset menyumbang
-              ${' '}${assetChars} karakter. Pendekkan prompt panel, gaya visual, atau deskripsi aset, atau kurangi aset di
-              panel ini.
+              ${outfitChars
+                ? `Prompt akhir ${prompt.length} karakter, batas Topview ${FINAL_PROMPT_MAX}. Deskripsi aset menyumbang ${assetChars - outfitChars} karakter, deskripsi setelan ${outfitChars}. Pendekkan prompt panel, gaya visual, deskripsi aset atau setelan, atau kurangi aset di panel ini.`
+                : `Prompt akhir ${prompt.length} karakter, batas Topview ${FINAL_PROMPT_MAX}. Deskripsi aset menyumbang ${assetChars} karakter. Pendekkan prompt panel, gaya visual, atau deskripsi aset, atau kurangi aset di panel ini.`}
             </p>
           `
         : null}
@@ -1720,11 +1779,12 @@ export function GenerateAssets({ item, onChanged }) {
   const textOnly = new Map((item.textOnlyAssets || []).map((entry) => [entry.assetId, entry]));
   const issues = new Map((item.referenceIssues || []).map((entry) => [entry.assetId, entry]));
 
-  const mount = async (assetId) => {
+  // `outfitId`: kartu setelan yang belum siap (kontrak-busana 4); selain itu kartu aset.
+  const mount = async (assetId, outfitId = null) => {
     setMounting(assetId);
     setError(null);
     try {
-      await mountAsset(assetId);
+      await (outfitId ? mountOutfit(assetId, outfitId) : mountAsset(assetId));
       onChanged();
     } catch (err) {
       setError(err.message);
@@ -1741,6 +1801,8 @@ export function GenerateAssets({ item, onChanged }) {
   const line = (entry) => {
     if (sent.has(entry.id)) {
       const faces = faceCount.get(entry.id);
+      const outfit = item.references.find((ref) => ref.assetId === entry.id)?.outfitName;
+      if (outfit) return { text: `Setelan ${outfit}${faces ? ` + ${faces} detail wajah` : ', detail wajah tidak ikut'}, deskripsi` };
       return { text: faces ? `Gambar utama dan ${faces} detail wajah, deskripsi` : 'Gambar acuan dan deskripsi' };
     }
     if (item.withoutReferences) return { text: 'Deskripsi saja: dikirim tanpa acuan atas pilihanmu' };
@@ -1764,12 +1826,12 @@ export function GenerateAssets({ item, onChanged }) {
           </div>
         `
       : null}
-    <${ReferenceNotice} notice=${referenceNotice(item.modelName, inputCount + (item.droppedFaces || 0), sent.size, max)} />
+    <${ReferenceNotice} notice=${referenceNotice(item.modelName, inputCount + (item.droppedFaces || 0), sent.size, max, item.references.filter((ref) => ref.outfitId).length)} />
     <ul class="ref-send" aria-label=${`Aset panel ${item.panelTitle}`}>
       ${item.assets.map((entry) => {
         const asset = findAsset(entry.id);
         const { text, issue } = line(entry);
-        const canMount = issue && ['not-mounted', 'no-primary', 'no-faces'].includes(issue.code) && !item.withoutReferences;
+        const canMount = issue && ['not-mounted', 'no-primary', 'no-faces', 'outfit-not-mounted', 'outfit-no-primary'].includes(issue.code) && !item.withoutReferences;
         // Hanya detail wajah yang ikut dikirim; sisanya dibuang server karena batas acuan.
         const faces = sent.has(entry.id) && asset ? faceImagesOf(asset).slice(0, faceCount.get(entry.id)) : [];
         return html`
@@ -1790,7 +1852,7 @@ export function GenerateAssets({ item, onChanged }) {
               ${canMount
                 ? html`
                     <span class="button-row">
-                      <button type="button" class="button" disabled=${Boolean(mounting)} onClick=${() => mount(entry.id)}>
+                      <button type="button" class="button" disabled=${Boolean(mounting)} onClick=${() => mount(entry.id, issue.code.startsWith('outfit-') ? issue.outfitId : null)}>
                         ${mounting === entry.id ? 'Memasang…' : 'Pasang ke canvas'}
                       </button>
                     </span>

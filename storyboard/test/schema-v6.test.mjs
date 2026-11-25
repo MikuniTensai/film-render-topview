@@ -65,12 +65,12 @@ before(async () => {
 
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
-// Versi terbaru 7 (schema-v7.test.mjs); field versi 6 tetap diperiksa di sini.
+// Versi terbaru 8 (schema-v8.test.mjs); field versi 6 tetap diperiksa di sini.
 test('versi 5 naik ke terbaru: faceImages [] di tiap aset, field lain utuh, salinan project.v5.json', () => {
   const project = store.getProject(V5_ID);
   assert.equal(project.version, store.PROJECT_VERSION);
   assert.deepEqual(project.assets[0].faceImages, []);
-  const { faceImages, voice, ...rest } = project.assets[0];
+  const { faceImages, voice, outfits, mainOutfitId, ...rest } = project.assets[0];
   assert.deepEqual(rest, assetV5);
   assert.deepEqual(project.scenes[0].panels[0].assetIds, ['as_aaaaaaaaaaaa']);
   assert.equal(project.scenes[0].panels[0].prompt, 'Rina menari.');

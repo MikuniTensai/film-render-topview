@@ -20,6 +20,11 @@ import {
   composePrompt,
   faceNodeIds,
   findFreeSlot,
+  outfitCountText,
+  outfitFields,
+  outfitIdsOf,
+  outfitStatus,
+  panelOutfits,
   referenceInputs,
   referenceStatus,
   resolveParameters,
@@ -28,7 +33,7 @@ import {
 } from './plan.mjs';
 import { refreshProjection } from './asset-topview.mjs';
 import { learnReferenceLimit, referenceLimit } from './reference-limits.mjs';
-import { cancelCodex, enqueueCodex, failInterruptedCodex, isCodexPanel, planCodex } from './codex-image.mjs';
+import { cancelCodex, enqueueCodex, failInterruptedCodex, failInterruptedOutfits, isCodexPanel, planCodex } from './codex-image.mjs';
 
 const POLL_TIMEOUT = 15 * 60_000;
 const POLL_MAX_FAILURES = 5;
@@ -54,23 +59,33 @@ const ISSUE_MESSAGE = {
   pending: 'menunggu Topview selesai memproses kartunya. Coba lagi sebentar, atau kirim tanpa acuan.',
   'no-faces': 'punya detail wajah yang belum dikirim ke canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
 };
+// Kalimat sesudah `Setelan "<setelan>" milik <nama>` (kontrak-busana.md bagian 4).
+const OUTFIT_ISSUE = {
+  'outfit-not-mounted': 'belum dipasang ke canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
+  'outfit-pending': 'menunggu Topview selesai memproses kartunya. Coba lagi sebentar, atau kirim tanpa acuan.',
+  'outfit-no-primary': 'gambarnya belum dikirim ke kartu di canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
+  'outfit-no-image': 'belum punya gambar. Buat atau unggah gambarnya, atau sebut karakternya tanpa setelan.',
+};
 
 /**
  * Aset panel dipilah: acuan yang siap dikirim, aset teks saja, dan aset yang
- * seharusnya jadi acuan tapi belum siap (kontrak-aset.md bagian 7.4).
+ * seharusnya jadi acuan tapi belum siap (kontrak-aset.md bagian 7.4). Karakter
+ * bersetelan memakai kartu setelan; detail wajahnya tetap dari kartu aset.
  */
-function sortAssets(project, panel, canvasId) {
+function sortAssets(project, panel, canvasId, outfits) {
   const references = [];
   const textOnly = [];
   const issues = [];
   for (const id of panel.assetIds) {
     const asset = project.assets.find((item) => item.id === id);
-    const status = referenceStatus(asset, canvasId);
-    const label = { assetId: asset.id, name: asset.name, kind: asset.kind };
+    const worn = outfits.get(id);
+    const status = worn ? outfitStatus(asset, worn.outfit, canvasId) : referenceStatus(asset, canvasId);
+    const label = { assetId: asset.id, name: asset.name, kind: asset.kind, ...outfitFields(worn) };
     if (status === 'ready') {
-      const mapping = asset.topview[canvasId];
-      references.push({ ...label, nodeId: mapping.nodeId, shortCode: mapping.shortCode, faceNodeIds: faceNodeIds(asset, mapping) });
+      const mapping = (worn ? worn.outfit : asset).topview[canvasId];
+      references.push({ ...label, nodeId: mapping.nodeId, shortCode: mapping.shortCode, faceNodeIds: faceNodeIds(asset, asset.topview[canvasId]) });
     } else if (TEXT_ONLY_REASON[status]) textOnly.push({ ...label, code: status, reason: TEXT_ONLY_REASON[status] });
+    else if (OUTFIT_ISSUE[status]) issues.push({ ...label, code: status, message: `Setelan "${worn.outfit.name}" milik ${asset.name} ${OUTFIT_ISSUE[status]}` });
     else issues.push({ ...label, code: status, message: `Aset "${asset.name}" ${ISSUE_MESSAGE[status]}` });
   }
   return { references, textOnly, issues };
@@ -90,7 +105,8 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
   const assets = panel.assetIds
     .map((id) => project.assets.find((asset) => asset.id === id))
     .map(({ id, kind, name }) => ({ id, kind, name }));
-  const sorted = sortAssets(project, panel, canvasId);
+  const outfits = panelOutfits(project, panel);
+  const sorted = sortAssets(project, panel, canvasId, outfits);
   const wantsReferences = sorted.references.length + sorted.issues.length > 0;
   const base = {
     panelId,
@@ -107,11 +123,11 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
 
   if (!capability) {
     const where = modelSource === 'panel' ? 'Pilih model lain di panel ini.' : 'Pilih model lain di Pengaturan.';
-    const prompt = composePrompt(project, scene, panel);
+    const prompt = composePrompt(project, scene, panel, null, null, outfits);
     return {
       ...base,
       prompt,
-      assetChars: assetCharCount(project, panel),
+      assetChars: assetCharCount(project, panel, null, null, outfits),
       modelName: modelId,
       taskType: null,
       references: [],
@@ -140,7 +156,7 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
       if (references.length > role.max) {
         const faces = droppedFaces ? ' tanpa detail wajah' : '';
         problems.push(
-          `Panel ini punya ${references.length} acuan gambar${faces}, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.`,
+          `Panel ini punya ${references.length} acuan gambar${outfitCountText(references)}${faces}, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.`,
         );
       }
     }
@@ -150,14 +166,15 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
   const task = capability.tasks[taskType];
   const mentions = new Map(references.map((item) => [item.assetId, item.shortCode]));
   const faces = new Map(references.map((item) => [item.assetId, item.faceNodeIds.length]));
-  const prompt = composePrompt(project, scene, panel, mentions, faces);
-  const assetChars = assetCharCount(project, panel, mentions, faces);
+  const prompt = composePrompt(project, scene, panel, mentions, faces, outfits);
+  const assetChars = assetCharCount(project, panel, mentions, faces, outfits);
+  const outfitChars = outfits.size ? assetChars - assetCharCount(project, panel, mentions, faces) : 0;
   const inputs = referenceInputs(references);
 
   let resolved = { parameters: {}, notes: [], problems: [] };
   if (task) resolved = resolveParameters({ displayName: capability.displayName, ...task }, project.settings, panel);
   else problems.push(`${capability.displayName} tidak bisa membuat gambar tanpa acuan. Pilih model lain.`);
-  const promptProblem = validatePrompt(panel, prompt, assetChars);
+  const promptProblem = validatePrompt(panel, prompt, assetChars, outfitChars);
   if (promptProblem) problems.push(promptProblem);
   if (hasActiveJob(panel)) problems.push('Panel ini masih membuat gambar.');
   return {
@@ -314,6 +331,7 @@ export async function enqueueGeneration(projectId, panelIds, { withoutReferences
       prompt: plan.prompt,
       inputs: plan.inputs,
       assetIds: plan.assets.map((asset) => asset.id),
+      outfitIds: outfitIdsOf(project, findPanel(projectId, plan.panelId).panel),
       costEstimate,
     });
     queue.push(plan.panelId);
@@ -536,6 +554,7 @@ async function download(panelId, runningJob) {
       parameters: job.parameters,
       prompt: job.prompt,
       assetIds: job.assetIds || [],
+      outfitIds: job.outfitIds ?? {},
       referenceNodeIds: (job.inputs || []).map((input) => input.source.nodeId),
       canvasId: job.canvasId,
       nodeId: job.nodeId,
@@ -586,6 +605,7 @@ export function resumeJob(projectId, panelId) {
 export function resumeRunningJobs() {
   let count = 0;
   for (const project of allProjects()) {
+    failInterruptedOutfits(project);
     for (const scene of project.scenes) {
       for (const panel of scene.panels) {
         const job = panel.job;

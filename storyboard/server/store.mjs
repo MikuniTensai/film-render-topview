@@ -20,7 +20,7 @@ import {
 } from './config.mjs';
 import { buildGreatToGrowContent } from './seed.mjs';
 import { emit, log } from './bus.mjs';
-import { mentionToken, parseMentions } from './plan.mjs';
+import { MENTION_PATTERN, mentionToken, outfitMentions, outfitToken, parseMentions } from './plan.mjs';
 import { ALL_SINGERS, lyricsFingerprint } from './lyrics.mjs';
 
 export function newId(prefix) {
@@ -59,7 +59,7 @@ export class UploadError extends Error {
   }
 }
 
-export const PROJECT_VERSION = 7;
+export const PROJECT_VERSION = 8;
 
 /** Bagian Musik proyek yang masih kosong (skema versi 7, docs/kontrak-musik.md bagian 1). */
 const emptyMusic = () => ({
@@ -165,6 +165,11 @@ function upgradeProject(project, id, file) {
   // Versi 7 (kontrak-musik.md): musik proyek dan suara acuan aset. scene.lyrics tidak disentuh.
   project.music ??= emptyMusic();
   for (const asset of project.assets) asset.voice ??= null;
+  // Versi 8 (kontrak-busana.md): setelan aset Karakter.
+  for (const asset of project.assets) {
+    asset.outfits ??= [];
+    asset.mainOutfitId ??= null;
+  }
   for (const scene of project.scenes) normalizeScene(scene);
   return true;
 }
@@ -795,6 +800,7 @@ function panelAssetIds(project, panel, patch, fields) {
   const after = 'prompt' in fields ? parseMentions(fields.prompt) : before;
   const unknown = after.filter((id) => !project.assets.some((asset) => asset.id === id));
   if (unknown.length) throw new InputError(`Prompt menyebut aset yang tidak ada di proyek ini: ${unknown.join(', ')}.`);
+  if ('prompt' in fields) checkOutfitMentions(project, panel.prompt, fields.prompt);
   if (!explicit && !('prompt' in fields)) return null;
   if (explicit && !('prompt' in fields)) {
     const kept = after.filter((id) => !explicit.includes(id)).map((id) => project.assets.find((asset) => asset.id === id).name);
@@ -804,6 +810,26 @@ function panelAssetIds(project, panel, patch, fields) {
   for (const id of after) if (!next.includes(id)) next.push(id);
   if (next.length > MAX_PANEL_ASSETS) throw new InputError(`Maksimal ${MAX_PANEL_ASSETS} aset per panel.`);
   return next;
+}
+
+/**
+ * Token setelan di prompt (kontrak-busana.md 2.1): setelannya ada di aset itu, satu karakter satu setelan per panel,
+ * dan setelan yang baru disebut sudah bergambar. Token lama yang versinya kemudian dihapus tidak menahan simpan
+ * (ketikan lain di prompt itu tetap tersimpan); generate yang menahannya (status `outfit-no-image`).
+ */
+function checkOutfitMentions(project, beforePrompt, prompt) {
+  const existing = new Set(outfitMentions(beforePrompt).map((item) => item.outfitId));
+  const chosen = new Map();
+  for (const { assetId, outfitId } of outfitMentions(prompt)) {
+    const asset = project.assets.find((item) => item.id === assetId);
+    const outfit = asset.outfits.find((item) => item.id === outfitId);
+    if (!outfit) throw new InputError(`Prompt menyebut setelan yang tidak ada di aset ${asset.name}.`);
+    if (!outfit.activeImageId && !existing.has(outfitId)) {
+      throw new InputError(`Setelan "${outfit.name}" milik ${asset.name} belum punya gambar. Buat atau unggah gambarnya dulu.`);
+    }
+    if (chosen.has(assetId) && chosen.get(assetId) !== outfitId) throw new InputError(`${asset.name} disebut dengan dua setelan di panel ini. Pilih satu.`);
+    chosen.set(assetId, outfitId);
+  }
 }
 
 function checkImageRoom(asset) {
@@ -817,12 +843,20 @@ function pushAssetImage(asset, image) {
 
 /** Gambar panel disalin (bukan dipindah), jadi aset tetap utuh bila gambar panelnya dihapus. */
 async function copyPanelImage(project, asset, from) {
+  pushAssetImage(asset, await copyPanelImageFile(project, from));
+}
+
+/** `pngJpegOnly`: gambar setelan dipasang ke kartu Topview, yang tidak menerima WebP. */
+async function copyPanelImageFile(project, from, { pngJpegOnly = false } = {}) {
   checkObject(from, 'fromImage');
   const { panel } = findPanel(project.id, from.panelId);
   const image = panel.images.find((item) => item.id === from.imageId);
   if (!image) throw new NotFoundError('Gambar');
   const extension = path.extname(image.file).slice(1).toLowerCase();
   if (!EXTENSION_MIME[extension]) throw new InputError('Berkas gambar panel ini bukan PNG, JPEG, atau WebP.');
+  if (pngJpegOnly && extension === 'webp') {
+    throw new UploadError(415, 'Gambar setelan harus PNG atau JPEG (batas unggah Topview). Gambar panel ini WebP.');
+  }
   const id = newId('ai');
   const file = `${id}.${extension}`;
   const target = path.join(assetsDir(project.id), file);
@@ -834,7 +868,7 @@ async function copyPanelImage(project, asset, from) {
     throw err;
   }
   const { size } = await fsp.stat(target);
-  pushAssetImage(asset, {
+  return {
     id,
     file,
     mime: EXTENSION_MIME[extension],
@@ -842,7 +876,7 @@ async function copyPanelImage(project, asset, from) {
     source: 'panel',
     from: { panelId: panel.id, imageId: image.id },
     originalName: null,
-  });
+  };
 }
 
 /** Membuat aset. `fromImage: { panelId, imageId }` sekaligus menyalin gambar panel ("Jadikan aset"). */
@@ -863,6 +897,8 @@ export async function createAsset(projectId, input) {
     activeImageId: null,
     faceImages: [],
     voice: null,
+    outfits: [],
+    mainOutfitId: null,
     job: null,
     draft: null,
     topview: {},
@@ -892,26 +928,28 @@ export function updateAsset(projectId, assetId, patch) {
 export async function deleteAsset(projectId, assetId, { confirm = false } = {}) {
   const { project, asset } = findAsset(projectId, assetId);
   if (asset.job && asset.job.status !== 'failed') throw new InputError('Aset ini sedang membuat gambar. Tunggu sampai selesai.');
-  const token = mentionToken(assetId);
+  if (asset.outfits.some(hasActiveJob)) throw new InputError('Setelan aset ini sedang dibuat ulang. Tunggu sampai selesai, atau batalkan.');
+  const mentioned = (panel) => parseMentions(panel.prompt).includes(assetId);
   const users = project.scenes.flatMap((scene) =>
     scene.panels
-      .filter((panel) => panel.assetIds.includes(assetId) || (panel.prompt || '').includes(token))
+      .filter((panel) => panel.assetIds.includes(assetId) || mentioned(panel))
       .map((panel) => ({ sceneId: scene.id, panelId: panel.id, sceneTitle: scene.title, panelTitle: panel.title })),
   );
   if (users.length && !confirm) {
     throw new ConflictError('asset-in-use', 'Aset ini dipakai di panel. Hapus lagi dengan konfirmasi untuk melepasnya dari panel itu.', { panels: users });
   }
-  // Sebutan @ aset yang dihapus menjadi nama aset biasa, supaya kalimat prompt tetap utuh.
+  // Sebutan @ aset yang dihapus, dengan atau tanpa setelan, menjadi nama aset biasa supaya kalimat prompt tetap utuh.
   const rewrittenPrompts = [];
   for (const scene of project.scenes) {
     for (const panel of scene.panels) {
       panel.assetIds = panel.assetIds.filter((id) => id !== assetId);
-      if (!(panel.prompt || '').includes(token)) continue;
-      panel.prompt = panel.prompt.split(token).join(asset.name);
+      if (!mentioned(panel)) continue;
+      panel.prompt = panel.prompt.replace(MENTION_PATTERN, (token, id) => (id === assetId ? asset.name : token));
       rewrittenPrompts.push({ panelId: panel.id, prompt: panel.prompt });
     }
   }
-  await trashImages(project, [...asset.images, ...asset.faceImages, ...(asset.voice?.audio ? [asset.voice.audio] : [])], assetsDir(project.id));
+  const outfitImages = asset.outfits.flatMap((outfit) => outfit.images);
+  await trashImages(project, [...asset.images, ...asset.faceImages, ...outfitImages, ...(asset.voice?.audio ? [asset.voice.audio] : [])], assetsDir(project.id));
   project.assets = project.assets.filter((item) => item.id !== assetId);
   const lipSyncSceneIds = project.scenes.filter((scene) => scene.lipSync[assetId]).map((scene) => scene.id);
   const sections = detachSinger(project, assetId);
@@ -1033,6 +1071,213 @@ export async function deleteAssetImage(projectId, assetId, imageId) {
 export function setAssetTopview(projectId, assetId, canvasId, patch) {
   const { project, asset } = findAsset(projectId, assetId);
   asset.topview[canvasId] = { ...asset.topview[canvasId], ...patch, syncedAt: new Date().toISOString() };
+  return assetChanged(project, asset);
+}
+
+// ---------- Busana aset Karakter (skema versi 8, docs/kontrak-busana.md) ----------
+
+export const OUTFIT_LIMITS = { name: 60, description: 600 };
+// 6 setelan: menu @ untuk 5 member tetap pendek (RENCANA-BUSANA bagian 4).
+export const MAX_OUTFITS = 6;
+export const MAX_OUTFIT_IMAGES = 8;
+const OUTFIT_FIELDS = ['name', 'description', 'activeImageId'];
+
+function findOutfitAsset(projectId, assetId) {
+  const found = findAsset(projectId, assetId);
+  if (found.asset.kind !== 'character') throw new InputError('Setelan hanya untuk aset Karakter.');
+  return found;
+}
+
+export function findOutfit(projectId, assetId, outfitId) {
+  const found = findOutfitAsset(projectId, assetId);
+  const outfit = found.asset.outfits.find((item) => item.id === outfitId);
+  if (!outfit) throw new NotFoundError('Setelan');
+  return { ...found, outfit };
+}
+
+/** Mencari setelan di semua proyek. Dipakai antrean Codex, yang hanya memegang id setelan. */
+export function locateOutfit(outfitId) {
+  for (const project of projects.values()) {
+    for (const asset of project.assets) {
+      const outfit = asset.outfits.find((item) => item.id === outfitId);
+      if (outfit) return { project, asset, outfit };
+    }
+  }
+  throw new NotFoundError('Setelan');
+}
+
+function checkOutfitFields(asset, input, self = null) {
+  checkObject(input, 'setelan');
+  const allowed = self ? OUTFIT_FIELDS : ['name', 'description'];
+  const extra = Object.keys(input).filter((key) => !allowed.includes(key));
+  if (extra.length) throw new InputError(`Isian setelan tidak dikenal: ${extra.join(', ')}.`);
+  const out = {};
+  if ('name' in input) {
+    const name = checkText(typeof input.name === 'string' ? input.name.trim() : input.name, 'name', OUTFIT_LIMITS.name, { required: true });
+    if (asset.outfits.some((item) => item !== self && item.name.toLowerCase() === name.toLowerCase())) {
+      throw new InputError(`${asset.name} sudah punya setelan bernama "${name}".`);
+    }
+    out.name = name;
+  }
+  if ('description' in input) out.description = checkText(input.description, 'description', OUTFIT_LIMITS.description);
+  return out;
+}
+
+// Perubahan setelan dikirim lewat event aset yang sudah ada (kontrak-busana.md bagian 3).
+function outfitChanged(project, asset, outfit) {
+  outfit.updatedAt = new Date().toISOString();
+  return assetChanged(project, asset);
+}
+
+const panelsOf = (project) => project.scenes.flatMap((scene) => scene.panels.map((panel) => ({ scene, panel })));
+const panelRef = ({ scene, panel }) => ({ sceneId: scene.id, panelId: panel.id, sceneTitle: scene.title, panelTitle: panel.title });
+
+/** Panel yang akan memakai setelan utama aset ini di generate berikutnya: memilih asetnya tanpa setelan khusus. */
+function panelsFollowingMain(project, asset) {
+  return panelsOf(project)
+    .filter(({ panel }) => panel.assetIds.includes(asset.id) && !(panel.prompt || '').includes(`@{${asset.id}/`))
+    .map(panelRef);
+}
+
+export function createOutfit(projectId, assetId, input) {
+  const { project, asset } = findOutfitAsset(projectId, assetId);
+  const fields = checkOutfitFields(asset, input);
+  if (fields.name === undefined) throw new InputError('Nama setelan wajib diisi.');
+  if (asset.outfits.length >= MAX_OUTFITS) throw new InputError(`Maksimal ${MAX_OUTFITS} setelan per karakter.`);
+  const now = new Date().toISOString();
+  asset.outfits.push({
+    id: newId('os'),
+    name: fields.name,
+    description: fields.description ?? '',
+    images: [],
+    activeImageId: null,
+    job: null,
+    topview: {},
+    createdAt: now,
+    updatedAt: now,
+  });
+  log('info', `Setelan "${fields.name}" dibuat untuk ${asset.name}.`, { projectId });
+  return outfitChanged(project, asset, asset.outfits.at(-1));
+}
+
+export function updateOutfit(projectId, assetId, outfitId, patch) {
+  const { project, asset, outfit } = findOutfit(projectId, assetId, outfitId);
+  const fields = checkOutfitFields(asset, patch, outfit);
+  if ('activeImageId' in patch && !outfit.images.some((image) => image.id === patch.activeImageId)) throw new NotFoundError('Versi setelan');
+  Object.assign(outfit, fields);
+  if ('activeImageId' in patch) outfit.activeImageId = patch.activeImageId;
+  // Judul dan deskripsi kartu setelan di canvas diperbarui saat dipasang lagi.
+  if ('name' in fields || 'description' in fields) markOutfitCardsStale(outfit);
+  return outfitChanged(project, asset, outfit);
+}
+
+function markOutfitCardsStale(outfit) {
+  for (const mapping of Object.values(outfit.topview)) if (mapping.nodeId) mapping.textStale = true;
+}
+
+/** Setelan utama (`null` = tanpa setelan). Balasan menyebut panel yang akan memakainya di generate berikutnya. */
+export function setMainOutfit(projectId, assetId, outfitId) {
+  const { project, asset } = findOutfitAsset(projectId, assetId);
+  if (outfitId !== null) {
+    const outfit = asset.outfits.find((item) => item.id === outfitId);
+    if (!outfit) throw new NotFoundError('Setelan');
+    if (!outfit.activeImageId) throw new InputError(`Setelan "${outfit.name}" belum punya gambar, jadi belum bisa jadi setelan utama.`);
+  }
+  asset.mainOutfitId = outfitId;
+  assetChanged(project, asset);
+  return { asset, followingPanels: panelsFollowingMain(project, asset) };
+}
+
+/**
+ * Hapus setelan. Yang disebut panel butuh `confirm`; sebutannya menjadi karakter dengan setelan utama, supaya prompt
+ * tidak kehilangan karakternya. Berkas versi ke trash; kartu di canvas tidak dihapus (KA2).
+ */
+export async function deleteOutfit(projectId, assetId, outfitId, { confirm = false } = {}) {
+  const { project, asset, outfit } = findOutfit(projectId, assetId, outfitId);
+  if (hasActiveJob(outfit)) throw new InputError('Setelan ini sedang dibuat ulang. Tunggu sampai selesai, atau batalkan.');
+  const token = outfitToken(asset.id, outfit.id);
+  const users = panelsOf(project).filter(({ panel }) => (panel.prompt || '').includes(token));
+  if (users.length && !confirm) {
+    throw new ConflictError('outfit-in-use', 'Setelan ini disebut di panel. Hapus lagi dengan konfirmasi; sebutannya berubah menjadi karakter dengan setelan utama.', {
+      panels: users.map(panelRef),
+    });
+  }
+  const rewrittenPrompts = users.map(({ panel }) => {
+    panel.prompt = panel.prompt.split(token).join(mentionToken(asset.id));
+    return { panelId: panel.id, prompt: panel.prompt };
+  });
+  await trashImages(project, outfit.images, assetsDir(project.id));
+  asset.outfits = asset.outfits.filter((item) => item.id !== outfitId);
+  if (asset.mainOutfitId === outfitId) asset.mainOutfitId = asset.outfits.find((item) => item.activeImageId)?.id ?? null;
+  asset.updatedAt = new Date().toISOString();
+  save(project);
+  emit('asset', { projectId, id: asset.id, asset, rewrittenPrompts });
+  log('info', `Setelan "${outfit.name}" milik ${asset.name} dihapus.`, { projectId });
+  return { rewrittenPrompts };
+}
+
+// Job desain ulang yang aktif memesan satu tempat, supaya hasil Codex yang sudah jadi tidak dibuang karena versi penuh.
+function checkOutfitImageRoom(outfit) {
+  if (outfit.images.length + (hasActiveJob(outfit) ? 1 : 0) >= MAX_OUTFIT_IMAGES) {
+    throw new InputError(`Maksimal ${MAX_OUTFIT_IMAGES} versi per setelan. Hapus versi yang tidak dipakai dulu.`);
+  }
+}
+
+/** Versi pertama otomatis aktif; setelan pertama yang bergambar otomatis jadi setelan utama. */
+function pushOutfitImage(asset, outfit, image) {
+  outfit.images.push({ model: null, inputs: [], ...image, createdAt: new Date().toISOString() });
+  outfit.activeImageId ??= image.id;
+  asset.mainOutfitId ??= outfit.id;
+}
+
+export async function addOutfitUpload(projectId, assetId, outfitId, bytes, originalName) {
+  const { project, asset, outfit } = findOutfit(projectId, assetId, outfitId);
+  const type = checkUpload(bytes);
+  checkOutfitImageRoom(outfit);
+  const image = await writeUpload(project, bytes, type, originalName);
+  pushOutfitImage(asset, outfit, { ...image, source: 'upload', from: null });
+  return outfitChanged(project, asset, outfit);
+}
+
+export async function addOutfitImageFromPanel(projectId, assetId, outfitId, from) {
+  const { project, asset, outfit } = findOutfit(projectId, assetId, outfitId);
+  checkOutfitImageRoom(outfit);
+  pushOutfitImage(asset, outfit, await copyPanelImageFile(project, from, { pngJpegOnly: true }));
+  return outfitChanged(project, asset, outfit);
+}
+
+export async function deleteOutfitImage(projectId, assetId, outfitId, imageId) {
+  const { project, asset, outfit } = findOutfit(projectId, assetId, outfitId);
+  const image = outfit.images.find((item) => item.id === imageId);
+  if (!image) throw new NotFoundError('Versi setelan');
+  if (asset.mainOutfitId === outfit.id && outfit.activeImageId === imageId) {
+    throw new InputError(`Versi ini dipakai setelan utama ${asset.name}. Pilih versi lain dulu, atau ganti setelan utama.`);
+  }
+  await trashImages(project, [image], assetsDir(project.id));
+  outfit.images = outfit.images.filter((item) => item.id !== imageId);
+  if (outfit.activeImageId === imageId) outfit.activeImageId = outfit.images.at(-1)?.id ?? null;
+  return outfitChanged(project, asset, outfit);
+}
+
+/** Job desain ulang setelan (antrean Codex, yang hanya memegang id setelan). */
+export function setOutfitJob(outfitId, job) {
+  const { project, asset, outfit } = locateOutfit(outfitId);
+  outfit.job = job;
+  return outfitChanged(project, asset, outfit);
+}
+
+/** Hasil desain ulang yang berkasnya sudah ditulis ke folder assets/. Tempatnya sudah dipesan job (checkOutfitImageRoom). */
+export function addOutfitImage(outfitId, image) {
+  const { project, asset, outfit } = locateOutfit(outfitId);
+  pushOutfitImage(asset, outfit, image);
+  outfit.job = null;
+  return outfitChanged(project, asset, outfit);
+}
+
+/** Pemetaan kartu setelan di satu canvas (pola setAssetTopview). Kartu tidak pernah dihapus. */
+export function setOutfitTopview(projectId, assetId, outfitId, canvasId, patch) {
+  const { project, asset, outfit } = findOutfit(projectId, assetId, outfitId);
+  outfit.topview[canvasId] = { ...outfit.topview[canvasId], ...patch, syncedAt: new Date().toISOString() };
   return assetChanged(project, asset);
 }
 

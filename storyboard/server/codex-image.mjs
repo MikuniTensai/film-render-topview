@@ -7,8 +7,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { CODEX_TIMEOUT_MS, assetsDir, imagesDir } from './config.mjs';
 import { log } from './bus.mjs';
-import { addPanelImage, findPanel, hasActiveJob, locatePanel, newId, setPanelImageNode, setPanelJob } from './store.mjs';
-import { cardSize, composePrompt, findFreeSlot, shareFaces } from './plan.mjs';
+import {
+  ConflictError,
+  InputError,
+  MAX_OUTFIT_IMAGES,
+  OUTFIT_LIMITS,
+  addOutfitImage,
+  addPanelImage,
+  findOutfit,
+  findPanel,
+  hasActiveJob,
+  locateOutfit,
+  locatePanel,
+  newId,
+  setOutfitJob,
+  setPanelImageNode,
+  setPanelJob,
+  sha256,
+} from './store.mjs';
+import { cardSize, composePrompt, findFreeSlot, outfitCountText, outfitFields, outfitIdsOf, panelOutfits, shareFaces } from './plan.mjs';
 import * as topview from './topview.mjs';
 import { RESULT_NAME, codexError, errorText, getCodexStatus, runCodexImage } from './codex-runner.mjs';
 
@@ -22,23 +39,31 @@ export const CODEX_REFERENCE_MAX = 5;
 export const isCodexPanel = (projectId, panelId) => findPanel(projectId, panelId).panel.model === CODEX_MODEL;
 
 /**
- * Gambar acuan untuk `--image`, urut `panel.assetIds`: gambar utama aktif tiap aset (bukan Gaya),
- * lalu detail wajah Karakter. `mentions` (id aset -> token) dipakai composePrompt seperti alur Topview.
+ * Gambar acuan untuk `--image`, urut `panel.assetIds`: gambar utama aktif tiap aset (bukan Gaya), atau gambar
+ * setelan bila Karakter bersetelan (kontrak-busana.md bagian 4), lalu detail wajah Karakter. `mentions`
+ * (id aset -> token) dipakai composePrompt seperti alur Topview. `blocked`: setelan tanpa gambar, menahan kirim.
  */
-function attachmentsFor(project, panel) {
+function attachmentsFor(project, panel, outfits) {
   const attachments = [];
   const mentions = new Map();
   const faces = new Map();
   const references = [];
   const textOnly = [];
   const candidates = [];
+  const blocked = [];
   for (const id of panel.assetIds) {
     const asset = project.assets.find((item) => item.id === id);
     if (!asset) continue;
-    const label = { assetId: asset.id, name: asset.name, kind: asset.kind };
-    const main = asset.images.find((image) => image.id === asset.activeImageId);
+    const worn = outfits.get(id);
+    const label = { assetId: asset.id, name: asset.name, kind: asset.kind, ...outfitFields(worn) };
+    const owner = worn ? worn.outfit : asset;
+    const main = owner.images.find((image) => image.id === owner.activeImageId);
     if (asset.kind === 'style') {
       textOnly.push({ ...label, code: 'style', reason: 'Aset Gaya hanya dikirim sebagai teks.' });
+      continue;
+    }
+    if (worn && !main) {
+      blocked.push(`Setelan "${worn.outfit.name}" milik ${asset.name} belum punya gambar. Buat atau unggah gambarnya, atau sebut karakternya tanpa setelan.`);
       continue;
     }
     if (!main || !fs.existsSync(path.join(assetsDir(project.id), main.file))) {
@@ -59,13 +84,14 @@ function attachmentsFor(project, panel) {
     droppedFaces += faceImages.length - kept.length;
     const token = `image${attachments.length + 1}`;
     mentions.set(asset.id, token);
-    attachments.push({ file: main.file, text: `<<@${token}>>: main ${ROLE[asset.kind]} reference "${asset.name}".` });
+    const wardrobe = label.outfitName ? `, wardrobe "${label.outfitName}"` : '';
+    attachments.push({ file: main.file, text: `<<@${token}>>: main ${ROLE[asset.kind]} reference "${asset.name}"${wardrobe}.` });
     for (const face of kept) attachments.push({ file: face.file, text: `Face close-up of "${asset.name}".` });
     faces.set(asset.id, kept.length);
     // Bentuk sama dengan acuan Topview supaya daftar aset di dialog Generate bisa dipakai ulang.
     references.push({ ...label, faceNodeIds: kept.map((face) => face.id) });
   }
-  return { attachments, mentions, faces, references, textOnly, droppedFaces };
+  return { attachments, mentions, faces, references, textOnly, droppedFaces, blocked };
 }
 
 function orientation(ratio) {
@@ -74,19 +100,28 @@ function orientation(ratio) {
   return w > h ? 'landscape' : 'portrait';
 }
 
+// Kepala dan penutup daftar lampiran per jenis job. Teks panel sama dengan sebelum v8 (tolok ukur 1).
+const PURPOSE = {
+  panel: {
+    head: 'Create exactly one image with the image_gen tool for one storyboard panel of a music video.',
+    keep: 'A token like <<@image1>> in the prompt means attachment 1. Keep the face, hair, body and outfit of each referenced person consistent with the attachments.',
+  },
+  outfit: {
+    head: 'Create exactly one image with the image_gen tool: a full-body character turnaround sheet that fixes one wardrobe for a music video character.',
+    keep: 'Keep the face, hair and body of the person from the identity and face references. Take clothing only from the wardrobe references.',
+  },
+};
+
 /** Teks yang dikirim ke Codex lewat stdin. `target` path hasil yang diminta. */
-export function codexInstruction({ prompt, attachments, aspectRatio, target }) {
-  const lines = [
-    'Create exactly one image with the image_gen tool for one storyboard panel of a music video.',
-    `Aspect ratio: ${aspectRatio} (${orientation(aspectRatio)}). Use the image_gen size closest to this ratio.`,
-  ];
+export function codexInstruction({ prompt, attachments, aspectRatio, target, purpose = 'panel' }) {
+  const lines = [PURPOSE[purpose].head, `Aspect ratio: ${aspectRatio} (${orientation(aspectRatio)}). Use the image_gen size closest to this ratio.`];
   if (attachments.length) {
     lines.push(
       '',
       'Attached images, in attachment order:',
       ...attachments.map((item, index) => `${index + 1}. ${item.text}`),
       'Pass every attached image to image_gen as a reference image (at most 5, which this list never exceeds).',
-      'A token like <<@image1>> in the prompt means attachment 1. Keep the face, hair, body and outfit of each referenced person consistent with the attachments.',
+      PURPOSE[purpose].keep,
     );
   }
   lines.push(
@@ -112,15 +147,16 @@ const statusProblem = (status) => {
 /** Rencana satu panel Codex, bentuknya mengikuti rencana Topview untuk dialog Generate. Tidak menjalankan Codex. */
 export function planCodexPanel(projectId, panelId, status) {
   const { project, scene, panel } = findPanel(projectId, panelId);
-  const { attachments, mentions, faces, references, textOnly, droppedFaces } = attachmentsFor(project, panel);
-  const prompt = composePrompt(project, scene, panel, mentions, faces);
+  const outfits = panelOutfits(project, panel);
+  const { attachments, mentions, faces, references, textOnly, droppedFaces, blocked } = attachmentsFor(project, panel, outfits);
+  const prompt = composePrompt(project, scene, panel, mentions, faces, outfits);
   const aspectRatio = panel.aspectRatio || project.settings.aspectRatio;
-  const problems = [];
+  const problems = [...blocked];
   const notes = [];
   const statusText = statusProblem(status);
   if (statusText) problems.push(statusText);
   if (references.length > CODEX_REFERENCE_MAX) {
-    problems.push(`Panel ini punya ${references.length} aset bergambar, Codex (image_gen) menerima paling banyak ${CODEX_REFERENCE_MAX} gambar acuan. Kurangi aset yang di-@ atau dipilih di panel ini.`);
+    problems.push(`Panel ini punya ${references.length} aset bergambar${outfitCountText(references)}, Codex (image_gen) menerima paling banyak ${CODEX_REFERENCE_MAX} gambar acuan. Kurangi aset yang di-@ atau dipilih di panel ini.`);
   } else if (droppedFaces) {
     notes.push(`${droppedFaces} detail wajah tidak ikut dikirim ke Codex karena batas ${CODEX_REFERENCE_MAX} gambar acuan image_gen.`);
   }
@@ -161,13 +197,16 @@ export async function planCodex(projectId, panelIds) {
   return panelIds.map((id) => planCodexPanel(projectId, id, status));
 }
 
-// --- Antrean (satu proses Codex sekaligus, untuk semua proyek) ---
+// --- Antrean (satu proses Codex sekaligus, untuk semua proyek; panel dan desain ulang setelan) ---
 
-const queue = [];
-let running = null; // { panelId, controller }
+const queue = []; // id panel (pn_) atau id setelan (os_), urut masuk
+let running = null; // { id, controller, done }
+const isOutfitId = (id) => id.startsWith('os_');
+const setJob = (id, job) => (isOutfitId(id) ? setOutfitJob(id, job) : setPanelJob(id, job));
 
 export function enqueueCodex(plans, projectId) {
   for (const plan of plans) {
+    const { project, panel } = findPanel(projectId, plan.panelId);
     setPanelJob(plan.panelId, {
       engine: 'codex',
       status: 'queued',
@@ -179,6 +218,7 @@ export function enqueueCodex(plans, projectId) {
       prompt: plan.composedPrompt,
       attachments: plan.inputs,
       assetIds: plan.assets.map((asset) => asset.id),
+      outfitIds: outfitIdsOf(project, panel),
     });
     queue.push(plan.panelId);
   }
@@ -186,21 +226,21 @@ export function enqueueCodex(plans, projectId) {
   pump();
 }
 
-/** Batalkan job Codex panel ini, yang masih antre maupun yang sedang berjalan. */
-export async function cancelCodex(panelId) {
-  const index = queue.indexOf(panelId);
+/** Batalkan job Codex panel atau setelan ini, yang masih antre maupun yang sedang berjalan. */
+export async function cancelCodex(id) {
+  const index = queue.indexOf(id);
   if (index >= 0) {
     queue.splice(index, 1);
-    setPanelJob(panelId, null);
+    setJob(id, null);
     return;
   }
-  if (running?.panelId === panelId) {
+  if (running?.id === id) {
     running.controller.abort();
     await running.done;
     return;
   }
   // Job tertinggal tanpa proses (misalnya antrean kosong setelah galat tak terduga).
-  setPanelJob(panelId, null);
+  setJob(id, null);
 }
 
 let pumping = false;
@@ -209,12 +249,13 @@ async function pump() {
   pumping = true;
   try {
     while (queue.length) {
-      const panelId = queue.shift();
+      const id = queue.shift();
       const controller = new AbortController();
-      running = { panelId, controller };
-      running.done = runJob(panelId, controller.signal).catch((err) => {
-        log('error', `Job Codex panel ${panelId} berhenti tak terduga: ${err.message}`);
-        failCodex(panelId, null, codexError('failed', err.message));
+      running = { id, controller };
+      const [run, fail] = isOutfitId(id) ? [runOutfitJob, failOutfitCodex] : [runJob, failCodex];
+      running.done = run(id, controller.signal).catch((err) => {
+        log('error', `Job Codex ${id} berhenti tak terduga: ${err.message}`);
+        fail(id, null, codexError('failed', err.message));
       });
       await running.done;
       running = null;
@@ -246,6 +287,37 @@ function failCodex(panelId, job, error) {
   log('error', `${panelLabel(found.scene, found.panel)}: gagal (codex). ${message}`, { projectId: found.project.id, detail: { errorCode: error.code } });
 }
 
+/**
+ * Status login, cek berkas acuan, lalu satu `codex exec` di folder sementara baru. Dipakai job panel dan setelan.
+ * Hasil berbentuk runCodexImage; galat sebelum exec juga `{ ok: false, error }`.
+ */
+async function execCodex(projectId, job, signal, { purpose, label, dialog }) {
+  const status = await getCodexStatus();
+  if (status.state !== 'ready') {
+    const code = status.state === 'not-installed' ? 'not-installed' : status.state === 'not-logged-in' ? 'not-logged-in' : 'failed';
+    return { ok: false, error: codexError(code, status.detail) };
+  }
+  const files = job.attachments.map((item) => path.join(assetsDir(projectId), item.file));
+  const missing = files.find((file) => !fs.existsSync(file));
+  if (missing) return { ok: false, error: codexError('failed', `Gambar acuan ${path.basename(missing)} sudah tidak ada. Buka dialog ${dialog} lagi.`) };
+
+  // Folder kosong baru per job: Codex hanya boleh menulis di sini, bukan di folder data proyek.
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-'));
+  let result;
+  try {
+    const prompt = codexInstruction({ prompt: job.prompt, attachments: job.attachments, aspectRatio: job.parameters.aspectRatio, target: path.join(jobDir, RESULT_NAME), purpose });
+    result = await runCodexImage({ prompt, images: files, jobDir, signal, timeoutMs: CODEX_TIMEOUT_MS });
+  } finally {
+    // Hasil sudah dibaca ke memori; folder sementara job dibuang supaya /tmp (RAM) tidak menumpuk PNG.
+    await fsp.rm(jobDir, { recursive: true, force: true });
+  }
+  log(result.ok ? 'info' : 'warn', `Codex (${label}): ${result.ok ? `selesai, hasil dari ${result.source}` : result.error.message}`, {
+    projectId,
+    detail: { codex: { ms: result.ms, threadId: result.threadId, outcome: result.ok ? 'done' : result.error.code } },
+  });
+  return result;
+}
+
 async function runJob(panelId, signal) {
   let found;
   try {
@@ -256,31 +328,8 @@ async function runJob(panelId, signal) {
   if (found.panel.job?.status !== 'queued') return;
   const job = { ...found.panel.job, status: 'running', startedAt: new Date().toISOString() };
   setPanelJob(panelId, job);
-
-  const status = await getCodexStatus();
-  if (status.state !== 'ready') {
-    const code = status.state === 'not-installed' ? 'not-installed' : status.state === 'not-logged-in' ? 'not-logged-in' : 'failed';
-    return failCodex(panelId, job, codexError(code, status.detail));
-  }
   const projectId = found.project.id;
-  const files = job.attachments.map((item) => path.join(assetsDir(projectId), item.file));
-  const missing = files.find((file) => !fs.existsSync(file));
-  if (missing) return failCodex(panelId, job, codexError('failed', `Gambar acuan ${path.basename(missing)} sudah tidak ada. Buka dialog Generate lagi.`));
-
-  // Folder kosong baru per job: Codex hanya boleh menulis di sini, bukan di folder data proyek.
-  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-'));
-  let result;
-  try {
-    const prompt = codexInstruction({ prompt: job.prompt, attachments: job.attachments, aspectRatio: job.parameters.aspectRatio, target: path.join(jobDir, RESULT_NAME) });
-    result = await runCodexImage({ prompt, images: files, jobDir, signal, timeoutMs: CODEX_TIMEOUT_MS });
-  } finally {
-    // Hasil sudah dibaca ke memori; folder sementara job dibuang supaya /tmp (RAM) tidak menumpuk PNG.
-    await fsp.rm(jobDir, { recursive: true, force: true });
-  }
-  log(result.ok ? 'info' : 'warn', `Codex (gambar panel): ${result.ok ? `selesai, hasil dari ${result.source}` : result.error.message}`, {
-    projectId,
-    detail: { codex: { ms: result.ms, threadId: result.threadId, outcome: result.ok ? 'done' : result.error.code } },
-  });
+  const result = await execCodex(projectId, job, signal, { purpose: 'panel', label: 'gambar panel', dialog: 'Generate' });
   if (!result.ok) return failCodex(panelId, job, result.error);
 
   let current;
@@ -303,6 +352,7 @@ async function runJob(panelId, signal) {
     parameters: job.parameters,
     prompt: job.prompt,
     assetIds: job.assetIds || [],
+    outfitIds: job.outfitIds ?? {},
     referenceNodeIds: [],
     canvasId: null,
     nodeId: null,
@@ -323,6 +373,219 @@ export function failInterruptedCodex(panel) {
     error: 'Aplikasi ditutup sebelum Codex selesai. Tekan Generate lagi.',
     errorCode: 'interrupted',
   });
+}
+
+// --- Desain ulang busana: lembar turnaround setelan lewat Codex (docs/kontrak-busana.md bagian 6) ---
+
+const REDESIGN_ASPECT = '16:9';
+// Acuan busana dari aset yang menggambarkan pakaian, bukan orang atau tempat.
+const WARDROBE_KINDS = ['style', 'prop', 'custom'];
+const MAX_STYLE_IMAGES = 2;
+const UPLOADABLE = ['image/png', 'image/jpeg'];
+const REDESIGN_NOTE = 'Tanpa kredit Topview. Memakai jatah Codex di PC ini. Satu gambar sekitar 2 menit (uji 25 Nov: 114 sampai 142 detik).';
+
+function checkRedesignInput(project, asset, outfit, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new InputError('Isian desain ulang harus berupa objek.');
+  const extra = Object.keys(input).filter((key) => !['model', 'styleImages', 'baseImageId', 'instruction', 'confirm', 'planSha'].includes(key));
+  if (extra.length) throw new InputError(`Isian desain ulang tidak dikenal: ${extra.join(', ')}.`);
+  if ((input.model ?? CODEX_MODEL) !== CODEX_MODEL) throw new InputError('Desain ulang lewat model Topview belum tersedia di versi ini. Pilih Codex.');
+  const styleImages = input.styleImages ?? [];
+  if (!Array.isArray(styleImages) || styleImages.length > MAX_STYLE_IMAGES) throw new InputError(`Acuan busana paling banyak ${MAX_STYLE_IMAGES} gambar.`);
+  const styles = styleImages.map((item) => {
+    const source = project.assets.find((candidate) => candidate.id === item?.assetId);
+    if (!source || !WARDROBE_KINDS.includes(source.kind)) throw new InputError('Acuan busana harus gambar aset Gaya, Prop, atau Lainnya di proyek ini.');
+    const image = source.images.find((candidate) => candidate.id === item.imageId);
+    if (!image) throw new InputError(`Gambar acuan busana tidak ada di aset ${source.name}.`);
+    if (!UPLOADABLE.includes(image.mime)) throw new InputError(`Gambar aset ${source.name} bukan PNG atau JPEG.`);
+    return { source, image };
+  });
+  if (new Set(styles.map((item) => item.image.id)).size !== styles.length) throw new InputError('Gambar acuan busana dipilih dua kali.');
+  const base = input.baseImageId == null ? null : outfit.images.find((image) => image.id === input.baseImageId);
+  if (input.baseImageId != null && !base) throw new InputError('Versi dasar tidak ada di setelan ini.');
+  const instruction = input.instruction ?? '';
+  if (typeof instruction !== 'string' || instruction.length > OUTFIT_LIMITS.description) {
+    throw new InputError(`Instruksi tambahan berupa teks, maksimal ${OUTFIT_LIMITS.description} karakter.`);
+  }
+  return { styles, base, instruction: instruction.trim() };
+}
+
+/** Teks gambar desain ulang (kontrak 6.3). Aturan busana diambil dari gaya proyek, tidak ditulis mati di sini. */
+export function outfitPrompt({ asset, outfit, instruction, stylePrompt }) {
+  const person = asset.description.trim();
+  const wardrobe = outfit.description.trim();
+  const lines = [
+    'Sheet layout: one full-body character turnaround sheet of the same person, shown three times from head to shoes: front view, three-quarter view, back view. Neutral standing pose, arms relaxed. Plain light seamless background. No text, no labels, no logos, no watermark.',
+    '',
+    `Person: ${asset.name}.${person ? ` ${person}` : ''}`,
+    `Wardrobe "${outfit.name}"${wardrobe ? `: ${wardrobe}` : '.'}`,
+  ];
+  if (instruction) lines.push(`Additional instruction: ${instruction}`);
+  if (stylePrompt.trim()) {
+    lines.push(
+      '',
+      'Project style rules. Follow every clothing, wardrobe, and modesty rule below. Ignore set, location, lighting, and camera directions in them for this sheet:',
+      stylePrompt.trim(),
+    );
+  }
+  return lines.join('\n');
+}
+
+/** Rencana desain ulang, bentuknya mengikuti rencana panel Codex supaya dialog Generate bisa dipakai ulang. */
+export function planOutfitRedesign(projectId, assetId, outfitId, input, status) {
+  const { project, asset, outfit } = findOutfit(projectId, assetId, outfitId);
+  const { styles, base, instruction } = checkRedesignInput(project, asset, outfit, input);
+  const problems = [];
+  const statusText = statusProblem(status);
+  if (statusText) problems.push(statusText);
+  const inputs = [];
+  const main = asset.images.find((image) => image.id === asset.activeImageId);
+  if (!main) problems.push(`${asset.name} belum punya gambar utama. Desain ulang memakai wajah dan badan dari gambar itu.`);
+  else inputs.push({ file: main.file, imageId: main.id, text: `Identity reference for "${asset.name}": keep this person.` });
+  const [face] = asset.faceImages;
+  if (face) inputs.push({ file: face.file, imageId: face.id, text: `Face close-up of "${asset.name}": keep this face exactly.` });
+  if (base) inputs.push({ file: base.file, imageId: base.id, text: `Current version of wardrobe "${outfit.name}": keep what works and apply the changes.` });
+  for (const { source, image } of styles) {
+    inputs.push({ file: image.file, imageId: image.id, text: `Wardrobe reference from "${source.name}": take the clothing style only, not the person.` });
+  }
+  const missing = inputs.find((item) => !fs.existsSync(path.join(assetsDir(project.id), item.file)));
+  if (missing) problems.push(`Gambar acuan ${missing.file} tidak ada di folder aset proyek.`);
+  if (inputs.length > CODEX_REFERENCE_MAX) problems.push(`${inputs.length} gambar acuan, Codex (image_gen) menerima paling banyak ${CODEX_REFERENCE_MAX}.`);
+  if (hasActiveJob(outfit)) problems.push('Setelan ini sedang dibuat ulang. Tunggu sampai selesai, atau batalkan.');
+  if (outfit.images.length >= MAX_OUTFIT_IMAGES) problems.push(`Setelan ini sudah punya ${MAX_OUTFIT_IMAGES} versi. Hapus versi yang tidak dipakai dulu.`);
+  const composedPrompt = outfitPrompt({ asset, outfit, instruction, stylePrompt: project.settings.stylePrompt || '' });
+  return {
+    assetId,
+    outfitId,
+    engine: 'codex',
+    model: CODEX_MODEL,
+    modelName: CODEX_NAME,
+    taskType: 'image_edit',
+    parameters: { aspectRatio: REDESIGN_ASPECT },
+    references: [{ assetId, name: asset.name, kind: asset.kind, outfitId, outfitName: outfit.name }],
+    inputs,
+    referenceMax: CODEX_REFERENCE_MAX,
+    composedPrompt,
+    prompt: codexInstruction({ prompt: composedPrompt, attachments: inputs, aspectRatio: REDESIGN_ASPECT, target: `<folder sementara job>/${RESULT_NAME}`, purpose: 'outfit' }),
+    estimate: null,
+    costEstimate: null,
+    notes: [REDESIGN_NOTE],
+    problems,
+    planSha: sha256(JSON.stringify([CODEX_MODEL, inputs.map((item) => item.file), composedPrompt])),
+  };
+}
+
+export async function previewOutfitRedesign(projectId, assetId, outfitId, input) {
+  findOutfit(projectId, assetId, outfitId); // 404 dan 400 sebelum memanggil codex login status
+  return planOutfitRedesign(projectId, assetId, outfitId, input, await getCodexStatus());
+}
+
+/** Kirim ke antrean Codex hanya dengan `confirm: true` dan `planSha` rencana terbaru (kontrak 6.2). */
+export async function startOutfitRedesign(projectId, assetId, outfitId, input) {
+  if (input?.confirm !== true) throw new InputError('Desain ulang butuh konfirmasi dari dialog (confirm: true).');
+  const { confirm, planSha, ...rest } = input;
+  const plan = await previewOutfitRedesign(projectId, assetId, outfitId, rest);
+  if (plan.problems.length) throw new InputError(plan.problems[0]);
+  if (planSha !== plan.planSha) throw new ConflictError('plan-changed', 'Rencana desain ulang berubah sejak dialog dibuka. Lihat pratinjaunya lagi.', { plan });
+  const job = {
+    engine: 'codex',
+    status: 'queued',
+    queuedAt: new Date().toISOString(),
+    model: CODEX_MODEL,
+    modelName: CODEX_NAME,
+    parameters: plan.parameters,
+    prompt: plan.composedPrompt,
+    attachments: plan.inputs,
+    planSha: plan.planSha,
+  };
+  setOutfitJob(outfitId, job);
+  queue.push(outfitId);
+  const { asset, outfit } = findOutfit(projectId, assetId, outfitId);
+  log('info', `Desain ulang setelan "${outfit.name}" milik ${asset.name} masuk antrean Codex. Memakai jatah Codex di PC ini, bukan kredit Topview.`, { projectId });
+  pump();
+  return job;
+}
+
+/** Batal: antre dibuang, berjalan dihentikan; job gagal dibersihkan dari setelan. */
+export async function cancelOutfitRedesign(projectId, assetId, outfitId) {
+  const { outfit } = findOutfit(projectId, assetId, outfitId);
+  if (!outfit.job) throw new InputError('Setelan ini tidak sedang dibuat ulang.');
+  if (outfit.job.status === 'failed') setOutfitJob(outfitId, null);
+  else await cancelCodex(outfitId);
+  return findOutfit(projectId, assetId, outfitId).asset;
+}
+
+function outfitLabel({ asset, outfit }) {
+  return `Setelan "${outfit.name}" milik ${asset.name}`;
+}
+
+function failOutfitCodex(outfitId, job, error) {
+  let found;
+  try {
+    found = locateOutfit(outfitId);
+  } catch {
+    return; // proyek dihapus
+  }
+  if (error.code === 'cancelled') {
+    setOutfitJob(outfitId, null);
+    log('info', `${outfitLabel(found)}: desain ulang Codex dibatalkan.`, { projectId: found.project.id });
+    return;
+  }
+  const message = errorText(error);
+  setOutfitJob(outfitId, { ...(job || found.outfit.job || {}), status: 'failed', stage: 'codex', error: message, errorCode: error.code });
+  log('error', `${outfitLabel(found)}: desain ulang gagal (codex). ${message}`, { projectId: found.project.id, detail: { errorCode: error.code } });
+}
+
+async function runOutfitJob(outfitId, signal) {
+  let found;
+  try {
+    found = locateOutfit(outfitId);
+  } catch {
+    return; // setelan atau proyeknya dihapus saat antre
+  }
+  if (found.outfit.job?.status !== 'queued') return;
+  const job = { ...found.outfit.job, status: 'running', startedAt: new Date().toISOString() };
+  setOutfitJob(outfitId, job);
+  const projectId = found.project.id;
+  const result = await execCodex(projectId, job, signal, { purpose: 'outfit', label: 'desain ulang busana', dialog: 'Desain ulang busana' });
+  if (!result.ok) return failOutfitCodex(outfitId, job, result.error);
+  try {
+    locateOutfit(outfitId);
+  } catch {
+    return; // proyek dihapus selagi Codex bekerja
+  }
+  const id = newId('ai');
+  const file = `${id}.${result.extension}`;
+  // Folder assets/ dan awalan ai_: disajikan /asset-images seperti gambar aset lain.
+  await fsp.mkdir(assetsDir(projectId), { recursive: true });
+  await fsp.writeFile(path.join(assetsDir(projectId), file), result.bytes, { flag: 'wx' });
+  addOutfitImage(outfitId, {
+    id,
+    file,
+    mime: result.extension === 'png' ? 'image/png' : 'image/jpeg',
+    bytes: result.bytes.length,
+    source: 'codex',
+    from: null,
+    model: CODEX_MODEL,
+    inputs: job.attachments.map((item) => item.imageId),
+    originalName: null,
+  });
+  log('info', `${outfitLabel(locateOutfit(outfitId))}: versi baru dari Codex tersimpan (${file}). Memakai jatah Codex, bukan kredit.`, { projectId });
+}
+
+/** Saat server mulai: job desain ulang Codex yang belum selesai ditandai gagal (prosesnya sudah mati). */
+export function failInterruptedOutfits(project) {
+  for (const asset of project.assets) {
+    for (const outfit of asset.outfits) {
+      if (outfit.job?.engine !== 'codex' || outfit.job.status === 'failed') continue;
+      setOutfitJob(outfit.id, {
+        ...outfit.job,
+        status: 'failed',
+        stage: 'codex',
+        error: 'Aplikasi ditutup sebelum Codex selesai. Tekan Desain ulang busana lagi.',
+        errorCode: 'interrupted',
+      });
+    }
+  }
 }
 
 // --- Frame klip: gambar Codex diunggah ke canvas proyek seperti gambar aset (tanpa kredit) ---

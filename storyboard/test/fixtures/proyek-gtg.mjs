@@ -1,6 +1,7 @@
 // Proyek "Great To Grow" versi 6 berbentuk seperti data Ay 25 Nov 2026: 12 scene berlirik (template ditambah
 // Pre-Chorus 2 dan Chorus 2 sesudah Verse 2, keputusan no. 30), 5 Karakter dan 1 Style, gambar panel, klip bervideo.
 // Isinya buatan tes dari template, bukan salinan data asli.
+import fs from 'node:fs';
 import { buildGreatToGrowContent } from '../../server/seed.mjs';
 
 export const MEMBERS = ['Afris', 'Vinka', 'lila', 'Fara', 'Kay'];
@@ -78,6 +79,59 @@ export function greatToGrowV6(id) {
     settings: { canvasId: 'canvas_a', canvasName: 'A', model: 'gpt-image-2', aspectRatio: '16:9', resolution: '1K', quality: 'medium', stylePrompt: content.stylePrompt, songDurationSec: null, videoModel: null },
     scenes,
     assets,
+  };
+}
+
+/**
+ * Versi 7 berbentuk data Ay malam 25 Nov (RENCANA-BUSANA "Keadaan saat dicek"): lirik musik 12 bagian 67 baris, aset
+ * Gaya bergambar JPEG (jesika), panel Intro model codex menyebut 5 member dengan 11 gambar.
+ */
+export function greatToGrowV7(id) {
+  const project = greatToGrowV6(id);
+  let count = 900;
+  const newId = (prefix) => `${prefix}_${String(++count).padStart(12, '0')}`;
+  const members = project.assets.filter((asset) => asset.kind === 'character');
+  const style = project.assets.find((asset) => asset.kind === 'style');
+  const styleImage = newId('ai');
+  Object.assign(style, {
+    description: 'baju yang dikenakan masing-masing member seperti ini, buat agar lebih tertutup namun masih 1 konsep',
+    images: [{ id: styleImage, file: `${styleImage}.jpg`, mime: 'image/jpeg', bytes: 3, source: 'upload', from: null, originalName: 'jesika.jpg', createdAt: AT }],
+    activeImageId: styleImage,
+  });
+  const intro = project.scenes.find((scene) => scene.title === 'Intro').panels[0];
+  intro.model = 'codex';
+  intro.prompt = `Lima member berjalan: ${members.map((asset) => `@{${asset.id}}`).join(', ')}.`;
+  intro.assetIds = members.map((asset) => asset.id);
+  intro.images = Array.from({ length: 11 }, () => {
+    const image = newId('img');
+    return { id: image, file: `${image}.png`, model: 'codex', modelName: 'Codex', canvasId: null, nodeId: null, cost: { quota: 'codex', estimate: null, actual: null }, createdAt: AT };
+  });
+  intro.activeImageId = intro.images.at(-1).id;
+  const text = fs.readFileSync(new URL('./lirik-gtg.txt', import.meta.url), 'utf8');
+  const sections = text.split(/\n(?=\[)/).map((block) => {
+    const [label, ...lines] = block.trim().split('\n');
+    return {
+      id: newId('ls'),
+      label: label.slice(1, -1),
+      singers: [members[0].id],
+      voiceAssetId: null,
+      fromSceneId: null,
+      lines: lines.filter((line) => line.trim()).map((line) => ({ id: newId('ll'), text: line.trim(), singers: null })),
+    };
+  });
+  return {
+    ...project,
+    version: 7,
+    scenes: project.scenes.map((scene) => ({ ...scene, lipSync: {}, clips: scene.clips.map((clip) => ({ ...clip, lipSync: null })) })),
+    assets: project.assets.map((asset) => ({ ...asset, voice: null })),
+    music: {
+      lyrics: { sections, lockedAt: null, sha: 'sha-uji' },
+      draft: { model: null, styles: '', instrumental: false, enhancePrompt: false, singerMarkers: true, reference: null },
+      references: [],
+      tracks: [],
+      activeTrackId: null,
+      job: null,
+    },
   };
 }
 

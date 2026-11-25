@@ -30,41 +30,67 @@ function requireCanvas(project) {
   return canvasId;
 }
 
-const activeImage = (asset) => asset.images.find((image) => image.id === asset.activeImageId) || null;
+const activeImage = (owner) => owner.images.find((image) => image.id === owner.activeImageId) || null;
 
-function needsPrimary(asset, mapping) {
-  const image = activeImage(asset);
-  return asset.kind !== 'style' && image && UPLOADABLE.includes(image.mime) && mapping.primaryImageId !== image.id;
-}
-
-async function createCard(projectId, asset, canvasId) {
-  const boxes = await topview.getCanvasNodeBoxes(canvasId);
-  const slot = findFreeSlot(boxes, ASSET_ROW, ASSET_CARD_RESERVE);
-  const card = await topview.createAssetNode({
-    canvasId,
-    assetKind: TOPVIEW_KIND[asset.kind],
+/**
+ * Kartu di canvas untuk aset atau setelan (kontrak-busana.md bagian 5): teks kartu, gambar slotnya, dan tempat
+ * pemetaannya disimpan. Setelan = kartu Karakter sendiri, supaya `<<@kode>>` menunjuk setelan yang tepat.
+ */
+function assetCard(projectId, asset, canvasId) {
+  return {
+    kind: asset.kind,
     title: asset.name,
     description: asset.description,
     mentionName: mentionName(asset.name),
+    image: activeImage(asset),
+    save: (patch) => store.setAssetTopview(projectId, asset.id, canvasId, patch),
+  };
+}
+
+function outfitCard(projectId, asset, outfit, canvasId) {
+  return {
+    kind: 'character',
+    title: `${asset.name} · ${outfit.name}`,
+    description: [asset.description, outfit.description].map((text) => text.trim()).filter(Boolean).join('\n\n'),
+    mentionName: mentionName(`${asset.name}_${outfit.name}`),
+    image: activeImage(outfit),
+    save: (patch) => store.setOutfitTopview(projectId, asset.id, outfit.id, canvasId, patch),
+  };
+}
+
+function needsPrimary(card, mapping) {
+  const { image } = card;
+  return card.kind !== 'style' && image && UPLOADABLE.includes(image.mime) && mapping.primaryImageId !== image.id;
+}
+
+async function createCard(card, canvasId) {
+  const boxes = await topview.getCanvasNodeBoxes(canvasId);
+  const slot = findFreeSlot(boxes, ASSET_ROW, ASSET_CARD_RESERVE);
+  const created = await topview.createAssetNode({
+    canvasId,
+    assetKind: TOPVIEW_KIND[card.kind],
+    title: card.title,
+    description: card.description,
+    mentionName: card.mentionName,
     ...slot,
   });
   // Disimpan segera: kalau langkah berikutnya gagal, coba lagi tidak membuat kartu kedua.
   const mapping = {
-    nodeId: card.nodeId,
-    shortCode: card.shortCode,
-    mentionToken: card.mentionToken,
-    consistencyStatus: card.consistencyStatus,
-    x: card.x ?? slot.x,
-    y: card.y ?? slot.y,
-    width: card.width,
-    height: card.height,
+    nodeId: created.nodeId,
+    shortCode: created.shortCode,
+    mentionToken: created.mentionToken,
+    consistencyStatus: created.consistencyStatus,
+    x: created.x ?? slot.x,
+    y: created.y ?? slot.y,
+    width: created.width,
+    height: created.height,
     primaryImageId: null,
     mediaNodeId: null,
     pendingMedia: null,
     textStale: false,
     error: null,
   };
-  store.setAssetTopview(projectId, asset.id, canvasId, mapping);
+  card.save(mapping);
   return mapping;
 }
 
@@ -73,8 +99,8 @@ async function createCard(projectId, asset, canvasId) {
  * `primaryReferenceIds`/`coverReferenceId`. Urutan dari deskripsi tool
  * `update_topview_canvas_asset_node` ("Attach media children first with set_topview_canvas_node_parent").
  */
-async function sendPrimary(projectId, asset, canvasId, mapping) {
-  const image = activeImage(asset);
+async function sendPrimary(projectId, card, canvasId, mapping) {
+  const { image } = card;
   let mediaNodeId = mapping.pendingMedia?.imageId === image.id ? mapping.pendingMedia.nodeId : null;
   if (!mediaNodeId) {
     const bytes = await fsp.readFile(path.join(assetsDir(projectId), image.file));
@@ -83,13 +109,13 @@ async function sendPrimary(projectId, asset, canvasId, mapping) {
       canvasId,
       url: objectKey,
       mimeType: image.mime,
-      title: asset.name,
+      title: card.title,
       x: (mapping.x ?? 0) + CARD_SLOT.x,
       y: (mapping.y ?? 0) + CARD_SLOT.y,
     });
     mediaNodeId = media.nodeId;
     // Media node sudah ada di canvas: coba lagi setelah ini memakai node yang sama, tidak mengunggah ulang.
-    store.setAssetTopview(projectId, asset.id, canvasId, { pendingMedia: { imageId: image.id, nodeId: mediaNodeId } });
+    card.save({ pendingMedia: { imageId: image.id, nodeId: mediaNodeId } });
   }
   await topview.setNodeParent({ canvasId, nodeId: mediaNodeId, parentId: mapping.nodeId, ...CARD_SLOT });
   await topview.updateAssetNode({
@@ -98,7 +124,7 @@ async function sendPrimary(projectId, asset, canvasId, mapping) {
     patch: { primaryReferenceIds: [mediaNodeId], coverReferenceId: mediaNodeId },
   });
   const patch = { primaryImageId: image.id, mediaNodeId, pendingMedia: null };
-  store.setAssetTopview(projectId, asset.id, canvasId, patch);
+  card.save(patch);
   return { ...mapping, ...patch };
 }
 
@@ -126,26 +152,50 @@ async function sendFaces(projectId, asset, canvasId, mapping) {
   return { ...mapping, faceNodes };
 }
 
-function textPatch(asset) {
-  return { title: asset.name, description: asset.description, mentionName: mentionName(asset.name) };
+function textPatch(card) {
+  return { title: card.title, description: card.description, mentionName: card.mentionName };
 }
 
-/** Membaca shortCode dan status proyeksi kartu yang belum `projected`. Hanya baca, gratis. */
+/** Membaca shortCode dan status proyeksi kartu aset dan kartu setelannya yang belum `projected`. Hanya baca, gratis. */
 export async function refreshProjection(projectId, assetIds, canvasId) {
   const project = store.getProject(projectId);
-  const waiting = project.assets.filter((asset) => {
-    const mapping = asset.topview?.[canvasId];
-    return assetIds.includes(asset.id) && mapping?.nodeId && (mapping.consistencyStatus !== 'projected' || !mapping.shortCode);
-  });
+  const waiting = [];
+  for (const asset of project.assets.filter((item) => assetIds.includes(item.id))) {
+    for (const owner of [asset, ...asset.outfits]) {
+      const mapping = owner.topview?.[canvasId];
+      if (!mapping?.nodeId || (mapping.consistencyStatus === 'projected' && mapping.shortCode)) continue;
+      const save = owner === asset
+        ? (patch) => store.setAssetTopview(projectId, asset.id, canvasId, patch)
+        : (patch) => store.setOutfitTopview(projectId, asset.id, owner.id, canvasId, patch);
+      waiting.push({ nodeId: mapping.nodeId, save });
+    }
+  }
   if (!waiting.length) return;
-  const identities = await topview.getNodeIdentities(canvasId, waiting.map((asset) => asset.topview[canvasId].nodeId));
-  for (const asset of waiting) {
-    const found = identities.get(asset.topview[canvasId].nodeId);
+  const identities = await topview.getNodeIdentities(canvasId, waiting.map((item) => item.nodeId));
+  for (const { nodeId, save } of waiting) {
+    const found = identities.get(nodeId);
     if (!found) continue;
     const patch = {};
     for (const key of ['shortCode', 'mentionToken', 'consistencyStatus']) if (found[key]) patch[key] = found[key];
-    if (Object.keys(patch).length) store.setAssetTopview(projectId, asset.id, canvasId, patch);
+    if (Object.keys(patch).length) save(patch);
   }
+}
+
+/** Kartu satu setelan bergambar: dibuat bila belum ada, teks yang tertinggal diperbarui, gambar aktif dikirim bila berubah. */
+async function placeOutfit(projectId, assetId, outfitId, canvasId) {
+  const fresh = () => {
+    const { asset, outfit } = store.findOutfit(projectId, assetId, outfitId);
+    return { outfit, card: outfitCard(projectId, asset, outfit, canvasId) };
+  };
+  let { outfit, card } = fresh();
+  let mapping = outfit.topview[canvasId];
+  if (!mapping?.nodeId) mapping = await createCard(card, canvasId);
+  else if (mapping.textStale) {
+    await topview.updateAssetNode({ canvasId, nodeId: mapping.nodeId, patch: textPatch(card) });
+    card.save({ textStale: false });
+  }
+  ({ card } = fresh());
+  if (needsPrimary(card, mapping)) await sendPrimary(projectId, card, canvasId, mapping);
 }
 
 /**
@@ -163,16 +213,19 @@ export async function mountAsset(projectId, assetId) {
   try {
     let { asset } = store.findAsset(projectId, assetId);
     let mapping = asset.topview[canvasId];
-    if (!mapping?.nodeId) mapping = await createCard(projectId, asset, canvasId);
+    if (!mapping?.nodeId) mapping = await createCard(assetCard(projectId, asset, canvasId), canvasId);
     else if (mapping.textStale) {
-      await topview.updateAssetNode({ canvasId, nodeId: mapping.nodeId, patch: textPatch(asset) });
+      await topview.updateAssetNode({ canvasId, nodeId: mapping.nodeId, patch: textPatch(assetCard(projectId, asset, canvasId)) });
       store.setAssetTopview(projectId, assetId, canvasId, { textStale: false });
     }
     ({ asset } = store.findAsset(projectId, assetId));
-    if (needsPrimary(asset, mapping)) mapping = await sendPrimary(projectId, asset, canvasId, mapping);
+    const card = assetCard(projectId, asset, canvasId);
+    if (needsPrimary(card, mapping)) mapping = await sendPrimary(projectId, card, canvasId, mapping);
     if (asset.kind === 'character') {
       ({ asset } = store.findAsset(projectId, assetId));
       mapping = await sendFaces(projectId, asset, canvasId, mapping);
+      // Perluasan v8: setelan bergambar ikut dipasang sebagai kartunya sendiri.
+      for (const outfit of asset.outfits.filter((item) => item.activeImageId)) await placeOutfit(projectId, assetId, outfit.id, canvasId);
     }
     await refreshProjection(projectId, [assetId], canvasId);
     log('info', `Aset "${asset.name}" terpasang di canvas.`, { projectId });
@@ -191,6 +244,38 @@ export async function mountAsset(projectId, assetId) {
 }
 
 /**
+ * "Pasang ke canvas" untuk satu setelan (kontrak-busana.md bagian 5): kartu Karakter setelan, gambar aktifnya, dan
+ * detail wajah aset yang belum ada di canvas. Pasang ulang memakai kartu yang sama; tidak ada node yang dihapus.
+ */
+export async function mountOutfit(projectId, assetId, outfitId) {
+  const { project, asset, outfit } = store.findOutfit(projectId, assetId, outfitId);
+  if (!topview.isConnected()) throw new topview.NotConnectedError();
+  const canvasId = requireCanvas(project);
+  if (!outfit.activeImageId) throw new store.InputError(`Setelan "${outfit.name}" belum punya gambar. Buat atau unggah gambarnya dulu.`);
+  const key = `${projectId}/${outfitId}`;
+  if (busy.has(key)) throw new store.ConflictError('busy', 'Setelan ini sedang dipasang ke canvas.');
+  busy.add(key);
+  try {
+    await placeOutfit(projectId, assetId, outfitId, canvasId);
+    const current = store.findAsset(projectId, assetId).asset;
+    await sendFaces(projectId, current, canvasId, current.topview[canvasId] ?? {});
+    await refreshProjection(projectId, [assetId], canvasId);
+    log('info', `Setelan "${outfit.name}" milik ${asset.name} terpasang di canvas.`, { projectId });
+    return store.setOutfitTopview(projectId, assetId, outfitId, canvasId, { error: null });
+  } catch (err) {
+    try {
+      store.setOutfitTopview(projectId, assetId, outfitId, canvasId, { error: err.message });
+    } catch {
+      // setelan dihapus selama dipasang: tidak ada pemetaan untuk ditandai
+    }
+    log('error', `Gagal memasang setelan ke canvas: ${err.message}`, { projectId });
+    throw err;
+  } finally {
+    busy.delete(key);
+  }
+}
+
+/**
  * Nama atau deskripsi aset berubah: kartu di canvas proyek diperbarui; kartu di
  * canvas lain ditandai `textStale` dan diperbarui saat dipasang lagi. Gagal tidak
  * membatalkan simpanan lokal: pemetaan mendapat `textStale` dan `error`.
@@ -198,6 +283,12 @@ export async function mountAsset(projectId, assetId) {
 export async function syncAssetText(projectId, assetId) {
   const { project, asset } = store.findAsset(projectId, assetId);
   const current = project.settings.canvasId;
+  // Judul dan deskripsi kartu setelan memuat teks aset; diperbarui saat setelan dipasang lagi.
+  for (const outfit of asset.outfits) {
+    for (const [canvasId, mapping] of Object.entries(outfit.topview)) {
+      if (mapping.nodeId) store.setOutfitTopview(projectId, assetId, outfit.id, canvasId, { textStale: true });
+    }
+  }
   for (const [canvasId, mapping] of Object.entries(asset.topview)) {
     if (!mapping.nodeId) continue;
     if (canvasId !== current || !topview.isConnected()) {
@@ -205,7 +296,7 @@ export async function syncAssetText(projectId, assetId) {
       continue;
     }
     try {
-      await topview.updateAssetNode({ canvasId, nodeId: mapping.nodeId, patch: textPatch(asset) });
+      await topview.updateAssetNode({ canvasId, nodeId: mapping.nodeId, patch: textPatch(assetCard(projectId, asset, canvasId)) });
       store.setAssetTopview(projectId, assetId, canvasId, { textStale: false, error: null });
     } catch (err) {
       store.setAssetTopview(projectId, assetId, canvasId, { textStale: true, error: `Teks kartu di Topview belum diperbarui: ${err.message}` });

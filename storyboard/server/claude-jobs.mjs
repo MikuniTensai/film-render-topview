@@ -8,6 +8,7 @@ import * as store from './store.mjs';
 import { claudeError, getStatus, runClaude } from './claude-runner.mjs';
 import { SURVEY_KINDS, SURVEY_SCHEMAS, SYSTEM_PROMPT, checkAnswers, checkSceneRequest, checkSurveyKind, sceneSchema, scenePrompt, surveyPrompt } from './claude-content.mjs';
 import { ASSET_DESCRIPTION_SCHEMA, ASSET_PROPOSAL_SCHEMA, assetDescriptionPrompt, assetProposalPrompt, checkAssetInstruction } from './claude-content.mjs';
+import { checkOutfitTextRequest, outfitTextPrompt, outfitTextSchema } from './claude-content.mjs';
 
 const KEEP_FINISHED = 20;
 // Galat yang menghentikan sisa antrean "tulis semua". invalid-output hanya menggagalkan scene itu.
@@ -252,6 +253,37 @@ export function startAssetDescription(projectId, body) {
     } catch {
       return finish(job, 'failed', claudeError('failed', { detail: 'Aset atau proyeknya dihapus selagi Claude menulis.' }));
     }
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+// ---------- Teks Busana (keputusan Ay no. 38 butir 2) ----------
+
+/**
+ * Draf satu isian setelan (nama, deskripsi busana, instruksi desain ulang). Hasil hanya di `job.result.text`:
+ * tidak ada yang tersimpan sampai Ay menyimpan isiannya. `outfitId` kosong = setelan yang sedang dibuat.
+ */
+export function startOutfitText(projectId, body) {
+  const { project, asset } = store.findAsset(projectId, body.assetId);
+  if (asset.kind !== 'character') throw new store.InputError('Setelan hanya untuk aset Karakter.');
+  const outfit = body.outfitId == null ? null : store.findOutfit(projectId, asset.id, body.outfitId).outfit;
+  const request = checkOutfitTextRequest(body);
+  const prompt = outfitTextPrompt(project, asset, outfit, request);
+  const job = createJob('outfit-text', { projectId });
+  Object.assign(job, { assetId: asset.id, outfitId: outfit?.id ?? null, field: request.field });
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema: outfitTextSchema(request.field),
+      systemPrompt: SYSTEM_PROMPT,
+      prompt,
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    job.result = { text: result.output.text.trim() };
     finish(job, 'done');
   });
   return snapshot(job);

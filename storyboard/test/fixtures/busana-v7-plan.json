@@ -1,0 +1,344 @@
+{
+  "codex": {
+    "items": [
+      {
+        "panelId": "pn_000000000002",
+        "engine": "codex",
+        "sceneTitle": "Intro",
+        "panelTitle": "Koridor",
+        "assets": [
+          {
+            "id": "as_000000000027",
+            "kind": "character",
+            "name": "Afris"
+          },
+          {
+            "id": "as_000000000030",
+            "kind": "character",
+            "name": "Vinka"
+          },
+          {
+            "id": "as_000000000033",
+            "kind": "character",
+            "name": "lila"
+          },
+          {
+            "id": "as_000000000036",
+            "kind": "character",
+            "name": "Fara"
+          },
+          {
+            "id": "as_000000000039",
+            "kind": "character",
+            "name": "Kay"
+          },
+          {
+            "id": "as_000000000040",
+            "kind": "style",
+            "name": "Gaya MV"
+          }
+        ],
+        "modelSource": "panel",
+        "model": "codex",
+        "modelName": "Codex",
+        "taskType": "image_edit",
+        "parameters": {
+          "aspectRatio": "16:9"
+        },
+        "references": [
+          {
+            "assetId": "as_000000000027",
+            "name": "Afris",
+            "kind": "character",
+            "faceNodeIds": []
+          },
+          {
+            "assetId": "as_000000000030",
+            "name": "Vinka",
+            "kind": "character",
+            "faceNodeIds": []
+          },
+          {
+            "assetId": "as_000000000033",
+            "name": "lila",
+            "kind": "character",
+            "faceNodeIds": []
+          },
+          {
+            "assetId": "as_000000000036",
+            "name": "Fara",
+            "kind": "character",
+            "faceNodeIds": []
+          },
+          {
+            "assetId": "as_000000000039",
+            "name": "Kay",
+            "kind": "character",
+            "faceNodeIds": []
+          }
+        ],
+        "textOnlyAssets": [
+          {
+            "assetId": "as_000000000040",
+            "name": "Gaya MV",
+            "kind": "style",
+            "code": "style",
+            "reason": "Aset Gaya hanya dikirim sebagai teks."
+          }
+        ],
+        "referenceIssues": [],
+        "withoutReferences": false,
+        "canSendWithoutReferences": false,
+        "inputs": [
+          {
+            "file": "ai_000000000025.png",
+            "text": "<<@image1>>: main character reference \"Afris\"."
+          },
+          {
+            "file": "ai_000000000028.png",
+            "text": "<<@image2>>: main character reference \"Vinka\"."
+          },
+          {
+            "file": "ai_000000000031.png",
+            "text": "<<@image3>>: main character reference \"lila\"."
+          },
+          {
+            "file": "ai_000000000034.png",
+            "text": "<<@image4>>: main character reference \"Fara\"."
+          },
+          {
+            "file": "ai_000000000037.png",
+            "text": "<<@image5>>: main character reference \"Kay\"."
+          }
+        ],
+        "droppedFaces": 5,
+        "referenceMax": 5,
+        "composedPrompt": "Lima member berjalan: <<@image1>>, <<@image2>>, <<@image3>>, <<@image4>>, <<@image5>>. Gaya Gaya MV.\n\nIdentity reference Afris: Afris, member 1.\n\nIdentity reference Vinka: Vinka, member 2.\n\nIdentity reference lila: lila, member 3.\n\nIdentity reference Fara: Fara, member 4.\n\nIdentity reference Kay: Kay, member 5.\n\nCinematic ultra-realistic live-action K-pop music video still. Massive transforming architectural soundstage made of pearl-white walls, brushed-chrome pillars, glass panels, and reflective floors. Luxury high-fashion monochrome outfits in white, black and grey with chrome accents. Dramatic studio lighting, major-label Korean MV production quality. No text, no captions, no logos, no watermark.\n\nPearl-white soundstage.",
+        "prompt": "Create exactly one image with the image_gen tool for one storyboard panel of a music video.\nAspect ratio: 16:9 (landscape). Use the image_gen size closest to this ratio.\n\nAttached images, in attachment order:\n1. <<@image1>>: main character reference \"Afris\".\n2. <<@image2>>: main character reference \"Vinka\".\n3. <<@image3>>: main character reference \"lila\".\n4. <<@image4>>: main character reference \"Fara\".\n5. <<@image5>>: main character reference \"Kay\".\nPass every attached image to image_gen as a reference image (at most 5, which this list never exceeds).\nA token like <<@image1>> in the prompt means attachment 1. Keep the face, hair, body and outfit of each referenced person consistent with the attachments.\n\nSave the final image as a PNG file at exactly this path: <folder sementara job>/hasil.png\nIf image_gen stores the file somewhere else, copy it to that path.\nDo not create or change any other file, and do not run commands other than what is needed to save the image there.\nWhen finished, reply with one line: the path of the saved image.\n\nImage prompt:\nLima member berjalan: <<@image1>>, <<@image2>>, <<@image3>>, <<@image4>>, <<@image5>>. Gaya Gaya MV.\n\nIdentity reference Afris: Afris, member 1.\n\nIdentity reference Vinka: Vinka, member 2.\n\nIdentity reference lila: lila, member 3.\n\nIdentity reference Fara: Fara, member 4.\n\nIdentity reference Kay: Kay, member 5.\n\nCinematic ultra-realistic live-action K-pop music video still. Massive transforming architectural soundstage made of pearl-white walls, brushed-chrome pillars, glass panels, and reflective floors. Luxury high-fashion monochrome outfits in white, black and grey with chrome accents. Dramatic studio lighting, major-label Korean MV production quality. No text, no captions, no logos, no watermark.\n\nPearl-white soundstage.",
+        "estimate": null,
+        "costEstimate": null,
+        "notes": [
+          "5 detail wajah tidak ikut dikirim ke Codex karena batas 5 gambar acuan image_gen."
+        ],
+        "problems": []
+      }
+    ],
+    "readyCount": 1,
+    "total": 0,
+    "balance": null,
+    "canvasName": "A"
+  },
+  "topview": {
+    "items": [
+      {
+        "panelId": "pn_000000000008",
+        "sceneTitle": "Chorus",
+        "panelTitle": "Segi lima dari atas",
+        "assets": [
+          {
+            "id": "as_000000000027",
+            "kind": "character",
+            "name": "Afris"
+          },
+          {
+            "id": "as_000000000030",
+            "kind": "character",
+            "name": "Vinka"
+          },
+          {
+            "id": "as_000000000033",
+            "kind": "character",
+            "name": "lila"
+          },
+          {
+            "id": "as_000000000036",
+            "kind": "character",
+            "name": "Fara"
+          },
+          {
+            "id": "as_000000000039",
+            "kind": "character",
+            "name": "Kay"
+          }
+        ],
+        "modelSource": "project",
+        "textOnlyAssets": [],
+        "referenceIssues": [],
+        "withoutReferences": false,
+        "canSendWithoutReferences": true,
+        "prompt": "<<@chr_1>> memimpin. Top-down bird's-eye view of the main hall. A glowing circular ring on the reflective floor. Five women stand in a pentagon formation inside the ring, arms raised. Symmetrical composition. Exactly five women visible.\n\nIdentity reference Afris: Afris, member 1. Face close-up references for Afris: 1 image.\n\nIdentity reference <<@chr_2>>: Vinka, member 2. Face close-up references for Vinka: 1 image.\n\nIdentity reference <<@chr_3>>: lila, member 3. Face close-up references for lila: 1 image.\n\nIdentity reference <<@chr_4>>: Fara, member 4. Face close-up references for Fara: 1 image.\n\nIdentity reference <<@chr_5>>: Kay, member 5. Face close-up references for Kay: 1 image.\n\nCinematic ultra-realistic live-action K-pop music video still. Massive transforming architectural soundstage made of pearl-white walls, brushed-chrome pillars, glass panels, and reflective floors. Luxury high-fashion monochrome outfits in white, black and grey with chrome accents. Dramatic studio lighting, major-label Korean MV production quality. No text, no captions, no logos, no watermark.",
+        "assetChars": 457,
+        "model": "gpt-image-2",
+        "modelName": "GPT Image 2",
+        "taskType": "image_edit",
+        "references": [
+          {
+            "assetId": "as_000000000027",
+            "name": "Afris",
+            "kind": "character",
+            "nodeId": "node_asset_1",
+            "shortCode": "chr_1",
+            "faceNodeIds": [
+              "node_media_1"
+            ]
+          },
+          {
+            "assetId": "as_000000000030",
+            "name": "Vinka",
+            "kind": "character",
+            "nodeId": "node_asset_2",
+            "shortCode": "chr_2",
+            "faceNodeIds": [
+              "node_media_2"
+            ]
+          },
+          {
+            "assetId": "as_000000000033",
+            "name": "lila",
+            "kind": "character",
+            "nodeId": "node_asset_3",
+            "shortCode": "chr_3",
+            "faceNodeIds": [
+              "node_media_3"
+            ]
+          },
+          {
+            "assetId": "as_000000000036",
+            "name": "Fara",
+            "kind": "character",
+            "nodeId": "node_asset_4",
+            "shortCode": "chr_4",
+            "faceNodeIds": [
+              "node_media_4"
+            ]
+          },
+          {
+            "assetId": "as_000000000039",
+            "name": "Kay",
+            "kind": "character",
+            "nodeId": "node_asset_5",
+            "shortCode": "chr_5",
+            "faceNodeIds": [
+              "node_media_5"
+            ]
+          }
+        ],
+        "droppedFaces": 0,
+        "referenceMax": 16,
+        "inputs": [
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_asset_1",
+              "selection": "primary"
+            },
+            "mention": {
+              "shortCode": "chr_1"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_media_1"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_asset_2",
+              "selection": "primary"
+            },
+            "mention": {
+              "shortCode": "chr_2"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_media_2"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_asset_3",
+              "selection": "primary"
+            },
+            "mention": {
+              "shortCode": "chr_3"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_media_3"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_asset_4",
+              "selection": "primary"
+            },
+            "mention": {
+              "shortCode": "chr_4"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_media_4"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_asset_5",
+              "selection": "primary"
+            },
+            "mention": {
+              "shortCode": "chr_5"
+            }
+          },
+          {
+            "role": "reference_image",
+            "source": {
+              "kind": "canvas_node",
+              "nodeId": "node_media_5"
+            }
+          }
+        ],
+        "parameters": {
+          "aspectRatio": "16:9",
+          "resolution": "1K",
+          "quality": "medium"
+        },
+        "notes": [],
+        "problems": [],
+        "costEstimate": {
+          "credits": 0.4,
+          "estimatedCredits": 0.4,
+          "estimatedPayableCredits": 0.4,
+          "unlimitedAvailable": null,
+          "unlimitedApplied": null,
+          "postpaid": false,
+          "at": null
+        },
+        "estimate": 0.4
+      }
+    ],
+    "readyCount": 1,
+    "total": 0.4,
+    "balance": 10,
+    "canvasName": "A"
+  }
+}
