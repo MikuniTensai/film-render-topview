@@ -1,0 +1,16 @@
+{
+  "loggedIn": true,
+  "authMethod": "claude.ai",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/home/pengguna/.claude/projects",
+  "configDirectory": "/home/pengguna/.claude",
+  "loginExpiresAt": "2000-01-01T00:00:00.000Z",
+  "consoleProfileSignInOffered": true,
+  "email": "pengguna@contoh.test",
+  "orgId": "00000000-0000-4000-8000-000000000000",
+  "orgName": "Contoh Org",
+  "subscriptionType": "team",
+  "storedClaudeAiLogin": true,
+  "planTier": "other"
+}

@@ -1,0 +1,187 @@
+// Job Claude: survei proyek baru dan tulis isi scene (kontrak 4.2, 4.4, 4.5, 5).
+// Job hanya di memori; tidak ada yang memotong kredit, jadi job yang hilang saat aplikasi ditutup tidak perlu dipulihkan.
+import { CLAUDE_TIMEOUT_MS } from './config.mjs';
+import { emit, log } from './bus.mjs';
+import * as store from './store.mjs';
+import { claudeError, getStatus, runClaude } from './claude-runner.mjs';
+import { SURVEY_KINDS, SURVEY_SCHEMAS, SYSTEM_PROMPT, checkAnswers, checkSceneRequest, checkSurveyKind, sceneSchema, scenePrompt, surveyPrompt } from './claude-content.mjs';
+
+const KEEP_FINISHED = 20;
+// Galat yang menghentikan sisa antrean "tulis semua". invalid-output hanya menggagalkan scene itu.
+const STOPPING = new Set(['not-installed', 'not-logged-in', 'usage-limit', 'timeout', 'failed', 'cancelled']);
+
+const jobs = new Map(); // id -> job (dengan controller dan done)
+let active = null;
+
+export function snapshot(job) {
+  const { controller, done, ...rest } = job;
+  return structuredClone(rest);
+}
+
+const publish = (job) => emit('claude', snapshot(job));
+
+export function activeSnapshot() {
+  return active ? snapshot(active) : null;
+}
+
+export function getJob(jobId) {
+  const job = jobs.get(jobId);
+  if (!job) throw new store.NotFoundError('Job Claude');
+  return snapshot(job);
+}
+
+function createJob(kind, { projectId = null, fields = [], sceneIds = [] } = {}) {
+  if (active) throw new store.ConflictError('busy', 'Claude masih mengerjakan permintaan lain.', { jobId: active.id });
+  const job = {
+    id: store.newId('cj'),
+    kind,
+    projectId,
+    status: 'running',
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    timeoutMs: CLAUDE_TIMEOUT_MS,
+    fields,
+    items: sceneIds.map((sceneId) => ({ sceneId, status: 'queued', startedAt: null, finishedAt: null, error: null })),
+    result: null,
+    error: null,
+    controller: new AbortController(),
+  };
+  jobs.set(job.id, job);
+  active = job;
+  return job;
+}
+
+function finish(job, status, error = null) {
+  job.status = status;
+  job.error = error;
+  job.finishedAt = new Date().toISOString();
+  active = null;
+  const finished = [...jobs.values()].filter((item) => item.status !== 'running');
+  for (const old of finished.slice(0, Math.max(0, finished.length - KEEP_FINISHED))) jobs.delete(old.id);
+  publish(job);
+}
+
+function launch(job, work) {
+  publish(job);
+  job.done = work(job).catch((err) => {
+    log('error', `Job Claude gagal tak terduga: ${err.message}`, { projectId: job.projectId || undefined });
+    finish(job, 'failed', claudeError('failed', { detail: err.message }));
+  });
+}
+
+// Cek login sekali per job: `auth status` lebih bisa dipercaya daripada menebak pesan galat `-p`.
+async function preflight() {
+  const status = await getStatus();
+  if (status.state === 'not-installed' || status.state === 'not-logged-in') return { error: claudeError(status.state) };
+  return { cliVersion: status.version };
+}
+
+// ---------- Survei ----------
+
+export function startSurvey(body) {
+  const kind = body.kind;
+  if (!SURVEY_KINDS.includes(kind)) throw new store.InputError('Jenis bantuan survei harus fill, style, atau scenes.');
+  const answers = checkAnswers(body.answers);
+  checkSurveyKind(kind, answers);
+  const job = createJob(`survey-${kind}`);
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema: SURVEY_SCHEMAS[kind],
+      systemPrompt: SYSTEM_PROMPT,
+      prompt: surveyPrompt(kind, answers),
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    job.result = result.output;
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+// ---------- Tulis isi scene ----------
+
+export function startScenes(projectId, body) {
+  const project = store.getProject(projectId);
+  const request = checkSceneRequest(body);
+  for (const sceneId of request.sceneIds) store.findScene(projectId, sceneId);
+  const ordered = project.scenes.filter((scene) => request.sceneIds.includes(scene.id));
+  const withDraft = ordered.filter((scene) => scene.draft).map((scene) => scene.id);
+  if (withDraft.length && !request.replaceDrafts) {
+    throw new store.ConflictError('draft-exists', 'Ada scene yang drafnya belum ditinjau.', { sceneIds: withDraft });
+  }
+  const job = createJob('scenes', { projectId, fields: request.fields, sceneIds: ordered.map((scene) => scene.id) });
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return stopQueue(job, check.error);
+    for (const item of job.items) {
+      if (job.controller.signal.aborted) return stopQueue(job, claudeError('cancelled'));
+      const error = await writeScene(job, item, request, check.cliVersion);
+      if (error && STOPPING.has(error.code)) return stopQueue(job, error);
+    }
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+/** Mengembalikan galat item (atau null). Draf disimpan begitu scene selesai. */
+async function writeScene(job, item, request, cliVersion) {
+  const { projectId } = job;
+  let project;
+  try {
+    project = store.findScene(projectId, item.sceneId).project;
+  } catch {
+    item.status = 'skipped'; // scene dihapus selagi job berjalan
+    publish(job);
+    return null;
+  }
+  item.status = 'running';
+  item.startedAt = new Date().toISOString();
+  publish(job);
+  const result = await runClaude({
+    schema: sceneSchema(request.fields),
+    systemPrompt: SYSTEM_PROMPT,
+    prompt: scenePrompt({ project, sceneId: item.sceneId, fields: request.fields, instruction: request.instruction }),
+    signal: job.controller.signal,
+    meta: { jobId: job.id, kind: job.kind, projectId, sceneId: item.sceneId, cliVersion },
+  });
+  item.finishedAt = new Date().toISOString();
+  let error = result.ok ? null : result.error;
+  if (result.ok) {
+    // Teks kosong dari Claude berarti "tidak ada usulan" untuk isian itu.
+    const fields = Object.fromEntries(Object.entries(result.output).filter(([, value]) => value !== ''));
+    if (!Object.keys(fields).length) {
+      error = claudeError('invalid-output', { raw: JSON.stringify(result.output) });
+    } else {
+      try {
+        store.setSceneDraft(projectId, item.sceneId, { jobId: job.id, requested: request.fields, instruction: request.instruction, fields });
+      } catch {
+        item.status = 'skipped'; // scene atau proyek dihapus selagi Claude menulis
+        publish(job);
+        return null;
+      }
+    }
+  }
+  item.status = error ? (error.code === 'cancelled' ? 'cancelled' : 'failed') : 'done';
+  item.error = error;
+  publish(job);
+  return error;
+}
+
+function stopQueue(job, error) {
+  for (const item of job.items) if (item.status === 'queued') item.status = 'skipped';
+  finish(job, error.code === 'cancelled' ? 'cancelled' : 'failed', error);
+}
+
+// ---------- Batal ----------
+
+export async function cancelJob(jobId) {
+  const job = jobs.get(jobId);
+  if (!job) throw new store.NotFoundError('Job Claude');
+  if (job.status !== 'running') throw new store.ConflictError('job-finished', 'Job ini sudah selesai.');
+  job.controller.abort();
+  await job.done;
+  return snapshot(job);
+}
