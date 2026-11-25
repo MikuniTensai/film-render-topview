@@ -899,7 +899,7 @@ export async function deleteAsset(projectId, assetId, { confirm = false } = {}) 
       rewrittenPrompts.push({ panelId: panel.id, prompt: panel.prompt });
     }
   }
-  await trashImages(project, [...asset.images, ...asset.faceImages], assetsDir(project.id));
+  await trashImages(project, [...asset.images, ...asset.faceImages, ...(asset.voice?.audio ? [asset.voice.audio] : [])], assetsDir(project.id));
   project.assets = project.assets.filter((item) => item.id !== assetId);
   const sections = detachSinger(project, assetId);
   save(project);
@@ -1341,7 +1341,7 @@ export function lockLyrics(projectId, locked) {
  * null = musik tidak berubah; selain itu label bagian lirik yang penyanyinya berubah.
  */
 function detachSinger(project, assetId) {
-  const { lyrics, draft } = project.music;
+  const { lyrics } = project.music;
   for (const scene of project.scenes) delete scene.lipSync[assetId];
   const sections = [];
   for (const section of lyrics.sections) {
@@ -1355,8 +1355,7 @@ function detachSinger(project, assetId) {
     }
     sections.push(section.label);
   }
-  const referenced = draft.reference?.assetId === assetId;
-  if (referenced) draft.reference = null;
+  const referenced = dropVoiceReference(project, assetId);
   return sections.length || referenced ? sections : null;
 }
 
@@ -1501,4 +1500,78 @@ export async function deleteTrack(projectId, trackId) {
 export function songDurationSec(project) {
   const active = project.music.tracks.find((track) => track.id === project.music.activeTrackId);
   return active?.durationSec ?? project.settings.songDurationSec;
+}
+
+// ---------- Suara acuan aset Karakter (MU11, kontrak-musik.md bagian 8) ----------
+
+export const VOICE_LIMITS = { description: 300 };
+// Teks pernyataan disimpan server, bukan dari klien, supaya isi izin yang tercatat selalu sama dan tidak kosong.
+export const VOICE_CONSENT_TEXT =
+  'Saya pemilik suara di rekaman ini, atau pemiliknya sudah mengizinkan rekaman ini dipakai sebagai acuan suara di proyek ini.';
+
+function findCharacter(projectId, assetId) {
+  const found = findAsset(projectId, assetId);
+  if (found.asset.kind !== 'character') throw new InputError('Suara acuan hanya untuk aset Karakter.');
+  return found;
+}
+
+const emptyVoice = () => ({ description: '', audio: null, consent: null });
+
+/** Rekaman yang tidak lagi boleh jadi acuan dilepas dari draf musik. Mengembalikan true bila draf berubah. */
+function dropVoiceReference(project, assetId) {
+  const { draft } = project.music;
+  if (draft.reference?.kind !== 'karakter' || draft.reference.assetId !== assetId) return false;
+  draft.reference = null;
+  return true;
+}
+
+/** Deskripsi suara dan centang izin. Mencabut izin tidak menghapus rekaman; rekaman hanya tidak bisa dipilih. */
+export function setAssetVoice(projectId, assetId, patch) {
+  const { project, asset } = findCharacter(projectId, assetId);
+  checkObject(patch, 'suara acuan');
+  const extra = Object.keys(patch).filter((key) => !['description', 'consent'].includes(key));
+  if (extra.length) throw new InputError(`Isian suara acuan tidak dikenal: ${extra.join(', ')}.`);
+  if ('consent' in patch && typeof patch.consent !== 'boolean') throw new InputError('Isian "consent" harus benar atau salah.');
+  const description = 'description' in patch ? checkText(patch.description, 'description', VOICE_LIMITS.description).trim() : null;
+  asset.voice ??= emptyVoice();
+  if (description !== null) asset.voice.description = description;
+  let draftChanged = false;
+  if ('consent' in patch) {
+    if (!patch.consent) {
+      asset.voice.consent = null;
+      draftChanged = dropVoiceReference(project, assetId);
+    } else if (!asset.voice.consent) {
+      asset.voice.consent = { confirmedAt: new Date().toISOString(), text: VOICE_CONSENT_TEXT };
+    }
+  }
+  assetChanged(project, asset);
+  if (draftChanged) emit('music', { projectId, changed: 'draft', music: project.music });
+  return asset;
+}
+
+/** Dipanggil sebelum berkas dibaca: rekaman tanpa centang izin ditolak tanpa menyimpan apa pun. */
+export function checkVoiceUpload(projectId, assetId) {
+  const { asset } = findCharacter(projectId, assetId);
+  if (!asset.voice?.consent) throw new InputError('Centang pernyataan izin pemilik suara dulu sebelum mengunggah rekaman.');
+}
+
+/** `saved` dari saveAudioUpload ke folder assets/. Rekaman lama (bila ada) pindah ke trash/. */
+export async function setVoiceAudio(projectId, assetId, saved, originalName) {
+  const { project, asset } = findCharacter(projectId, assetId);
+  // Izin bisa dicabut selagi berkas masih diunggah.
+  if (!asset.voice?.consent) throw new InputError('Izin pemilik suara dicabut selama unggah. Rekaman tidak disimpan.');
+  if (asset.voice.audio) await trashImages(project, [asset.voice.audio], assetsDir(project.id));
+  asset.voice.audio = { ...saved, originalName: displayName(originalName), createdAt: new Date().toISOString() };
+  return assetChanged(project, asset);
+}
+
+export async function deleteVoiceAudio(projectId, assetId) {
+  const { project, asset } = findCharacter(projectId, assetId);
+  if (!asset.voice?.audio) throw new NotFoundError('Rekaman suara');
+  await trashImages(project, [asset.voice.audio], assetsDir(project.id));
+  asset.voice.audio = null;
+  const draftChanged = dropVoiceReference(project, assetId);
+  assetChanged(project, asset);
+  if (draftChanged) emit('music', { projectId, changed: 'draft', music: project.music });
+  return asset;
 }

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { PROJECT_ID_PATTERN, musicDir } from './config.mjs';
+import { PROJECT_ID_PATTERN, assetsDir, musicDir } from './config.mjs';
 import * as store from './store.mjs';
 import * as topview from './topview.mjs';
 import * as music from './music.mjs';
@@ -12,18 +12,21 @@ import { sendRanged } from './video-routes.mjs';
 
 const AUDIO_TYPES = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4' };
 
-/** /music-files/<id proyek>/<berkas> untuk versi lagu dan audio acuan, dengan Range. false bila tidak ada. */
+/**
+ * /music-files/<id proyek>/<berkas> untuk versi lagu (`mt_`), audio acuan (`mr_`), dan rekaman suara Karakter (`av_`,
+ * disimpan di assets/), dengan Range. false bila tidak ada.
+ */
 export function serveMusicFile(req, res, pathname) {
   const [projectId, file, ...extra] = pathname.slice('/music-files/'.length).split('/');
-  const match = /^m[tr]_[0-9a-f]{12}\.(mp3|wav|m4a)$/.exec(file || '');
+  const match = /^(mt|mr|av)_[0-9a-f]{12}\.(mp3|wav|m4a)$/.exec(file || '');
   if (extra.length || !match || !PROJECT_ID_PATTERN.test(projectId)) return false;
-  const full = path.join(musicDir(projectId), file);
+  const full = path.join(match[1] === 'av' ? assetsDir(projectId) : musicDir(projectId), file);
   if (!fs.existsSync(full)) return false;
-  sendRanged(req, res, full, AUDIO_TYPES[match[1]]);
+  sendRanged(req, res, full, AUDIO_TYPES[match[2]]);
   return true;
 }
 
-const UPLOAD_PATH = /^\/api\/projects\/pr_[0-9a-f]{12}\/music\/(references|tracks)$/;
+const UPLOAD_PATH = /^\/api\/projects\/pr_[0-9a-f]{12}\/(music\/(references|tracks)|assets\/as_[0-9a-f]{12}\/voice\/audio)$/;
 
 /** Rute musik yang menerima berkas audio mentah, bukan JSON. */
 export const isMusicUpload = (method, pathname) => method === 'POST' && UPLOAD_PATH.test(pathname);
@@ -84,7 +87,7 @@ async function referenceOptions(projectId) {
     bytes: audio.bytes,
     durationSec: audio.durationSec,
     selected: draft.reference?.kind === kind && (draft.reference.referenceId ?? draft.reference.assetId) === id,
-    fits: (models || []).map((model) => ({ submitModel: model.submitModel, displayName: model.displayName, problems: audioFit(audio, model) })),
+    fits: fitsFor(audio, models),
   });
   return {
     sendable: music.REFERENCE_SENDABLE,
@@ -94,6 +97,37 @@ async function referenceOptions(projectId) {
       ...project.assets.filter(store.hasUsableVoice).map((asset) => item('karakter', asset.id, asset.name, asset.voice.audio)),
     ],
   };
+}
+
+const fitsFor = (audio, models) =>
+  (models || []).map((model) => ({ submitModel: model.submitModel, displayName: model.displayName, problems: audioFit(audio, model) }));
+
+/** Suara acuan aset Karakter (kontrak bagian 8). Rekaman tidak pernah dikirim ke Topview, termasuk klon suara. */
+async function handleVoice(projectId, assetId, tail, { body, req, url, ok }) {
+  if (tail === 'GET /') {
+    const { asset } = store.findAsset(projectId, assetId);
+    if (asset.kind !== 'character') throw new store.InputError('Suara acuan hanya untuk aset Karakter.');
+    const models = asset.voice?.audio ? await musicModels() : [];
+    return ok({
+      voice: asset.voice,
+      consentText: store.VOICE_CONSENT_TEXT,
+      fits: asset.voice?.audio ? fitsFor(asset.voice.audio, models) : [],
+      note: models ? null : 'Topview belum terhubung, kecocokan per model belum terbaca.',
+    });
+  }
+  if (tail === 'PUT /') return ok({ asset: store.setAssetVoice(projectId, assetId, body) });
+  if (tail === 'POST /audio') {
+    store.checkVoiceUpload(projectId, assetId);
+    const saved = await music.saveAudioUpload(req, assetsDir(projectId), 'av', music.REFERENCE_MAX_BYTES);
+    try {
+      return ok({ asset: await store.setVoiceAudio(projectId, assetId, saved, url.searchParams.get('name')) });
+    } catch (err) {
+      await fsp.rm(path.join(assetsDir(projectId), saved.file), { force: true });
+      throw err;
+    }
+  }
+  if (tail === 'DELETE /audio') return ok({ asset: await store.deleteVoiceAudio(projectId, assetId) });
+  return null;
 }
 
 export async function handleMusicApi({ method, parts, body, req, url, send }) {
@@ -107,6 +141,7 @@ export async function handleMusicApi({ method, parts, body, req, url, send }) {
       store.getProject(projectId);
       return ok(await topview.getMusicModels({ refresh: url.searchParams.get('refresh') === '1' }));
     }
+    if (rest[0] === 'assets' && rest[1] && rest[2] === 'voice') return await handleVoice(projectId, rest[1], `${method} /${rest.slice(3).join('/')}`, { body, req, url, ok });
     if (rest[0] !== 'music') return null;
     if (route === 'GET /music') {
       const project = store.getProject(projectId);
@@ -121,7 +156,7 @@ export async function handleMusicApi({ method, parts, body, req, url, send }) {
     if (route === 'GET /music/reference-options') return ok(await referenceOptions(projectId));
     if (route === 'POST /music/references') {
       store.checkMusicRoom(projectId, 'references');
-      const saved = await music.saveAudioUpload(req, projectId, 'mr', music.REFERENCE_MAX_BYTES);
+      const saved = await music.saveAudioUpload(req, musicDir(projectId), 'mr', music.REFERENCE_MAX_BYTES);
       return ok({ reference: store.addMusicReference(projectId, saved, url.searchParams.get('name')) });
     }
     if (method === 'DELETE' && rest[1] === 'references' && rest[2] && rest.length === 3) {
@@ -129,7 +164,7 @@ export async function handleMusicApi({ method, parts, body, req, url, send }) {
     }
     if (route === 'POST /music/tracks') {
       store.checkMusicRoom(projectId, 'tracks');
-      const saved = await music.saveAudioUpload(req, projectId, 'mt', music.TRACK_MAX_BYTES);
+      const saved = await music.saveAudioUpload(req, musicDir(projectId), 'mt', music.TRACK_MAX_BYTES);
       try {
         return ok({ track: store.addUploadedTrack(projectId, saved, { title: url.searchParams.get('title'), originalName: url.searchParams.get('name') }) });
       } catch (err) {

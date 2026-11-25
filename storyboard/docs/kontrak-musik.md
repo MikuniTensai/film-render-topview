@@ -16,7 +16,8 @@
 | MU2 | klien musik Topview | hanya baca konfigurasi model (bagian 3); perkiraan, submit, pantau, unduh belum ada |
 | MU3 | lirik, kunci, kompilasi, draf musik, audio acuan | berlaku (bagian 4 sampai 6) |
 | MU5 | unggah lagu, versi, lagu aktif, berkas dengan `Range` | berlaku (bagian 7) |
-| MU4, MU6, MU7, MU8, MU11, MU12 | generate musik, waktu bagian dan scene turunan, potongan, ekspor, suara acuan, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 9 masih usulan |
+| MU11 | suara acuan Karakter: deskripsi, izin, rekaman | berlaku (bagian 8) |
+| MU4, MU6, MU7, MU8, MU12 | generate musik, waktu bagian dan scene turunan, potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 10 masih usulan |
 
 ## Keputusan yang belum dijawab Ay
 
@@ -27,7 +28,7 @@ berubah:
 |---|---|---|
 | MQ6 | penanda penyanyi ikut di lirik terkirim, bisa dimatikan | `music.draft.singerMarkers` bawaan `true` (bagian 5). RENCANA bagian 6 menulis bawaan `false`; brief Nisa 25 Nov meminta bawaan nyala |
 | MQ7 | tanpa audio acuan dulu | `music.draft.reference` bawaan `null`; audio acuan belum dikirim (bagian 6) |
-| MQ8 | rekaman suara member belum boleh diunggah tanpa centang izin | `asset.voice.consent` (MU11, belum ada rutenya) |
+| MQ8 | rekaman suara member belum boleh diunggah tanpa centang izin | `asset.voice.consent` wajib sebelum unggah rekaman (bagian 8) |
 | MQ9 | satu klip lip sync per karakter, centang bawaan mati | `scene.lipSync` bawaan `{}` |
 | MQ10 | dua uji lip sync kecil (S2 Seedance, S4 avatar) | belum ada kode |
 
@@ -60,7 +61,8 @@ ditimpa. Tidak ada field lama yang dihapus atau diubah; `scene.lyrics` tetap apa
 `music`: `{ projectId, changed, music }`, dengan `changed` salah satu dari `lyrics`, `draft`, `references`, `tracks`.
 Dipancarkan saat kunci atau buka kunci lirik, audio acuan atau versi lagu berubah, dan saat aset yang dipakai lirik
 dihapus. Simpan teks yang diketik (`PUT music/lyrics`, `PATCH music/draft`) tidak memancarkan event, sama dengan isian
-scene, supaya teks yang sedang diketik tidak tertimpa.
+scene, supaya teks yang sedang diketik tidak tertimpa. `changed: "draft"` dipancarkan hanya bila server sendiri mengubah
+draf: audio acuan Karakter dilepas karena izin dicabut atau rekamannya dihapus (bagian 8).
 
 ## 3. Model musik (`GET /api/projects/<id>/music-models[?refresh=1]`)
 
@@ -244,20 +246,48 @@ Satu audio acuan per lagu (`maxAudios: 1` di konfigurasi).
   klien (`public/js/video-summary.js`, masih membaca `settings.songDurationSec`); memindahkannya ke durasi lagu aktif
   adalah bagian MU9, karena jalur ini tidak menyentuh `public/`.
 
-Berkas: `GET /music-files/<id proyek>/<berkas>` untuk `mt_…` dan `mr_…` (`.mp3`, `.wav`, `.m4a`), mendukung `Range`
-(206, dan 416 bila di luar ukuran) supaya pemutar bisa melompat.
+Berkas: `GET /music-files/<id proyek>/<berkas>` untuk `mt_…` dan `mr_…` di `music/`, serta `av_…` (rekaman suara
+Karakter) di `assets/` (`.mp3`, `.wav`, `.m4a`), mendukung `Range` (206, dan 416 bila di luar ukuran) supaya pemutar
+bisa melompat. Nama lain atau berkas yang tidak ada: 404.
 
-## 8. Belum terverifikasi
+## 8. Suara acuan Karakter (MU11)
+
+Hanya aset `kind: "character"`; aset lain 400. `voice` bawaan `null` dan baru dibuat saat pertama kali diisi.
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `GET /assets/<aid>/voice` | | `{ voice, consentText, fits, note }` |
+| `PUT /assets/<aid>/voice` | sebagian dari `{ description, consent }` | `{ asset }` |
+| `POST /assets/<aid>/voice/audio?name=<nama berkas>` | berkas mentah seperti audio acuan | `{ asset }` |
+| `DELETE /assets/<aid>/voice/audio` | berkas ke `trash/` | `{ asset }` |
+
+- `description`: teks maks 300, spasi tepi dibuang. Dipakai penanda penyanyi di lirik terkirim (4.4), jadi pendek.
+- `consent`: boolean. `true` menyimpan `{ confirmedAt, text }` sekali; centang ulang tidak mengganti waktu. `text` adalah
+  pernyataan dari server (`consentText`), bukan kiriman klien:
+  "Saya pemilik suara di rekaman ini, atau pemiliknya sudah mengizinkan rekaman ini dipakai sebagai acuan suara di
+  proyek ini." Kalimat ini usulan Tia; kata finalnya menunggu Ay dan mockup Musik v2.
+- `false` mencabut izin: `consent` menjadi `null`, rekaman **tidak** dihapus, tidak muncul di `reference-options`, tidak
+  bisa dipilih sebagai acuan, dan bila sedang dipilih di draf musik, `draft.reference` menjadi `null` (event `music`,
+  `changed: "draft"`).
+- Unggah rekaman: ditolak 400 tanpa izin, sebelum berkas dibaca. Jenis, ukuran (maks 20 MB), dan `ffprobe` sama dengan
+  audio acuan (bagian 6). Berkas `av_<12 hex>.<ext>` di `assets/`. Rekaman baru menggantikan yang lama (yang lama ke
+  `trash/`). Bila izin dicabut selagi berkas diunggah, berkas dibuang dan jawabannya 400.
+- Hapus rekaman tidak mencabut izin. Hapus aset memindahkan rekamannya ke `trash/` bersama gambar aset.
+- `fits`: kecocokan rekaman dengan batas audio acuan tiap model (`limits.audio` dari konfigurasi, sama dengan bagian 6),
+  `[]` bila belum ada rekaman. `note` terisi bila Topview belum terhubung.
+- Rekaman tidak pernah dikirim ke Topview, termasuk `topview_clone_voice` (dicek tes `voice-api.test.mjs`). Event yang
+  dipancarkan: `asset`, sama dengan perubahan aset lain.
+
+## 9. Belum terverifikasi
 
 - Semua yang butuh Topview asli: bentuk jawaban konfigurasi di akun Ay, arti `maxPromptLength`, cara Topview menghitung
   panjang lirik, apakah penanda `[label: deskripsi]` dituruti atau ikut dinyanyikan (S1).
 - Jalur `fileId` audio (`ta_upload_*`): belum dipanggil.
 - Tes memakai Topview tiruan dan berkas audio buatan sendiri; tidak ada generate musik asli.
 
-## 9. Rute paket berikutnya (usulan, belum ada)
+## 10. Rute paket berikutnya (usulan, belum ada)
 
 `POST /music/preview`, `POST /music/generate`, `POST /music/resume` (MU4); `PUT /music/tracks/<tid>/section-times`,
 `GET /scenes/<sid>/derived`, `lipSync` di `PATCH /scenes/<sid>` (MU6); `PUT /music/tracks/<tid>/ranges/<sceneId>`,
 `POST /music/tracks/<tid>/cuts/<sceneId>[/topview]` (MU7); `GET /mv/summary`, `POST /mv/export`,
-`POST /mv/export/<eid>/cancel` (MU8); `PUT /assets/<aid>/voice`, `POST` dan `DELETE /assets/<aid>/voice/audio` (MU11);
-`POST /scenes/<sid>/lipsync-clips` (MU12). Bentuknya mengikuti RENCANA-MUSIK bagian 7 sampai paketnya dikerjakan.
+`POST /mv/export/<eid>/cancel` (MU8); `POST /scenes/<sid>/lipsync-clips` (MU12). Bentuknya mengikuti RENCANA-MUSIK bagian 7 sampai paketnya dikerjakan.

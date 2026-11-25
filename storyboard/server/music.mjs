@@ -2,7 +2,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { musicDir } from './config.mjs';
 import { InputError, UploadError, newId } from './store.mjs';
 
 /** Menjalankan program dengan argv tetap tanpa shell (aturan claude-runner.test). Gagal start atau kode keluar bukan 0: reject. */
@@ -65,10 +64,9 @@ export async function probeAudio(file) {
  * Mengalirkan unggahan ke `<id>.part`, memeriksa batas ukuran, byte awal, dan ffprobe, lalu rename
  * (pola saveVideo di video.mjs). Gagal di tahap mana pun: tidak ada berkas tersisa.
  */
-export async function saveAudioUpload(req, projectId, prefix, maxBytes) {
+export async function saveAudioUpload(req, dir, prefix, maxBytes) {
   const tooBig = () => new UploadError(413, `Berkas lebih dari ${maxBytes / 1024 / 1024} MB.`);
   if (Number(req.headers['content-length'] || 0) > maxBytes) throw tooBig();
-  const dir = musicDir(projectId);
   const id = newId(prefix);
   await fsp.mkdir(dir, { recursive: true });
   const tmp = path.join(dir, `${id}.part`);
