@@ -1,9 +1,27 @@
 // Rute musik proyek (docs/kontrak-musik.md). index.mjs memanggil handleMusicApi sebelum rute proyek lain;
 // `parts` sudah tanpa awalan "api".
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { PROJECT_ID_PATTERN, musicDir } from './config.mjs';
 import * as store from './store.mjs';
 import * as topview from './topview.mjs';
 import * as music from './music.mjs';
 import { audioFit, compileLyrics, sectionsFromScenes } from './lyrics.mjs';
+import { sendRanged } from './video-routes.mjs';
+
+const AUDIO_TYPES = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4' };
+
+/** /music-files/<id proyek>/<berkas> untuk versi lagu dan audio acuan, dengan Range. false bila tidak ada. */
+export function serveMusicFile(req, res, pathname) {
+  const [projectId, file, ...extra] = pathname.slice('/music-files/'.length).split('/');
+  const match = /^m[tr]_[0-9a-f]{12}\.(mp3|wav|m4a)$/.exec(file || '');
+  if (extra.length || !match || !PROJECT_ID_PATTERN.test(projectId)) return false;
+  const full = path.join(musicDir(projectId), file);
+  if (!fs.existsSync(full)) return false;
+  sendRanged(req, res, full, AUDIO_TYPES[match[1]]);
+  return true;
+}
 
 const UPLOAD_PATH = /^\/api\/projects\/pr_[0-9a-f]{12}\/music\/(references|tracks)$/;
 
@@ -108,6 +126,23 @@ export async function handleMusicApi({ method, parts, body, req, url, send }) {
     }
     if (method === 'DELETE' && rest[1] === 'references' && rest[2] && rest.length === 3) {
       return ok({ ok: true, draft: await store.deleteMusicReference(projectId, rest[2]) });
+    }
+    if (route === 'POST /music/tracks') {
+      store.checkMusicRoom(projectId, 'tracks');
+      const saved = await music.saveAudioUpload(req, projectId, 'mt', music.TRACK_MAX_BYTES);
+      try {
+        return ok({ track: store.addUploadedTrack(projectId, saved, { title: url.searchParams.get('title'), originalName: url.searchParams.get('name') }) });
+      } catch (err) {
+        // Judul tidak sah baru ketahuan sesudah berkas tertulis; jangan tinggalkan berkas tanpa versi.
+        await fsp.rm(path.join(musicDir(projectId), saved.file), { force: true });
+        throw err;
+      }
+    }
+    if (rest[1] === 'tracks' && rest[2]) {
+      const tail = `${method} /${rest.slice(3).join('/')}`;
+      if (tail === 'PATCH /') return ok({ track: store.updateTrack(projectId, rest[2], body) });
+      if (tail === 'POST /activate') return ok({ activeTrackId: store.activateTrack(projectId, rest[2]) });
+      if (tail === 'DELETE /') return ok({ music: await store.deleteTrack(projectId, rest[2]) });
     }
   } catch (err) {
     if (err instanceof store.ConflictError) return send(409, { error: err.message, code: err.code, ...err.extra });

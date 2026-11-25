@@ -7,8 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { MUSIC_CONFIG, startFakeTopview } from './fake-topview.mjs';
 import { freePort } from './free-port.mjs';
+import { execFileSync } from 'node:child_process';
 import { greatToGrowV6 } from './fixtures/proyek-gtg.mjs';
 import { wavBytes } from './fixtures/audio-uji.mjs';
+import { VIDEO_UJI_MP4 } from './fixtures/video-uji.mjs';
 
 const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -342,6 +344,144 @@ test('aset penyanyi dihapus: dilepas dari lirik dan lip sync, lirik terkunci tet
   events.length = 0;
   await api('DELETE', inProject(`/assets/${style.id}?confirm=1`));
   assert.deepEqual(musicEvents(), []);
+});
+
+// ---------- MU5: versi lagu ----------
+
+/** MP3 atau M4A nada sinus dari ffmpeg lokal (pemasang ffprobe juga memasang ffmpeg). */
+function encoded(extension, seconds, withVideo = false) {
+  const file = path.join(dataDir, `uji.${extension}`);
+  const video = withVideo ? ['-f', 'lavfi', '-i', `color=c=gray:s=64x64:d=${seconds}`] : [];
+  execFileSync('ffmpeg', ['-v', 'error', '-y', ...video, '-f', 'lavfi', '-i', `sine=frequency=440:duration=${seconds}`, '-shortest', file]);
+  return fs.readFileSync(file);
+}
+const tracks = async () => (await music()).tracks;
+const songDuration = async () => (await api('GET', inProject('/music'))).data.songDurationSec;
+
+test('unggah lagu: WAV, MP3, M4A, jenis dari byte awal, durasi ffprobe, judul, tidak otomatis aktif', async () => {
+  const { lyrics } = await music();
+  events.length = 0;
+  const wav = await upload('/music/tracks?name=Demo%20Ay.wav', wavBytes(4));
+  assert.equal(wav.status, 200);
+  const { track } = wav.data;
+  assert.match(track.id, /^mt_[0-9a-f]{12}$/);
+  assert.deepEqual(
+    { ...track, id: 'x', createdAt: 'x' },
+    {
+      id: 'x', file: `${track.id}.wav`, mime: 'audio/wav', bytes: wavBytes(4).length, durationSec: 4, title: 'Demo Ay', source: 'unggah',
+      request: null, lyricsSha: lyrics.sha, sectionTimes: {}, taskId: null, outputIndex: null, estimate: null, actualCredits: null,
+      ranges: {}, cuts: {}, singerCuts: {}, createdAt: 'x',
+    },
+  );
+  assert.deepEqual(musicEvents(), ['tracks']);
+
+  // Content-Type MP3 dikirim sebagai octet-stream: jenis tetap dari byte awal, bukan dari header.
+  const mp3 = await upload('/music/tracks?name=lagu.wav&title=%20Versi%20MP3%20', encoded('mp3', 2), 'application/octet-stream');
+  assert.deepEqual([mp3.status, mp3.data.track.mime, mp3.data.track.file.split('.').pop(), mp3.data.track.title], [200, 'audio/mpeg', 'mp3', 'Versi MP3']);
+  assert.ok(Math.abs(mp3.data.track.durationSec - 2) < 0.1, String(mp3.data.track.durationSec));
+  const m4a = await upload('/music/tracks', encoded('m4a', 2), 'audio/mp4');
+  assert.deepEqual([m4a.status, m4a.data.track.mime, m4a.data.track.title], [200, 'audio/mp4', 'Lagu 3']);
+
+  const music3 = await music();
+  assert.equal(music3.activeTrackId, null);
+  assert.equal(await songDuration(), null, 'belum ada lagu aktif: angka Pengaturan (kosong di proyek ini)');
+  assert.deepEqual(musicFiles().filter((file) => file.startsWith('mt_')).sort(), music3.tracks.map((item) => item.file).sort());
+});
+
+test('unggah lagu ditolak tanpa meninggalkan berkas: berisi video, bukan audio, judul tidak sah', async () => {
+  const before = musicFiles();
+  for (const [route, bytes, type, status, message] of [
+    ['/music/tracks', encoded('mp4', 1, true), 'audio/mp4', 415, /berisi video/],
+    ['/music/tracks', VIDEO_UJI_MP4, 'audio/mp4', 415, /tidak terbaca sebagai audio/],
+    ['/music/tracks', Buffer.from('bukan audio sama sekali'), 'audio/mpeg', 415, /Hanya audio MP3, WAV, atau M4A/],
+    [`/music/tracks?title=${'x'.repeat(121)}`, wavBytes(1), 'audio/wav', 400, /Judul versi lagu terlalu panjang/],
+    ['/music/tracks?title=%20%20', wavBytes(1), 'audio/wav', 400, /Judul versi lagu tidak boleh kosong/],
+  ]) {
+    const { status: got, data } = await upload(route, bytes, type);
+    assert.equal(got, status, String(message));
+    assert.match(data.error, message);
+  }
+  assert.deepEqual(musicFiles(), before);
+  assert.equal((await tracks()).length, 3);
+});
+
+test('versi lagu: ganti judul, pilih aktif, durasi lagu aktif dipakai, rute salah ditolak', async () => {
+  const [first, second] = await tracks();
+  const renamed = await api('PATCH', inProject(`/music/tracks/${first.id}`), { title: 'Demo pertama' });
+  assert.deepEqual([renamed.status, renamed.data.track.title], [200, 'Demo pertama']);
+  for (const [body, message] of [[{ title: '' }, /tidak boleh kosong/], [{ title: null }, /tidak boleh kosong/], [{ file: 'x.wav' }, /tidak dikenal: file/]]) {
+    const { status, data } = await api('PATCH', inProject(`/music/tracks/${first.id}`), body);
+    assert.equal(status, 400);
+    assert.match(data.error, message);
+  }
+  assert.equal((await api('PATCH', inProject('/music/tracks/mt_000000000000'), { title: 'X' })).status, 404);
+
+  events.length = 0;
+  const active = await api('POST', inProject(`/music/tracks/${second.id}/activate`));
+  assert.deepEqual(active.data, { activeTrackId: second.id });
+  assert.deepEqual(musicEvents(), ['tracks']);
+  assert.equal(await songDuration(), second.durationSec);
+  assert.equal((await api('POST', inProject('/music/tracks/mt_000000000000/activate'))).status, 404);
+});
+
+test('berkas musik dilayani dengan Range: 206 sebagian, 416 di luar ukuran, 200 utuh, path asing 404', async () => {
+  const [first] = await tracks();
+  const url = `${BASE}/music-files/${ID}/${first.file}`;
+  const part = await fetch(url, { headers: { Range: 'bytes=0-11' } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('content-range'), `bytes 0-11/${first.bytes}`);
+  assert.equal(Buffer.from(await part.arrayBuffer()).toString('latin1'), `RIFF${Buffer.from(wavBytes(4).subarray(4, 8)).toString('latin1')}WAVE`);
+  const tail = await fetch(url, { headers: { Range: 'bytes=-4' } });
+  assert.deepEqual([tail.status, (await tail.arrayBuffer()).byteLength], [206, 4]);
+  const outside = await fetch(url, { headers: { Range: `bytes=${first.bytes}-` } });
+  assert.deepEqual([outside.status, outside.headers.get('content-range')], [416, `bytes */${first.bytes}`]);
+  const whole = await fetch(url);
+  assert.deepEqual([whole.status, whole.headers.get('content-type'), whole.headers.get('accept-ranges'), (await whole.arrayBuffer()).byteLength], [200, 'audio/wav', 'bytes', first.bytes]);
+  for (const bad of [`${ID}/project.json`, `${ID}/mt_000000000000.wav`, `${ID}/${first.id}.txt`, `pr_000000000000/${first.file}`, `${ID}/..%2Fproject.json`, `${ID}/${first.file}/x`]) {
+    assert.equal((await fetch(`${BASE}/music-files/${bad}`)).status, 404, bad);
+  }
+});
+
+test('lirik diubah sesudah lagu dibuat: versi itu jadi "dari lirik versi lama", tidak dihapus', async () => {
+  const [first] = await tracks();
+  assert.equal(first.lyricsSha, (await music()).lyrics.sha);
+  await api('POST', inProject('/music/lyrics/unlock'));
+  const sections = (await music()).lyrics.sections;
+  sections[0].lines[0].text = 'B! P! A! (sekali lagi!)';
+  assert.equal((await putLyrics(sections)).status, 200);
+  const locked = (await api('POST', inProject('/music/lyrics/lock'))).data;
+  assert.deepEqual(locked.staleTrackIds.sort(), (await tracks()).map((track) => track.id).sort());
+  assert.equal((await tracks()).length, 3);
+});
+
+test('hapus versi lagu: ditolak saat klip aktif memakainya, lagu aktif dikosongkan tanpa pengganti, berkas ke trash', async () => {
+  const { activeTrackId, tracks: all } = await music();
+  const active = all.find((track) => track.id === activeTrackId);
+  const store = await import('../server/store.mjs');
+  // Rute potongan (MU7) dan klip lip sync (MU12) belum ada, jadi klip yang memakai versi ini dipasang langsung di memori.
+  const clip = store.getProject(ID).scenes.flatMap((scene) => scene.clips).find((item) => item.job?.status === 'failed');
+  const saved = { job: clip.job, lipSync: clip.lipSync, references: clip.references };
+  const cut = { role: 'reference_audio', canvasId: 'canvas_a', nodeId: 'node_cut', title: 'potongan', origin: { kind: 'scene-cut', trackId: activeTrackId, sceneId: 'sc_x', assetId: null } };
+  for (const usage of [{ lipSync: { assetId: 'semua', trackId: activeTrackId, sceneId: 'sc_x', startMs: 0, endMs: 1000, engine: 'seedance' } }, { references: [cut] }]) {
+    Object.assign(clip, saved, usage, { job: { status: 'running', stage: 'poll' } });
+    const refused = await api('DELETE', inProject(`/music/tracks/${activeTrackId}`));
+    assert.equal(refused.status, 400);
+    assert.match(refused.data.error, /dipakai 1 klip yang sedang dibuat/);
+  }
+  assert.ok(musicFiles().includes(active.file));
+  Object.assign(clip, saved);
+
+  events.length = 0;
+  const removed = await api('DELETE', inProject(`/music/tracks/${activeTrackId}`));
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.music.activeTrackId, null);
+  assert.deepEqual(removed.data.music.tracks.map((track) => track.id), all.filter((track) => track.id !== activeTrackId).map((track) => track.id));
+  assert.deepEqual(musicEvents(), ['tracks']);
+  assert.ok(!musicFiles().includes(active.file));
+  assert.ok(musicFiles('trash').includes(active.file));
+  assert.equal(await songDuration(), null);
+  assert.equal((await api('DELETE', inProject(`/music/tracks/${activeTrackId}`))).status, 404);
+  assert.equal((await fetch(`${BASE}/music-files/${ID}/${active.file}`)).status, 404);
 });
 
 test('rute musik hanya membaca konfigurasi Topview: tidak ada submit, generate, unggah, atau klon suara', () => {

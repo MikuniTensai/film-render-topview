@@ -1421,6 +1421,82 @@ export async function deleteMusicReference(projectId, referenceId) {
   return music.draft;
 }
 
+function findTrack(project, trackId) {
+  const track = project.music.tracks.find((item) => item.id === trackId);
+  if (!track) throw new NotFoundError('Versi lagu');
+  return track;
+}
+
+function trackTitle(value, fallback) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value !== 'string' || !value.trim()) throw new InputError('Judul versi lagu tidak boleh kosong.');
+  const title = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (title.length > MUSIC_LIMITS.title) throw new InputError(`Judul versi lagu terlalu panjang (maksimal ${MUSIC_LIMITS.title} karakter).`);
+  return title;
+}
+
+/** Versi lagu dari unggahan (kontrak bagian 7). `saved` dari saveAudioUpload. Tidak otomatis aktif. */
+export function addUploadedTrack(projectId, saved, { title, originalName }) {
+  const project = getProject(projectId);
+  const { music } = project;
+  const fromName = displayName(originalName)?.replace(/\.[^.]+$/, '').trim();
+  const track = {
+    ...saved,
+    title: trackTitle(title, (fromName || `Lagu ${music.tracks.length + 1}`).slice(0, MUSIC_LIMITS.title)),
+    source: 'unggah',
+    request: null,
+    lyricsSha: music.lyrics.sha,
+    sectionTimes: {},
+    taskId: null,
+    outputIndex: null,
+    estimate: null,
+    actualCredits: null,
+    ranges: {},
+    cuts: {},
+    singerCuts: {},
+    createdAt: new Date().toISOString(),
+  };
+  music.tracks.push(track);
+  musicChanged(project, 'tracks');
+  return track;
+}
+
+export function updateTrack(projectId, trackId, patch) {
+  const project = getProject(projectId);
+  const track = findTrack(project, trackId);
+  checkObject(patch, 'versi lagu');
+  const extra = Object.keys(patch).filter((key) => key !== 'title');
+  if (extra.length) throw new InputError(`Isian versi lagu tidak dikenal: ${extra.join(', ')}.`);
+  if ('title' in patch) track.title = trackTitle(patch.title ?? '', track.title);
+  musicChanged(project, 'tracks');
+  return track;
+}
+
+export function activateTrack(projectId, trackId) {
+  const project = getProject(projectId);
+  project.music.activeTrackId = findTrack(project, trackId).id;
+  musicChanged(project, 'tracks');
+  return project.music.activeTrackId;
+}
+
+/**
+ * Berkas ke trash/. Ditolak bila klip dengan job aktif memakai potongan versi ini. Lagu aktif yang dihapus tidak
+ * diganti versi lain, karena rentang scene disimpan per versi. Node canvas tidak pernah dihapus.
+ */
+export async function deleteTrack(projectId, trackId) {
+  const project = getProject(projectId);
+  const track = findTrack(project, trackId);
+  const busy = project.scenes
+    .flatMap((scene) => scene.clips)
+    .filter((clip) => hasActiveJob(clip) && (clip.lipSync?.trackId === trackId || (clip.references || []).some((ref) => ref.origin?.trackId === trackId)));
+  if (busy.length) throw new InputError(`Versi lagu ini dipakai ${busy.length} klip yang sedang dibuat. Tunggu klipnya selesai dulu.`);
+  await trashImages(project, [track], musicDir(project.id));
+  project.music.tracks = project.music.tracks.filter((item) => item.id !== trackId);
+  if (project.music.activeTrackId === trackId) project.music.activeTrackId = null;
+  musicChanged(project, 'tracks');
+  return project.music;
+}
+
 /** Panjang lagu untuk ringkasan: lagu aktif, atau angka yang diketik di Pengaturan bila belum ada lagu aktif. */
 export function songDurationSec(project) {
   const active = project.music.tracks.find((track) => track.id === project.music.activeTrackId);

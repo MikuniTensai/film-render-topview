@@ -10,7 +10,7 @@ import { handleClaudeApi } from './claude-routes.mjs';
 import { assetImageFile, handleAssetApi, isUploadRequest } from './asset-routes.mjs';
 import { handleVideoApi, serveVideo } from './video-routes.mjs';
 import { resumeRunningClips } from './video.mjs';
-import { handleMusicApi, isMusicUpload } from './music-routes.mjs';
+import { handleMusicApi, isMusicUpload, serveMusicFile } from './music-routes.mjs';
 
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([ORIGIN, `http://127.0.0.1:${PORT}`]);
@@ -351,6 +351,10 @@ async function handleRequest(req, res) {
     }
     if (pathname.startsWith('/videos/')) {
       if (!serveVideo(req, res, pathname)) sendJson(res, 404, { error: 'Video tidak ditemukan.' });
+      return;
+    }
+    if (pathname.startsWith('/music-files/')) {
+      if (!serveMusicFile(req, res, pathname)) sendJson(res, 404, { error: 'Berkas audio tidak ditemukan.' });
       return;
     }
     if (pathname.startsWith('/asset-images/')) {

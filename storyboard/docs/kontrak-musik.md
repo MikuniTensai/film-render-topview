@@ -49,7 +49,7 @@ ditimpa. Tidak ada field lama yang dihapus atau diubah; `scene.lyrics` tetap apa
 | scene | `lipSync` | `{}` | `{ <assetId>: true }`, hanya aset Karakter. Rutenya MU6 |
 | aset | `voice` | `null` | `{ description, audio: { id, file, mime, bytes, durationSec, originalName, createdAt } \| null, consent: { confirmedAt, text } \| null }`. Hanya dipakai aset Karakter. Rutenya MU11 |
 | klip | `lipSync` | `null` | `{ assetId \| 'semua', trackId, sceneId, startMs, endMs, engine: 'seedance' \| 'avatar' }`. Diisi MU12 |
-| klip | `references[].origin` | tidak diisi | `'scene-cut'` atau `'singer-cut'` dengan `trackId`, `sceneId`, `assetId`. Diisi MU7 |
+| klip | `references[].origin` | tidak diisi | `{ kind: 'scene-cut' \| 'singer-cut', trackId, sceneId, assetId }` (`assetId` `null` untuk `scene-cut`). Diisi MU7. RENCANA bagian 6 menulis `origin` sebagai teks dengan `trackId` di sampingnya; objek dipilih supaya `origin.trackId` di bagian 7 berarti satu hal |
 
 - `clip.purpose` nilai `lipsync` baru diterima rute klip di MU12. Sampai itu tetap `produksi` dan `uji-lipsync`.
 - `settings.songDurationSec` tidak dihapus: dipakai bila belum ada lagu aktif.
@@ -240,6 +240,9 @@ Satu audio acuan per lagu (`maxAudios: 1` di konfigurasi).
   `lipSync.trackId`). Bila yang dihapus lagu aktif, `activeTrackId` menjadi `null` dan tidak diganti versi lain, karena
   rentang scene disimpan per versi. Node canvas tidak pernah dihapus.
 - `DELETE` membalas `{ music }`, bukan `{ project }` seperti usulan RENCANA bagian 7: yang berubah hanya `music`.
+- Durasi lagu aktif sampai ke klien lewat `songDurationSec` di `GET /music` (bagian 4.2). Ringkasan klip dihitung di
+  klien (`public/js/video-summary.js`, masih membaca `settings.songDurationSec`); memindahkannya ke durasi lagu aktif
+  adalah bagian MU9, karena jalur ini tidak menyentuh `public/`.
 
 Berkas: `GET /music-files/<id proyek>/<berkas>` untuk `mt_…` dan `mr_…` (`.mp3`, `.wav`, `.m4a`), mendukung `Range`
 (206, dan 416 bila di luar ukuran) supaya pemutar bisa melompat.
