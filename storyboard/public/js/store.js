@@ -287,7 +287,19 @@ export async function deleteProject(projectId) {
 function applyProject(project) {
   state.project = project;
   reapplyPending();
-  const selection = resolveSelection(project.scenes, state.selectedSceneId, state.selectedPanelId);
+  // Salinan dari server masih memuat scene dan panel yang menunggu dihapus. Yang sudah tidak ada di sana
+  // (dihapus dari jendela lain) tidak perlu dikirim lagi.
+  for (const [id, entry] of pendingDeletes) {
+    if (entry.projectId === project.id && !hideDeleted(id, entry)) {
+      clearTimeout(entry.timer);
+      pendingDeletes.delete(id);
+    }
+  }
+  settleSelection();
+}
+
+function settleSelection() {
+  const selection = resolveSelection(state.project.scenes, state.selectedSceneId, state.selectedPanelId);
   state.selectedSceneId = selection.sceneId;
   state.selectedPanelId = selection.panelId;
   const clip = state.selectedClipId ? findClip(state.selectedClipId) : null;
@@ -399,9 +411,73 @@ export async function addScene() {
 
 export const moveScene = (sceneId, direction) =>
   structural(() => api.post(`${base()}/scenes/${sceneId}/move`, { direction }));
-export const deleteScene = (sceneId) => structural(() => api.delete(`${base()}/scenes/${sceneId}`));
 export const addPanel = (sceneId) => structural(() => api.post(`${base()}/scenes/${sceneId}/panels`));
-export const deletePanel = (panelId) => structural(() => api.delete(`${base()}/panels/${panelId}`));
+
+// ---------- Hapus scene dan panel dengan Urungkan ----------
+// Scene atau panel langsung hilang dari layar, tetapi DELETE baru dikirim setelah jeda supaya bisa diurungkan:
+// isinya gambar yang dibuat dengan kredit. Catatannya di tingkat modul (seperti faceDeletes di aset-view.js),
+// jadi penghapusan tetap terkirim walau tab atau proyeknya sudah ditinggalkan. Kalau aplikasi ditutup sebelum
+// jeda habis, tidak ada yang terkirim dan scene atau panel itu masih ada saat proyek dibuka lagi.
+
+export const DELETE_UNDO_MS = 10000;
+const pendingDeletes = new Map(); // id scene atau panel -> { kind, projectId, path, text, action, timer, list, index, item }
+
+/** Mengeluarkan scene atau panel dari salinan proyek di layar dan mencatat tempatnya untuk Urungkan. false bila tidak ada. */
+function hideDeleted(id, entry) {
+  const list = entry.kind === 'scene' ? state.project.scenes : findPanel(id)?.scene.panels;
+  const index = list ? list.findIndex((item) => item.id === id) : -1;
+  if (index < 0) return false;
+  Object.assign(entry, { list, index, item: list.splice(index, 1)[0] });
+  return true;
+}
+
+// Alamat DELETE dibekukan di sini, seperti simpan tertunda, supaya tetap menuju proyek yang benar.
+function deleteLater(kind, id, path) {
+  const entry = { kind, projectId: state.project.id, path };
+  if (!hideDeleted(id, entry)) return;
+  entry.text = `${kind === 'scene' ? 'Scene' : 'Panel'} "${entry.item.title || 'Tanpa judul'}" dihapus.`;
+  entry.action = { label: 'Urungkan', run: () => undoDelete(id) };
+  entry.timer = setTimeout(() => attempt(() => sendDelete(id)), DELETE_UNDO_MS);
+  pendingDeletes.set(id, entry);
+  settleSelection();
+  notify('info', entry.text, entry.action);
+}
+
+function undoDelete(id) {
+  const entry = pendingDeletes.get(id);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  pendingDeletes.delete(id);
+  if (state.project?.id !== entry.projectId) return;
+  entry.list.splice(entry.index, 0, entry.item);
+  const found = entry.kind === 'panel' ? findPanel(id) : null;
+  state.selectedSceneId = found ? found.scene.id : id;
+  state.selectedPanelId = found ? id : null;
+  state.selectedClipId = null;
+  settleSelection();
+  // Pesan hanya memuat satu Urungkan: hapus sebelumnya yang masih menunggu mendapat gilirannya lagi.
+  const earlier = [...pendingDeletes.values()].filter((item) => item.projectId === entry.projectId).at(-1);
+  if (earlier) notify('info', earlier.text, earlier.action);
+}
+
+async function sendDelete(id) {
+  const entry = pendingDeletes.get(id);
+  // Begitu DELETE dikirim, Urungkan tidak berlaku lagi.
+  if (state.notice?.action === entry.action) clearNotice();
+  try {
+    await flushSaves();
+    const { project } = await api.delete(entry.path);
+    pendingDeletes.delete(id);
+    if (state.project?.id === entry.projectId) applyProject(project);
+  } catch (err) {
+    // Server menolak atau tidak menjawab: scene atau panel itu masih ada, jadi ditampilkan lagi.
+    undoDelete(id);
+    throw err;
+  }
+}
+
+export const deleteScene = (sceneId) => deleteLater('scene', sceneId, `${base()}/scenes/${sceneId}`);
+export const deletePanel = (panelId) => deleteLater('panel', panelId, `${base()}/panels/${panelId}`);
 
 export async function setActiveImage(panelId, imageId) {
   const found = findPanel(panelId);

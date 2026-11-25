@@ -31,22 +31,49 @@ import { ClipFields, ClipViewer, DurationSummary, askDeleteClip } from './video-
 const PROMPT_LIMIT = 3500;
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
+export function askDeleteScene(scene) {
+  const imageCount = scene.panels.reduce((sum, panel) => sum + panel.images.length, 0);
+  openDialog({
+    type: 'confirm',
+    title: `Hapus scene "${scene.title || 'Tanpa judul'}"?`,
+    body: imageCount
+      ? `Scene, ${scene.panels.length} panel, dan ${imageCount} gambarnya (dibuat dengan kredit) dikeluarkan dari proyek. Berkas gambar dipindah ke folder trash proyek.`
+      : `Scene dan ${scene.panels.length} panelnya dihapus dari proyek.`,
+    confirmLabel: 'Hapus scene',
+    onConfirm: () => deleteScene(scene.id),
+  });
+}
+
+/**
+ * Hapus scene di baris sendiri paling bawah, bukan di sebelah Naikkan dan Turunkan: Ay pernah menghapus
+ * scene bergambar karena tombolnya bersebelahan (25 Nov 2026).
+ */
+export function SceneFormActions({ scene, index, total }) {
+  return html`
+    <div class="button-row">
+      <button type="button" class="button" disabled=${index === 0} onClick=${() => attempt(() => moveScene(scene.id, -1))}>
+        Naikkan
+      </button>
+      <button
+        type="button"
+        class="button"
+        disabled=${index === total - 1}
+        onClick=${() => attempt(() => moveScene(scene.id, 1))}
+      >
+        Turunkan
+      </button>
+    </div>
+    <div class="button-row delete-row">
+      <button type="button" class="button button-danger" disabled=${scene.panels.some(isBusy)} onClick=${() => askDeleteScene(scene)}>
+        Hapus scene
+      </button>
+    </div>
+  `;
+}
+
 function SceneForm({ scene, index, total, videoType }) {
   const edit = (key) => (event) => editScene(scene.id, { [key]: event.target.value });
   const lyricsOptional = lyricsLabel(videoType) !== lyricsLabel('mv');
-  const busy = scene.panels.some(isBusy);
-  const imageCount = scene.panels.reduce((sum, panel) => sum + panel.images.length, 0);
-
-  const askDelete = () =>
-    openDialog({
-      type: 'confirm',
-      title: `Hapus scene "${scene.title || 'Tanpa judul'}"?`,
-      body: imageCount
-        ? `Scene, ${scene.panels.length} panel, dan ${imageCount} gambarnya dikeluarkan dari proyek. Berkas gambar dipindah ke folder data/trash.`
-        : `Scene dan ${scene.panels.length} panelnya dihapus dari proyek.`,
-      confirmLabel: 'Hapus scene',
-      onConfirm: () => deleteScene(scene.id),
-    });
 
   // Isian scene hanya terbuka sendiri saat punya kolom sendiri (1240px ke atas).
   // Di bawah itu ia dilipat dulu supaya panel gambar (pekerjaan utama di halaman ini)
@@ -91,20 +118,7 @@ function SceneForm({ scene, index, total, videoType }) {
         <span class="field-hint">Kosongkan untuk memakai gaya default di Pengaturan.</span>
       </label>
       <${SceneClaude} scene=${scene} />
-      <div class="button-row">
-        <button type="button" class="button" disabled=${index === 0} onClick=${() => attempt(() => moveScene(scene.id, -1))}>
-          Naikkan
-        </button>
-        <button
-          type="button"
-          class="button"
-          disabled=${index === total - 1}
-          onClick=${() => attempt(() => moveScene(scene.id, 1))}
-        >
-          Turunkan
-        </button>
-        <button type="button" class="button button-danger" disabled=${busy} onClick=${askDelete}>Hapus scene</button>
-      </div>
+      <${SceneFormActions} scene=${scene} index=${index} total=${total} />
       </div>
     </details>
   `;
@@ -160,19 +174,19 @@ function PanelSwitch({ scene, panelId, clipId }) {
 // Fungsi aksi dipakai tombol teks (di bawah 1240px) dan rel (1240px ke atas), supaya keduanya tidak menyimpang.
 const waitingPanels = (scene) => scene.panels.filter((item) => !item.images.length && !isBusy(item) && item.prompt.trim());
 const generateWaiting = (waiting) => openDialog({ type: 'generate', panelIds: waiting.map((item) => item.id) });
-const askDeletePanel = (panel) =>
+export const askDeletePanel = (panel) =>
   openDialog({
     type: 'confirm',
     title: `Hapus panel "${panel.title || 'Tanpa judul'}"?`,
     body: panel.images.length
-      ? `Panel dan ${panel.images.length} gambarnya dikeluarkan dari proyek. Berkas gambar dipindah ke folder data/trash.`
+      ? `Panel dan ${panel.images.length} gambarnya (dibuat dengan kredit) dikeluarkan dari proyek. Berkas gambar dipindah ke folder trash proyek.`
       : 'Panel ini dihapus dari proyek.',
     confirmLabel: 'Hapus panel',
     onConfirm: () => deletePanel(panel.id),
   });
 
 /** Aksi scene dan panel sebagai tombol teks; di 1240px ke atas disembunyikan CSS karena rel mengambil alih. */
-function PanelActions({ scene, panel }) {
+export function PanelActions({ scene }) {
   const waiting = waitingPanels(scene);
   return html`
     <div class="button-row scene-actions">
@@ -186,6 +200,14 @@ function PanelActions({ scene, panel }) {
       <button type="button" class="button" onClick=${() => addAndSelect(scene.id)}>
         <${Icon} name="plus-square" />Tambah panel
       </button>
+    </div>
+  `;
+}
+
+/** Hapus panel di baris sendiri di ujung isian panel, terpisah dari Tambah panel; di 1240px ke atas rel yang memuatnya. */
+export function PanelDelete({ panel }) {
+  return html`
+    <div class="button-row scene-actions delete-row">
       <button type="button" class="button button-danger" disabled=${isBusy(panel)} onClick=${() => askDeletePanel(panel)}>
         <${Icon} name="trash" />Hapus panel
       </button>
@@ -242,7 +264,7 @@ function PanelViewer({ scene, panel, index, ratio }) {
         <span class="slate">Panel ${pad2(index + 1)}</span>
         <h2 id=${titleId} class="viewer-title">${panel.title || 'Tanpa judul'}</h2>
       </div>
-      <${PanelActions} scene=${scene} panel=${panel} />
+      <${PanelActions} scene=${scene} />
       <div class="scene-viewer-frame" style=${{ width: `min(100%, calc(40dvh * ${cssAspect(ratio)}))` }}>
         <${Frame}
           scene=${scene}
@@ -351,6 +373,7 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
         </button>
         ${!hasPrompt ? html`<span class="field-hint">Isi prompt dulu.</span>` : null}
       </div>
+      <${PanelDelete} panel=${panel} />
     </section>
   `;
 }

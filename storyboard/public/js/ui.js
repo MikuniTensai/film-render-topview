@@ -79,6 +79,7 @@ export function Dialog({ title, onClose, wide = false, children, footer }) {
   `;
 }
 
+/** Fokus awal di Batal (autofocus), supaya Enter atau Spasi yang terlanjur ditekan tidak menjalankan aksinya. */
 export function ConfirmDialog({ title, body, confirmLabel, onConfirm, onClose }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -98,7 +99,7 @@ export function ConfirmDialog({ title, body, confirmLabel, onConfirm, onClose })
       title=${title}
       onClose=${onClose}
       footer=${html`
-        <button type="button" class="button" onClick=${onClose}>Batal</button>
+        <button type="button" class="button" autofocus onClick=${onClose}>Batal</button>
         <button type="button" class="button button-danger" disabled=${busy} onClick=${run}>
           ${busy ? 'Memproses…' : confirmLabel}
         </button>

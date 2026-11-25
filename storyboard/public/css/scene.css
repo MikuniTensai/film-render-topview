@@ -34,6 +34,12 @@
   }
 }
 
+/* Hapus scene dan Hapus panel: baris sendiri di ujung isian, dipisah garis dari tombol yang sering ditekan. */
+.delete-row {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
 /* Deretan "Panel 01, 02, 03" hanya di bawah 860px; di atasnya panel dipilih dari DAFTAR SCENE. */
 .panel-switch {
   display: flex;
