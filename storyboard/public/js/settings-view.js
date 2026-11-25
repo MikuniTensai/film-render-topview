@@ -1,4 +1,4 @@
-import { html, useEffect, useState } from '/vendor/preact-htm.js';
+import { html, useEffect, useMemo, useState } from '/vendor/preact-htm.js';
 import { api } from './api.js';
 import {
   attempt,
@@ -15,6 +15,7 @@ import {
   useStore,
 } from './store.js';
 import { formatCredit } from './ui.js';
+import { modelOptions } from './komponen.js';
 import { SongSection, VideoSettingsSection } from './video-view.js';
 
 const STYLE_LIMIT = 2000;
@@ -253,6 +254,7 @@ export function Estimate({ settings, ratio = settings.aspectRatio }) {
 
 function ModelSection({ settings, models, ready }) {
   const model = currentModel();
+  const pinned = useMemo(() => [settings.model], [models.list]); // beku, lihat modelOptions
   const select = (key) => (event) => editSettings({ [key]: event.target.value });
   const chooseModel = (event) => {
     const next = models.list.find((item) => item.model === event.target.value);
@@ -282,13 +284,10 @@ function ModelSection({ settings, models, ready }) {
         <span class="field-label">Model gambar</span>
         <select class="select" value=${settings.model} onChange=${chooseModel}>
           ${model ? null : html`<option value=${settings.model}>${settings.model} (tidak tersedia)</option>`}
-          ${models.list.map(
-            (item) => html`
-              <option key=${item.model} value=${item.model}>
-                ${item.displayName}${item.preferred ? ' (default Topview)' : ''}
-              </option>
-            `,
-          )}
+          ${modelOptions(models.list, {
+            pinned,
+            label: (item) => `${item.displayName}${item.preferred ? ' (default Topview)' : ''}`,
+          })}
         </select>
       </label>
       ${model

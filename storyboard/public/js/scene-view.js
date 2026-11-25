@@ -1,4 +1,4 @@
-import { html, useState } from '/vendor/preact-htm.js';
+import { html, useMemo, useState } from '/vendor/preact-htm.js';
 import {
   addClip,
   addPanel,
@@ -19,7 +19,7 @@ import {
   useStore,
 } from './store.js';
 import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
-import { Frame, JobError, LockedModel, Rail, RailButton, ScenePicker, Versions, activeImage, isBusy } from './komponen.js';
+import { Frame, JobError, LockedModel, Rail, RailButton, ScenePicker, Versions, activeImage, isBusy, modelOptions } from './komponen.js';
 import { Icon } from './icons.js';
 import { Estimate } from './settings-view.js';
 import { LogMini } from './log-view.js';
@@ -266,6 +266,7 @@ function PanelViewer({ scene, panel, index, ratio }) {
 
 function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, settings, connected, models }) {
   const projectModelName = modelName(settings.model) || 'belum dipilih';
+  const pinnedModels = useMemo(() => [panel.model, settings.model], [panel.id, models.list]); // beku, lihat modelOptions
   const edit = (key) => (event) => editPanel(panel.id, { [key]: event.target.value });
   const ratioOptions = panel.aspectRatio && !ratios.includes(panel.aspectRatio) ? [panel.aspectRatio, ...ratios] : ratios;
   const titleInputId = `panel-title-input-${panel.id}`;
@@ -325,20 +326,15 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
                 ${panel.model && !models.list.some((item) => item.model === panel.model)
                   ? html`<option value=${panel.model}>${panel.model} (tidak ada di daftar Topview)</option>`
                   : null}
-                ${[
-                  ['Menerima gambar aset sebagai acuan', models.list.filter((item) => item.tasks?.image_edit)],
-                  ['Hanya teks', models.list.filter((item) => !item.tasks?.image_edit)],
-                ].map(([label, group]) =>
-                  group.length
-                    ? html`<optgroup key=${label} label=${label}>
-                        ${group.map((item) => html`<option key=${item.model} value=${item.model}>${item.displayName}</option>`)}
-                      </optgroup>`
-                    : null,
-                )}
+                ${modelOptions(models.list, {
+                  pinned: pinnedModels,
+                  label: (item) => `${item.displayName}${item.tasks?.image_edit ? '' : ' (hanya teks)'}`,
+                })}
               </select>
               <span class="field-hint">
-                Daftar dari Topview, ${models.list.length} model. Rasio, resolusi, dan kualitas tetap dari Pengaturan proyek,
-                disesuaikan ke pilihan model ini di dialog Generate.
+                Daftar dari Topview, ${models.list.length} model, dikelompokkan per keluarga. Model bertanda "hanya teks" tidak
+                menerima gambar aset sebagai acuan. Rasio, resolusi, dan kualitas tetap dari Pengaturan proyek, disesuaikan ke
+                pilihan model ini di dialog Generate.
               </span>
             </label>
           `

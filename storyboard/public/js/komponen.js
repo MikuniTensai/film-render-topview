@@ -18,6 +18,20 @@ import {
 import { Elapsed, cssAspect, pad2 } from './ui.js';
 import { Icon } from './icons.js';
 import { ClaudeStart, ClaudeStatus } from './claude-view.js';
+import { groupModels } from './model-groups.js';
+
+/**
+ * Opsi <select> model gambar atau video, dikelompokkan per keluarga (lihat groupModels).
+ * Pemanggil membekukan `pinned` dengan useMemo: kalau kelompok atas ikut berubah tiap pilihan,
+ * panah atas/bawah di select tertutup meloncat karena opsi terpilih pindah tempat.
+ */
+export function modelOptions(list, { pinned, isPreferred, label = (item) => item.displayName } = {}) {
+  return groupModels(list, { pinned, isPreferred }).map(
+    (group) => html`<optgroup key=${group.label} label=${group.label}>
+      ${group.items.map((item) => html`<option key=${item.model} value=${item.model}>${label(item)}</option>`)}
+    </optgroup>`,
+  );
+}
 
 /**
  * Pemilih model yang terkunci selama daftar Topview belum ada: tetap menunjukkan model yang akan dipakai
