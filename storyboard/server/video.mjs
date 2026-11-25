@@ -10,6 +10,7 @@ import { ConflictError, InputError, addClipVideo, allProjects, findClip, getProj
 import * as topview from './topview.mjs';
 import { estimateRequest, planClip, planFingerprint, videoPlanStillValid } from './clip-plan.mjs';
 import { cardSize, findFreeSlot } from './plan.mjs';
+import { logCharge } from './generate.mjs';
 
 // Video jauh lebih lama dari gambar; nilai ini milik kontrak-video.md bagian 6.
 const POLL_TIMEOUT = 30 * 60_000;
@@ -76,14 +77,16 @@ const previews = new Map(); // previewId -> { projectId, clipIds, fingerprints, 
 /** Rencana + perkiraan kredit untuk dialog konfirmasi. Tidak mengirim apa pun yang berbayar. */
 export async function previewClips(projectId, clipIds) {
   const { project, capabilities, plans } = await planAll(projectId, clipIds);
+  const at = new Date().toISOString();
   for (const plan of plans) {
     plan.estimate = null;
     plan.postpaid = false;
+    plan.costEstimate = null;
     if (plan.problems.length) continue;
     try {
-      const { credits, postpaid } = await topview.estimateVideoCredits(estimateRequest(plan));
-      plan.estimate = credits;
-      plan.postpaid = postpaid;
+      plan.costEstimate = { ...(await topview.estimateVideoCredits(estimateRequest(plan))), at };
+      plan.estimate = plan.costEstimate.credits;
+      plan.postpaid = plan.costEstimate.postpaid;
     } catch (err) {
       if (err.code === 'NOT_CONNECTED') throw err;
       plan.estimateError = err.message;
@@ -103,6 +106,7 @@ export async function previewClips(projectId, clipIds) {
     projectId,
     clipIds: ready.map((plan) => plan.clipId),
     fingerprints: new Map(ready.map((plan) => [plan.clipId, planFingerprint(plan, capabilities.capabilityVersion)])),
+    estimates: new Map(ready.map((plan) => [plan.clipId, plan.costEstimate])),
     at: Date.now(),
   });
   return {
@@ -141,8 +145,10 @@ export async function enqueueClips(projectId, clipIds, previewId) {
   if (changed) throw stale(`${changed.sceneTitle} / ${changed.clipTitle}: rencana berubah sejak pratinjau. Buka dialog generate lagi; tidak ada kredit terpakai.`);
   previews.delete(previewId);
 
+  const total = plans.reduce((sum, plan) => sum + preview.estimates.get(plan.clipId).credits, 0);
   for (const plan of plans) {
     setClipJob(plan.clipId, {
+      costEstimate: preview.estimates.get(plan.clipId),
       status: 'queued',
       queuedAt: new Date().toISOString(),
       canvasId,
@@ -156,7 +162,7 @@ export async function enqueueClips(projectId, clipIds, previewId) {
     });
     queue.push(plan.clipId);
   }
-  log('info', `${plans.length} klip video masuk antrean.`, { projectId });
+  log('info', `${plans.length} klip video masuk antrean. Perkiraan potongan ${total.toLocaleString('id-ID')} kredit (kredit biasa).`, { projectId });
   pump();
   return { queued: plans.length };
 }
@@ -347,6 +353,7 @@ async function download(clipId, runningJob) {
     const { project, scene, clip } = locateClip(clipId);
     const id = newId('vid');
     const saved = await saveVideo(response, videosDir(project.id), id);
+    const { fields, ...actual } = await topview.findCreditCharge({ taskId: job.taskId, since: job.startedAt });
     addClipVideo(clipId, {
       id,
       ...saved,
@@ -361,8 +368,10 @@ async function download(clipId, runningJob) {
       prompt: job.prompt,
       capabilityVersion: job.capabilityVersion,
       createdAt: new Date().toISOString(),
+      cost: { estimate: job.costEstimate ?? null, actual },
     });
     log('info', `${clipLabel(scene, clip)}: video tersimpan (${saved.file}).`, { projectId: project.id });
+    logCharge(project.id, clipLabel(scene, clip), job.costEstimate, actual, fields);
   } catch (err) {
     failJob(clipId, job, 'download', err);
   }

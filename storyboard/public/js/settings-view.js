@@ -15,6 +15,7 @@ import {
   useStore,
 } from './store.js';
 import { formatCredit } from './ui.js';
+import { CostSection } from './biaya-view.js';
 import { modelOptions } from './komponen.js';
 import { SongSection, VideoSettingsSection } from './video-view.js';
 
@@ -372,6 +373,7 @@ export function SettingsView() {
             ${project.title.trim() ? null : html`<span class="field-hint">Judul kosong tidak disimpan.</span>`}
           </label>
         </section>
+        <${CostSection} project=${project} />
       </div>
       <div class="settings-col">
         <${ModelSection} settings=${settings} models=${models} ready=${ready} />

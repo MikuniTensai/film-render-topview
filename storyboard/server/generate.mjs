@@ -192,6 +192,22 @@ function checkPanelIds(projectId, panelIds) {
   for (const panelId of panelIds) findPanel(projectId, panelId);
 }
 
+const estimateKey = (plan) => JSON.stringify([plan.taskType, plan.model, plan.inputs.length, plan.parameters]);
+
+// Perkiraan terakhir yang tampil di dialog per panel. Disimpan ke job hanya bila rencana yang dikirim
+// sama dengan yang diperkirakan; generate tanpa dialog tidak memanggil perkiraan (biaya tidak dikarang).
+const ESTIMATE_TTL = 10 * 60_000;
+const shownEstimates = new Map(); // panelId -> { key, estimate, at }
+
+function confirmedEstimate(plan) {
+  const shown = shownEstimates.get(plan.panelId);
+  shownEstimates.delete(plan.panelId);
+  if (!shown || Date.now() - shown.at > ESTIMATE_TTL || shown.key !== estimateKey(plan)) return null;
+  return shown.estimate;
+}
+
+const creditText = (value) => (Number.isFinite(value) ? `${value.toLocaleString('id-ID')} kredit` : 'tidak diketahui');
+
 /** Rencana + perkiraan kredit, untuk dialog konfirmasi. Tidak mengirim apa pun yang berbayar. */
 export async function previewGeneration(projectId, panelIds, { withoutReferences } = {}) {
   const project = getProject(projectId);
@@ -204,17 +220,20 @@ export async function previewGeneration(projectId, panelIds, { withoutReferences
   const items = panelIds.map((id) => planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
 
   const estimates = new Map();
+  const at = new Date().toISOString();
   for (const item of items) {
     if (item.problems.length) continue;
     const inputImageCount = item.inputs.length;
-    const key = JSON.stringify([item.taskType, item.model, inputImageCount, item.parameters]);
+    const key = estimateKey(item);
     if (!estimates.has(key)) {
-      estimates.set(
-        key,
-        await topview.estimateImageCredits({ taskType: item.taskType, model: item.model, inputImageCount, ...item.parameters }),
-      );
+      estimates.set(key, {
+        ...(await topview.estimateImageCredits({ taskType: item.taskType, model: item.model, inputImageCount, ...item.parameters })),
+        at,
+      });
     }
-    item.estimate = estimates.get(key);
+    item.costEstimate = estimates.get(key);
+    item.estimate = item.costEstimate.credits;
+    shownEstimates.set(item.panelId, { key, estimate: item.costEstimate, at: Date.now() });
   }
 
   const ready = items.filter((item) => !item.problems.length);
@@ -248,7 +267,10 @@ export async function enqueueGeneration(projectId, panelIds, { withoutReferences
   const blocked = plans.find((plan) => plan.problems.length);
   if (blocked) throw new InputError(`${blocked.sceneTitle} / ${blocked.panelTitle}: ${blocked.problems[0]}`);
 
+  let total = 0;
   for (const plan of plans) {
+    const costEstimate = confirmedEstimate(plan);
+    total += costEstimate?.credits ?? NaN;
     setPanelJob(plan.panelId, {
       status: 'queued',
       queuedAt: new Date().toISOString(),
@@ -260,10 +282,11 @@ export async function enqueueGeneration(projectId, panelIds, { withoutReferences
       prompt: plan.prompt,
       inputs: plan.inputs,
       assetIds: plan.assets.map((asset) => asset.id),
+      costEstimate,
     });
     queue.push(plan.panelId);
   }
-  log('info', `${plans.length} panel masuk antrean generate.`, { projectId });
+  log('info', `${plans.length} panel masuk antrean generate. Perkiraan potongan ${creditText(total)} (kredit biasa).`, { projectId });
   pump();
   return { queued: plans.length };
 }
@@ -446,6 +469,9 @@ async function download(panelId, runningJob) {
     const bytes = Buffer.from(await response.arrayBuffer());
     if (!bytes.length) throw new Error('Berkas dari Topview kosong.');
 
+    // Dicek sebelum gambar disimpan, jadi gambar yang tampil sudah membawa biayanya.
+    const { fields, ...actual } = await topview.findCreditCharge({ taskId: job.taskId, since: job.startedAt });
+
     // Proyek dicari ulang di sini: panelnya bisa saja dihapus selama menunggu Topview.
     const { project, scene, panel } = locatePanel(panelId);
     const imageId = newId('img');
@@ -468,12 +494,24 @@ async function download(panelId, runningJob) {
       nodeId: job.nodeId,
       taskId: job.taskId,
       createdAt: new Date().toISOString(),
+      cost: { estimate: job.costEstimate ?? null, actual },
     });
     log('info', `${panelLabel(scene, panel)}: gambar tersimpan (${file}).`, { projectId: project.id });
+    logCharge(project.id, panelLabel(scene, panel), job.costEstimate, actual, fields);
   } catch (err) {
     failJob(panelId, job, 'download', err);
   }
   refreshCredit();
+}
+
+/** Satu baris log biaya per pesanan selesai. `fields` = nama field baris log Topview, bahan memperbaiki pencocokan. */
+export function logCharge(projectId, label, estimate, actual, fields) {
+  const planned = `perkiraan ${creditText(estimate?.credits ?? NaN)}`;
+  const message =
+    actual.status === 'confirmed'
+      ? `${label}: biaya ${planned}, potongan nyata ${creditText(actual.credits)} (log kredit Topview).`
+      : `${label}: biaya ${planned}, potongan nyata belum terkonfirmasi. ${actual.reason}`;
+  log('info', message, { projectId, detail: fields?.length ? { creditLogFields: fields } : undefined });
 }
 
 function refreshCredit() {

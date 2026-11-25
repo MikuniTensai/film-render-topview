@@ -18,6 +18,7 @@ import { Icon } from './icons.js';
 import { ClaudeWriteDialog } from './claude-view.js';
 import { VideoGenerateDialog } from './video-view.js';
 import { AddAssetDialog, AssetGalleryDialog, GenerateAssets, MakeAssetDialog, PickAssetsDialog, makeAsset } from './aset-view.js';
+import { CostFact, CreditNotice } from './biaya-view.js';
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -135,6 +136,7 @@ function GenerateDialog({ panelIds }) {
               )}
             </ul>
             ${notes.map((note) => html`<p class="message">${note}</p>`)}
+            <${CreditNotice} items=${ready} total=${plan.total} balance=${plan.balance} />
             <div class="totals">
               <div class="totals-row">
                 <span>Perkiraan biaya ${ready.length} gambar</span>
@@ -220,6 +222,7 @@ function ImageDialog({ panelId, imageId }) {
               <dt>Dibuat</dt>
               <dd>${formatTime(image.createdAt)}</dd>
             </div>
+            <${CostFact} cost=${image.cost} />
             <div class="fact">
               <dt>Status</dt>
               <dd>${isActive ? 'Gambar aktif panel ini' : 'Versi lama, bukan gambar aktif'}</dd>

@@ -285,14 +285,83 @@ export async function getCredit() {
   return Number(result?.remainCredit ?? 0);
 }
 
+/**
+ * Rincian perkiraan apa adanya dari Topview: angka yang tidak dikirim tetap null, tanda
+ * Unlimited hanya true/false bila Topview menyebutnya. `credits` = yang dibayar (payable).
+ */
+export function readEstimate(result) {
+  const number = (value) => (value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
+  const flag = (value) => (value === true || value === 'true' ? true : value === false || value === 'false' ? false : null);
+  const estimatedCredits = number(result?.estimatedCredits);
+  const estimatedPayableCredits = number(result?.estimatedPayableCredits);
+  return {
+    credits: estimatedPayableCredits ?? estimatedCredits,
+    estimatedCredits,
+    estimatedPayableCredits,
+    unlimitedAvailable: flag(result?.unlimitedAvailable),
+    unlimitedApplied: flag(result?.unlimitedApplied),
+    postpaid: /postpaid/i.test(String(result?.billingMode || '')),
+  };
+}
+
 export async function estimateImageCredits({ taskType = 'text_to_image', model, inputImageCount, aspectRatio, resolution, quality }) {
   const req = { taskType, model, count: 1 };
   if (inputImageCount) req.inputImageCount = inputImageCount;
   if (aspectRatio) req.aspectRatio = aspectRatio;
   if (resolution) req.resolution = resolution;
   if (quality) req.quality = quality;
-  const result = await callLegacy('topview_estimate_task_credits', req);
-  return Number(result?.estimatedPayableCredits ?? result?.estimatedCredits ?? NaN);
+  return readEstimate(await callLegacy('topview_estimate_task_credits', req));
+}
+
+// shortcut: bentuk jawaban topview_list_credit_logs belum pernah terlihat dari akun asli, jadi letak daftar
+// dan nama field angka di bawah ini tebakan; yang tidak dikenali menjadi "belum terkonfirmasi", tidak ditebak.
+// Perbarui setelah satu jawaban asli tercatat (log menyimpan nama field baris pertama).
+const LOG_LISTS = ['records', 'list', 'items', 'rows', 'data'];
+const LOG_CREDIT_FIELDS = ['credit', 'credits', 'costCredit', 'consumeCredit', 'changeCredit', 'amount'];
+const LOG_PAGE_SIZE = 100;
+
+const utcText = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+
+/**
+ * Mencocokkan jawaban log kredit dengan satu taskId. Pasti atau tidak sama sekali: hanya satu baris
+ * yang memuat taskId persis dan punya angka potongan yang terbaca dihitung terkonfirmasi. Murni, untuk tes.
+ */
+export function matchCreditLog(result, taskId) {
+  const records = Array.isArray(result) ? result : LOG_LISTS.map((key) => result?.[key]).find(Array.isArray) || [];
+  const id = String(taskId || '');
+  // taskId pendek bisa kebetulan sama dengan angka lain di baris log.
+  const matches = id.length < 6 ? [] : records.filter((record) => record && typeof record === 'object' && Object.values(record).some((value) => String(value) === id));
+  const fields = Object.keys(matches[0] || records[0] || {});
+  if (matches.length !== 1) {
+    let reason = 'Tidak ada baris log kredit dengan taskId pesanan ini.';
+    if (matches.length) reason = `${matches.length} baris log kredit memuat taskId ini, potongannya tidak dipilih sendiri.`;
+    else if (records.length >= LOG_PAGE_SIZE) reason = `Log kredit di rentang waktu ini lebih dari ${LOG_PAGE_SIZE} baris dan taskId tidak ada di halaman pertama.`;
+    return { status: 'unconfirmed', reason, fields };
+  }
+  const field = LOG_CREDIT_FIELDS.find((key) => matches[0][key] !== null && matches[0][key] !== '' && Number.isFinite(Number(matches[0][key])));
+  if (!field) return { status: 'unconfirmed', reason: 'Baris log kredit ditemukan, tapi angka potongannya tidak terbaca.', fields };
+  return { status: 'confirmed', credits: Math.abs(Number(matches[0][field])), fields };
+}
+
+/**
+ * Potongan nyata satu pesanan dari log kredit Topview (baca saja), dicari di sekitar waktu kirim
+ * sampai sekarang. Tidak pernah melempar galat: kegagalan baca menjadi "belum terkonfirmasi".
+ */
+export async function findCreditCharge({ taskId, since }) {
+  const checkedAt = new Date().toISOString();
+  const from = Date.parse(since);
+  try {
+    const result = await callLegacy('topview_list_credit_logs', {
+      startTime: utcText((Number.isFinite(from) ? from : Date.now()) - 2 * 60_000),
+      endTime: utcText(Date.now() + 2 * 60_000),
+      pageNo: 1,
+      pageSize: LOG_PAGE_SIZE,
+    });
+    return { ...matchCreditLog(result, taskId), checkedAt };
+  } catch (err) {
+    if (err.code === 'NOT_CONNECTED') return { status: 'unconfirmed', reason: 'Topview tidak terhubung saat log kredit dicek.', checkedAt };
+    return { status: 'unconfirmed', reason: `Log kredit Topview tidak terbaca: ${err.message}`, checkedAt };
+  }
 }
 
 export async function listCanvases() {
@@ -440,12 +509,7 @@ export function normalizeVideoCapabilities(data) {
  */
 export async function estimateVideoCredits(req) {
   const clean = Object.fromEntries(Object.entries({ count: 1, ...req }).filter(([, value]) => value !== undefined));
-  const result = await callLegacy('topview_estimate_task_credits', clean);
-  const credits = Number(result?.estimatedPayableCredits ?? result?.estimatedCredits ?? NaN);
-  return {
-    credits: Number.isFinite(credits) ? credits : null,
-    postpaid: /postpaid/i.test(String(result?.billingMode || '')),
-  };
+  return readEstimate(await callLegacy('topview_estimate_task_credits', clean));
 }
 
 export async function submitVideo({ canvasId, capabilityVersion, taskType, model, prompt, parameters, commandId, layout, inputs }) {
