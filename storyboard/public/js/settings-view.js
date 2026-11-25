@@ -15,7 +15,7 @@ import {
   useStore,
 } from './store.js';
 import { formatCredit } from './ui.js';
-import { modelOptions } from './komponen.js';
+import { ModelPicker } from './komponen.js';
 import { SongSection, VideoSettingsSection } from './video-view.js';
 
 const STYLE_LIMIT = 2000;
@@ -254,10 +254,10 @@ export function Estimate({ settings, ratio = settings.aspectRatio }) {
 
 function ModelSection({ settings, models, ready }) {
   const model = currentModel();
-  const pinned = useMemo(() => [settings.model], [models.list]); // beku, lihat modelOptions
+  const pinned = useMemo(() => [settings.model], [models.list]); // beku, lihat ModelPicker
   const select = (key) => (event) => editSettings({ [key]: event.target.value });
-  const chooseModel = (event) => {
-    const next = models.list.find((item) => item.model === event.target.value);
+  const chooseModel = (value) => {
+    const next = models.list.find((item) => item.model === value);
     if (next) editSettings(settingsForModel(next, settings));
   };
 
@@ -280,16 +280,19 @@ function ModelSection({ settings, models, ready }) {
     `;
   } else {
     body = html`
-      <label class="field">
-        <span class="field-label">Model gambar</span>
-        <select class="select" value=${settings.model} onChange=${chooseModel}>
-          ${model ? null : html`<option value=${settings.model}>${settings.model} (tidak tersedia)</option>`}
-          ${modelOptions(models.list, {
-            pinned,
-            label: (item) => `${item.displayName}${item.preferred ? ' (default Topview)' : ''}`,
-          })}
-        </select>
-      </label>
+      <div class="field">
+        <label class="field-label" for="set-model-gambar">Model gambar</label>
+        <${ModelPicker}
+          id="set-model-gambar"
+          label="Model gambar"
+          value=${settings.model}
+          onChange=${chooseModel}
+          list=${models.list}
+          pinned=${pinned}
+          note=${(item) => (item.preferred ? 'default Topview' : '')}
+          extras=${model ? [] : [{ value: settings.model, label: `${settings.model} (tidak tersedia)` }]}
+        />
+      </div>
       ${model
         ? html`
             <div class="field-grid">

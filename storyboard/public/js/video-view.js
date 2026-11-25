@@ -24,7 +24,7 @@ import {
 } from './store.js';
 import { Dialog, Elapsed, formatCredit, formatTime, pad2 } from './ui.js';
 import { Icon } from './icons.js';
-import { LockedModel, modelOptions } from './komponen.js';
+import { LockedModel, ModelPicker } from './komponen.js';
 import { clipModel, durationOptions, formatSeconds, parseSongLength, summarizeDurations } from './video-summary.js';
 
 const PROMPT_LIMIT = 3500;
@@ -356,7 +356,7 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
   const ready = connected && Boolean(project.settings.canvasId);
   const list = videoModels.list;
   const forMode = list.filter((item) => item.tasks[clip.mode]);
-  // beku, lihat modelOptions
+  // beku, lihat ModelPicker
   const pinned = useMemo(() => [clip.model, project.settings.videoModel], [clip.id, clip.mode, list]);
   const { entry, source } = clipModel(list, clip, project.settings);
   const task = entry?.tasks[clip.mode] || null;
@@ -375,8 +375,8 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
     }
     editClip(clip.id, patch);
   };
-  const chooseModel = (event) => {
-    const model = event.target.value || null;
+  const chooseModel = (value) => {
+    const model = value || null;
     const next = clipModel(list, { ...clip, model }, project.settings).entry?.tasks[clip.mode];
     editClip(clip.id, { model, params: cleanParams(next, clip.params) });
   };
@@ -406,22 +406,36 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
   } else if (videoModels.status !== 'ready') {
     modelField = html`<div class="field">
       <label class="field-label" for=${`clip-model-${clip.id}`}>Model video</label>
-      <select id=${`clip-model-${clip.id}`} class="select" disabled><option>Memuat daftar model dari Topview…</option></select>
+      <${ModelPicker}
+        id=${`clip-model-${clip.id}`}
+        label="Model video"
+        value=""
+        extras=${[{ value: '', label: 'Memuat daftar model dari Topview…' }]}
+        list=${[]}
+        disabled
+      />
       <span class="field-hint" role="status">Durasi dan resolusi muncul setelah daftar terbaca.</span>
     </div>`;
   } else {
     modelField = html`<div class="field">
       <label class="field-label" for=${`clip-model-${clip.id}`}>Model video</label>
-      <select id=${`clip-model-${clip.id}`} class="select" value=${clip.model || ''} disabled=${locked} onChange=${chooseModel}>
-        <option value="">${defaultEntry ? `Ikuti default: ${defaultEntry.displayName}` : 'Ikuti default'}</option>
-        ${clip.model && !entry ? html`<option value=${clip.model}>${clip.model} (tidak ada di daftar Topview untuk mode ini)</option>` : null}
-        ${modelOptions(forMode, {
-          pinned,
-          isPreferred: (item) => Boolean(item.preferred?.[clip.mode]),
-          label: (item) => `${item.displayName}${item.preferred?.[clip.mode] ? ' (bawaan Topview)' : ''}`,
-        })}
-      </select>
-      <span class="field-hint">${forMode.length} model dari Topview untuk mode ini.</span>
+      <${ModelPicker}
+        id=${`clip-model-${clip.id}`}
+        label="Model video"
+        value=${clip.model || ''}
+        onChange=${chooseModel}
+        list=${forMode}
+        pinned=${pinned}
+        isPreferred=${(item) => Boolean(item.preferred?.[clip.mode])}
+        note=${(item) => (item.preferred?.[clip.mode] ? 'bawaan Topview' : '')}
+        extras=${[
+          { value: '', label: defaultEntry ? `Ikuti default: ${defaultEntry.displayName}` : 'Ikuti default' },
+          ...(clip.model && !entry ? [{ value: clip.model, label: `${clip.model} (tidak ada di daftar Topview untuk mode ini)` }] : []),
+        ]}
+        disabled=${locked}
+        describedBy=${`clip-model-${clip.id}-hint`}
+      />
+      <span id=${`clip-model-${clip.id}-hint`} class="field-hint">${forMode.length} model dari Topview untuk mode ini. Ketik untuk mencari.</span>
     </div>`;
   }
 
@@ -761,7 +775,7 @@ export function VideoGenerateDialog({ clipIds }) {
 
 export function VideoSettingsSection({ settings, ready }) {
   const { videoModels } = useStore();
-  const pinned = useMemo(() => [settings.videoModel], [videoModels.list]); // beku, lihat modelOptions
+  const pinned = useMemo(() => [settings.videoModel], [videoModels.list]); // beku, lihat ModelPicker
   const withI2v = videoModels.list.filter((item) => item.tasks.image_to_video);
   const preferred = withI2v.find((item) => item.preferred?.image_to_video);
   const saved = settings.videoModel && videoModels.list.find((item) => item.model === settings.videoModel);
@@ -777,18 +791,24 @@ export function VideoSettingsSection({ settings, ready }) {
   } else if (videoModels.status !== 'ready') body = html`<p class="meta" role="status">Memuat daftar model video dari Topview…</p>`;
   else {
     body = html`
-      <label class="field">
-        <span class="field-label">Model video bawaan proyek</span>
-        <select class="select" value=${settings.videoModel || ''} onChange=${(event) => editSettings({ videoModel: event.target.value || null })}>
-          <option value="">Ikuti bawaan Topview${preferred ? ` (${preferred.displayName})` : ''}</option>
-          ${settings.videoModel && !saved ? html`<option value=${settings.videoModel}>${settings.videoModel} (tidak tersedia)</option>` : null}
-          ${modelOptions(videoModels.list, {
-            pinned,
-            isPreferred: (item) => Boolean(item.preferred?.image_to_video),
-          })}
-        </select>
-        <span class="field-hint">Dipakai klip yang memilih "Ikuti default", bila model ini mendukung mode klipnya. Durasi, resolusi, dan suara dipilih per klip.</span>
-      </label>
+      <div class="field">
+        <label class="field-label" for="set-model-video">Model video bawaan proyek</label>
+        <${ModelPicker}
+          id="set-model-video"
+          label="Model video bawaan proyek"
+          value=${settings.videoModel || ''}
+          onChange=${(value) => editSettings({ videoModel: value || null })}
+          list=${videoModels.list}
+          pinned=${pinned}
+          isPreferred=${(item) => Boolean(item.preferred?.image_to_video)}
+          extras=${[
+            { value: '', label: `Ikuti bawaan Topview${preferred ? ` (${preferred.displayName})` : ''}` },
+            ...(settings.videoModel && !saved ? [{ value: settings.videoModel, label: `${settings.videoModel} (tidak tersedia)` }] : []),
+          ]}
+          describedBy="set-model-video-hint"
+        />
+        <span id="set-model-video-hint" class="field-hint">Dipakai klip yang memilih "Ikuti default", bila model ini mendukung mode klipnya. Durasi, resolusi, dan suara dipilih per klip.</span>
+      </div>
       <p class="meta">
         ${count('image_to_video')} model video dari gambar, ${count('text_to_video')} dari teks, ${count('video_edit')} untuk edit dengan acuan.
         Terakhir dibaca ${formatTime(videoModels.readAt)}, versi daftar ${String(videoModels.capabilityVersion || '').replace('sha256:', '').slice(0, 7)}.

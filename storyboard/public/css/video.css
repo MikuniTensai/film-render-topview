@@ -4,7 +4,6 @@
 
 .model-box { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border); min-width: 0; }
 .fixed-value { display: flex; align-items: center; min-height: var(--target); font-size: var(--text-md); line-height: 1.4; color: var(--color-text-secondary); }
-.select optgroup { font-weight: 700; }
 
 /* Mode klip: tiga pilihan berkalimat, terpilih ditandai garis kuning seperti panel terpilih. */
 .mode-pick { display: grid; gap: var(--space-1); border: 0; margin: 0; padding: 0; min-width: 0; }
