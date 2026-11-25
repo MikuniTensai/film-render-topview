@@ -75,8 +75,9 @@ export function useStore() {
   return state;
 }
 
-export function notify(kind, text) {
-  setState({ notice: { kind, text } });
+/** `action`: { label, run } untuk satu tombol di pesan, misalnya Urungkan. */
+export function notify(kind, text, action = null) {
+  setState({ notice: { kind, text, action } });
 }
 
 export function clearNotice() {
@@ -168,8 +169,9 @@ export function allImages() {
 const SAVE_DELAY = 500;
 const pending = new Map(); // key -> { path, patch, timer, apply }
 
-function queueSave(key, path, patch, apply) {
-  const entry = pending.get(key) || { path, patch: {}, timer: null, apply };
+// `done`: dipanggil dengan balasan server bila tidak ada patch lebih baru untuk entitas itu.
+function queueSave(key, path, patch, apply, done = null) {
+  const entry = pending.get(key) || { path, patch: {}, timer: null, apply, done };
   Object.assign(entry.patch, patch);
   clearTimeout(entry.timer);
   entry.timer = setTimeout(() => sendSave(key), SAVE_DELAY);
@@ -183,7 +185,8 @@ async function sendSave(key) {
   clearTimeout(entry.timer);
   pending.delete(key);
   try {
-    await api.patch(entry.path, entry.patch);
+    const result = await api.patch(entry.path, entry.patch);
+    if (entry.done && !pending.has(key)) entry.done(result);
     if (!pending.size) setState({ saveStatus: 'saved' });
   } catch (err) {
     setState({ saveStatus: 'error' });
@@ -211,8 +214,20 @@ export function editPanel(panelId, patch) {
   const found = findPanel(panelId);
   if (!found) return;
   Object.assign(found.panel, patch);
-  queueSave(`panel:${panelId}`, `${base()}/panels/${panelId}`, patch, (p) =>
-    Object.assign(findPanel(panelId)?.panel || {}, p),
+  const projectId = state.project.id;
+  queueSave(
+    `panel:${panelId}`,
+    `${base()}/panels/${panelId}`,
+    patch,
+    (p) => Object.assign(findPanel(panelId)?.panel || {}, p),
+    // Server menyinkronkan assetIds dari sebutan @ (kontrak-mention-wajah.md bagian 3); hasilnya yang dipakai.
+    (result) => {
+      const target = state.project?.id === projectId && findPanel(panelId)?.panel;
+      if (target && result?.panel?.assetIds) {
+        target.assetIds = result.panel.assetIds;
+        changed();
+      }
+    },
   );
   changed();
 }
@@ -483,10 +498,15 @@ function putAsset(asset) {
   changed();
 }
 
-function dropAsset(assetId) {
+// `rewrittenPrompts`: prompt panel yang sebutan aset ini diganti nama oleh server (kontrak-mention-wajah.md bagian 7).
+function dropAsset(assetId, rewrittenPrompts = []) {
   state.project.assets = state.project.assets.filter((asset) => asset.id !== assetId);
   for (const scene of state.project.scenes) {
     for (const panel of scene.panels) panel.assetIds = (panel.assetIds || []).filter((id) => id !== assetId);
+  }
+  for (const { panelId, prompt } of rewrittenPrompts) {
+    const found = findPanel(panelId);
+    if (found) found.panel.prompt = prompt;
   }
   if (state.selectedAssetId === assetId) state.selectedAssetId = null;
   changed();
@@ -551,6 +571,24 @@ export async function addAssetImageFromPanel(assetId, panelId, imageId, { makePr
   const before = (findAsset(assetId)?.images || []).map((image) => image.id);
   const { asset } = await api.post(`${base()}/assets/${assetId}/images/from-panel`, { panelId, imageId });
   return afterImageAdded(projectId, before, asset, makePrimary);
+}
+
+// Detail wajah Karakter (docs/kontrak-mention-wajah.md bagian 4).
+export async function uploadFaceImage(assetId, file, name = file.name) {
+  const projectId = state.project.id;
+  const { asset } = await api.upload(`${base()}/assets/${assetId}/faces?name=${encodeURIComponent(name)}`, file);
+  if (state.project?.id === projectId) putAsset(asset);
+  return asset;
+}
+
+export async function orderFaceImages(assetId, faceImageIds) {
+  const { asset } = await api.post(`${base()}/assets/${assetId}/faces/order`, { faceImageIds });
+  putAsset(asset);
+}
+
+export async function deleteFaceImage(assetId, faceImageId) {
+  const { asset } = await api.delete(`${base()}/assets/${assetId}/faces/${faceImageId}`);
+  putAsset(asset);
 }
 
 export async function setAssetPrimary(assetId, imageId) {
@@ -799,7 +837,7 @@ export function connectEvents() {
   on('asset', (data) => {
     if (!isOpen(data.projectId)) return;
     if (data.asset) putAsset(data.asset);
-    else dropAsset(data.id);
+    else dropAsset(data.id, data.rewrittenPrompts);
   });
   on('log', (entry) => {
     if (entry.projectId && !isOpen(entry.projectId)) return;

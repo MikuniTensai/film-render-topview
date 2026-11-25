@@ -62,17 +62,17 @@ before(async () => {
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
 for (const key of ['v2', 'v3', 'v4']) {
-  test(`versi ${key.slice(1)} naik ke 5: clips [], model panel, panjang lagu dan model video kosong, salinan versi lama`, () => {
+  // Versi terbaru 6 (schema-v6.test.mjs); field versi 5 tetap diperiksa di sini.
+  test(`versi ${key.slice(1)} naik ke terbaru: clips [], model panel, panjang lagu dan model video kosong, salinan versi lama`, () => {
     const project = store.getProject(IDS[key]);
-    assert.equal(store.PROJECT_VERSION, 5);
-    assert.equal(project.version, 5);
+    assert.equal(project.version, store.PROJECT_VERSION);
     assert.equal(project.settings.songDurationSec, null);
     assert.equal(project.settings.videoModel, null);
     assert.deepEqual(project.scenes[0].clips, []);
     assert.equal(project.scenes[0].panels[0].model, null);
     assert.deepEqual(project.assets, []);
     const onDisk = JSON.parse(fs.readFileSync(file(IDS[key]), 'utf8'));
-    assert.equal(onDisk.version, 5);
+    assert.equal(onDisk.version, store.PROJECT_VERSION);
     assert.deepEqual(onDisk.scenes[0].clips, []);
     assert.equal(JSON.parse(fs.readFileSync(file(IDS[key], `project.v${key.slice(1)}.json`), 'utf8')).version, Number(key.slice(1)));
     assert.ok(fs.statSync(path.join(dataDir, 'projects', IDS[key], 'videos')).isDirectory());

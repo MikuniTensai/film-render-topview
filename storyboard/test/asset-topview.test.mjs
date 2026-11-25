@@ -245,7 +245,7 @@ test('B2: panel dengan Character terpasang dan Style: image_edit, satu acuan, to
   const [item] = data.items;
   assert.deepEqual(item.problems, []);
   assert.equal(item.taskType, 'image_edit');
-  assert.deepEqual(item.references, [{ assetId: m1.id, name: 'M1', kind: 'character', nodeId: 'node_asset_1', shortCode: 'chr_1' }]);
+  assert.deepEqual(item.references, [{ assetId: m1.id, name: 'M1', kind: 'character', nodeId: 'node_asset_1', shortCode: 'chr_1', faceNodeIds: [] }]);
   assert.deepEqual(item.textOnlyAssets.map((asset) => asset.code), ['style']);
   assert.match(item.prompt, /\n\nIdentity reference <<@chr_1>>: Woman in a chrome jacket, short hair\.\n\n/);
   assert.ok(item.prompt.endsWith('Pearl white soundstage, chrome accents.'));

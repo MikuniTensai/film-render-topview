@@ -1,4 +1,20 @@
 // Tanpa impor browser supaya bisa diuji dengan node --test.
+import { MENTION_PATTERN, parseMentions } from './mention.js';
+
+/** Salinan server/plan.mjs renderMentions: sebutan pertama aset acuan jadi `<<@shortCode>>`, sisanya nama aset. */
+export function renderMentions(project, text, mentions = null) {
+  const used = new Set();
+  return text.replace(MENTION_PATTERN, (_, id) => {
+    const asset = (project.assets || []).find((item) => item.id === id);
+    if (!asset) return '';
+    const code = asset.kind !== 'style' ? mentions?.get(id) : undefined;
+    if (code && !used.has(id)) {
+      used.add(id);
+      return `<<@${code}>>`;
+    }
+    return asset.name;
+  });
+}
 
 // Urutan dan label dari mockup aset v1 (usulan Uci no. 2). "Produk" di mockup tidak ada di server
 // (kontrak-aset.md bagian 1), jadi tidak ditampilkan.
@@ -32,7 +48,32 @@ export function referenceStatus(asset, canvasId) {
   if (!mapping?.nodeId) return 'not-mounted';
   if (mapping.consistencyStatus !== 'projected' || !mapping.shortCode) return 'pending';
   if (mapping.primaryImageId !== asset.activeImageId) return 'no-primary';
+  if (faceNodeIds(asset, mapping).includes(undefined)) return 'no-faces';
   return 'ready';
+}
+
+// Detail wajah Karakter (docs/kontrak-mention-wajah.md bagian 1): hanya dipakai aset Karakter.
+export const MAX_FACE_IMAGES = 4;
+export const faceImagesOf = (asset) => (asset.kind === 'character' ? asset.faceImages || [] : []);
+
+/** Node detail wajah di satu canvas, urut `faceImages`; `undefined` = belum dikirim (salinan server). */
+export function faceNodeIds(asset, mapping) {
+  return faceImagesOf(asset).map((face) => mapping?.faceNodes?.[face.id]);
+}
+
+/** Batas gambar acuan model (`reference_image` di image_edit), atau null bila model tidak menerima acuan. */
+export function referenceMax(model) {
+  return model?.tasks?.image_edit?.roles?.find((role) => role.role === 'reference_image')?.max ?? null;
+}
+
+/** Jumlah gambar acuan yang dikirim: kartu aset ditambah detail wajahnya (kontrak 6.3). */
+export function referenceImageCount(project, mentions) {
+  let count = 0;
+  for (const id of mentions.keys()) {
+    const asset = (project.assets || []).find((item) => item.id === id);
+    if (asset) count += 1 + faceImagesOf(asset).length;
+  }
+  return count;
 }
 
 const TEXT_ONLY = 'Belum bisa jadi acuan gambar, deskripsinya tetap ikut prompt';
@@ -93,6 +134,14 @@ export function refState(asset, { connected, canvasId, mounting = false }) {
       action: 'refresh',
     };
   }
+  if (code === 'no-faces') {
+    return {
+      tone: 'info',
+      short: 'Detail wajah baru belum dikirim ke canvas Topview',
+      detail: 'Pasang lagi supaya detail wajah yang baru ikut terkirim. Sampai itu, panel yang memakai aset ini hanya bisa dikirim tanpa acuan.',
+      action: 'mount',
+    };
+  }
   if (code === 'no-primary') {
     return {
       tone: 'info',
@@ -101,10 +150,13 @@ export function refState(asset, { connected, canvasId, mounting = false }) {
       action: 'mount',
     };
   }
+  const faces = faceImagesOf(asset).length;
   return {
     tone: 'ready',
     short: 'Siap jadi gambar acuan',
-    detail: 'Saat panel yang memakai aset ini di-generate, gambar ini ikut dikirim ke Topview sebagai acuan, dan deskripsinya ikut prompt.',
+    detail: faces
+      ? `Saat panel yang memakai ${asset.name} di-generate, gambar utama dan ${faces} detail wajah ikut dikirim ke Topview sebagai acuan (${faces + 1} gambar), dan deskripsinya ikut prompt.`
+      : 'Saat panel yang memakai aset ini di-generate, gambar ini ikut dikirim ke Topview sebagai acuan, dan deskripsinya ikut prompt.',
   };
 }
 
@@ -118,16 +170,21 @@ const ROLE_SENTENCE = { character: 'Identity reference', environment: 'Environme
 export function finalPrompt(project, scene, panel, mentions = null) {
   const subject = [];
   const styleAssets = [];
+  const inline = new Set(parseMentions(panel.prompt));
   for (const id of panel.assetIds || []) {
     const asset = (project.assets || []).find((item) => item.id === id);
     if (!asset) continue;
     const text = asset.description.trim();
     const code = asset.kind !== 'style' ? mentions?.get(id) : undefined;
-    if (code) subject.push(`${ROLE_SENTENCE[asset.kind]} <<@${code}>>${text ? `: ${text}` : '.'}`);
-    else if (text) (asset.kind === 'style' ? styleAssets : subject).push(text);
+    if (code) {
+      const faces = faceImagesOf(asset).length;
+      const faceText = faces ? ` Face close-up references for ${asset.name}: ${faces} image${faces > 1 ? 's' : ''}.` : '';
+      const who = inline.has(id) ? asset.name : `<<@${code}>>`;
+      subject.push(`${ROLE_SENTENCE[asset.kind]} ${who}${text ? `: ${text}` : '.'}${faceText}`);
+    } else if (text) (asset.kind === 'style' ? styleAssets : subject).push(text);
   }
   const style = (scene.styleOverride || '').trim() || (project.settings.stylePrompt || '').trim();
-  const prompt = [panel.prompt.trim(), ...subject, style, ...styleAssets].filter(Boolean).join('\n\n');
+  const prompt = [renderMentions(project, panel.prompt.trim(), mentions), ...subject, style, ...styleAssets].filter(Boolean).join('\n\n');
   const assetChars = [...subject, ...styleAssets].reduce((sum, text) => sum + text.length + 2, 0);
   return { prompt, assetChars };
 }

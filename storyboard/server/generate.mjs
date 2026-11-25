@@ -15,11 +15,12 @@ import {
 } from './store.mjs';
 import * as topview from './topview.mjs';
 import {
-  REFERENCE_SELECTION,
   assetCharCount,
   cardSize,
   composePrompt,
+  faceNodeIds,
   findFreeSlot,
+  referenceInputs,
   referenceStatus,
   resolveParameters,
   validatePrompt,
@@ -48,6 +49,7 @@ const ISSUE_MESSAGE = {
   'not-mounted': 'belum terpasang di canvas. Pasang ke canvas dulu, atau kirim tanpa acuan.',
   'no-primary': 'gambar utamanya belum dikirim ke kartu di canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
   pending: 'menunggu Topview selesai memproses kartunya. Coba lagi sebentar, atau kirim tanpa acuan.',
+  'no-faces': 'punya detail wajah yang belum dikirim ke canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
 };
 
 /**
@@ -63,8 +65,8 @@ function sortAssets(project, panel, canvasId) {
     const status = referenceStatus(asset, canvasId);
     const label = { assetId: asset.id, name: asset.name, kind: asset.kind };
     if (status === 'ready') {
-      const { nodeId, shortCode } = asset.topview[canvasId];
-      references.push({ ...label, nodeId, shortCode });
+      const mapping = asset.topview[canvasId];
+      references.push({ ...label, nodeId: mapping.nodeId, shortCode: mapping.shortCode, faceNodeIds: faceNodeIds(asset, mapping) });
     } else if (TEXT_ONLY_REASON[status]) textOnly.push({ ...label, code: status, reason: TEXT_ONLY_REASON[status] });
     else issues.push({ ...label, code: status, message: `Aset "${asset.name}" ${ISSUE_MESSAGE[status]}` });
   }
@@ -118,6 +120,7 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
   }
 
   let references = [];
+  let droppedFaces = 0;
   if (wantsReferences && !withoutReferences) {
     const role = capability.tasks.image_edit?.roles.find((item) => item.role === 'reference_image');
     base.canSendWithoutReferences = true;
@@ -125,9 +128,18 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
       problems.push(`${capability.displayName} tidak menerima gambar acuan. Kirim tanpa acuan (aset dikirim sebagai teks), atau pilih model lain.`);
     } else {
       for (const issue of sorted.issues) problems.push(issue.message);
-      references = sorted.references;
-      if (references.length > role.max) {
-        problems.push(`Panel ini punya ${references.length} acuan gambar, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset visual di panel ini.`);
+      // Batas dihitung per gambar yang dikirim: kartu aset ditambah detail wajahnya. Kelebihan
+      // dibuang dari detail wajah urutan terakhir dulu, gambar utama aset tidak pernah (keputusan Ay 26).
+      references = sorted.references.map((item) => ({ ...item, faceNodeIds: [...item.faceNodeIds] }));
+      let over = referenceInputs(references).length - role.max;
+      for (let i = references.length - 1; i >= 0 && over > 0; i--) {
+        const cut = references[i].faceNodeIds.splice(Math.max(0, references[i].faceNodeIds.length - over)).length;
+        droppedFaces += cut;
+        over -= cut;
+      }
+      if (over > 0) {
+        const faces = droppedFaces ? ' tanpa detail wajah' : '';
+        problems.push(`Panel ini punya ${references.length} acuan gambar${faces}, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset visual di panel ini.`);
       }
     }
   }
@@ -135,13 +147,10 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
   const taskType = references.length ? 'image_edit' : 'text_to_image';
   const task = capability.tasks[taskType];
   const mentions = new Map(references.map((item) => [item.assetId, item.shortCode]));
-  const prompt = composePrompt(project, scene, panel, mentions);
-  const assetChars = assetCharCount(project, panel, mentions);
-  const inputs = references.map((item) => ({
-    role: 'reference_image',
-    source: { kind: 'canvas_node', nodeId: item.nodeId, ...(REFERENCE_SELECTION[item.kind] ? { selection: REFERENCE_SELECTION[item.kind] } : {}) },
-    mention: { shortCode: item.shortCode },
-  }));
+  const faces = new Map(references.map((item) => [item.assetId, item.faceNodeIds.length]));
+  const prompt = composePrompt(project, scene, panel, mentions, faces);
+  const assetChars = assetCharCount(project, panel, mentions, faces);
+  const inputs = referenceInputs(references);
 
   let resolved = { parameters: {}, notes: [], problems: [] };
   if (task) resolved = resolveParameters({ displayName: capability.displayName, ...task }, project.settings, panel);
@@ -157,6 +166,7 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
     modelName: capability.displayName,
     taskType,
     references,
+    droppedFaces,
     inputs,
     parameters: resolved.parameters,
     notes: resolved.notes,

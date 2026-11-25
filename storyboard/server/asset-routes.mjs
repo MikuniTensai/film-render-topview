@@ -6,7 +6,7 @@ import * as store from './store.mjs';
 import * as jobs from './claude-jobs.mjs';
 import * as assetTopview from './asset-topview.mjs';
 
-const UPLOAD_PATH = /^\/api\/projects\/pr_[0-9a-f]{12}\/assets\/as_[0-9a-f]{12}\/images$/;
+const UPLOAD_PATH = /^\/api\/projects\/pr_[0-9a-f]{12}\/assets\/as_[0-9a-f]{12}\/(images|faces)$/;
 const ASSET_FILE = /^ai_[0-9a-f]{12}\.(png|jpg|webp)$/;
 
 /** Satu-satunya rute API yang menerima badan bukan JSON. */
@@ -74,6 +74,15 @@ export async function handleAssetApi({ method, parts, body, req, url, send }) {
       return ok({ asset: await store.deleteAssetImage(projectId, assetId, rest[3]) });
     }
     if (tail === 'POST /draft/apply') return ok({ asset: store.applyAssetDraft(projectId, assetId, body) });
+    if (tail === 'POST /faces') {
+      store.findAsset(projectId, assetId); // 404 sebelum membaca berkas
+      const bytes = await readUpload(req);
+      return ok({ asset: await store.addFaceUpload(projectId, assetId, bytes, url.searchParams.get('name')) });
+    }
+    if (tail === 'POST /faces/order') return ok({ asset: store.orderFaceImages(projectId, assetId, body.faceImageIds) });
+    if (method === 'DELETE' && rest[2] === 'faces' && rest[3] && rest.length === 4) {
+      return ok({ asset: await store.deleteFaceImage(projectId, assetId, rest[3]) });
+    }
   } catch (err) {
     if (err instanceof store.ConflictError) return send(409, { error: err.message, code: err.code, ...err.extra });
     throw err;

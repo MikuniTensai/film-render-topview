@@ -17,36 +17,94 @@ const ROLE_SENTENCE = {
 // Resep aset plugin: Character dan Environment memakai media `primary` kartu.
 export const REFERENCE_SELECTION = { character: 'primary', environment: 'primary' };
 
+// Sebutan aset di prompt panel (skema v6, docs/kontrak-mention-wajah.md): menyimpan
+// id aset, bukan nama, supaya sebutan tidak rusak saat aset diganti nama.
+export const MENTION_PATTERN = /@\{(as_[0-9a-f]{12})\}/g;
+export const mentionToken = (assetId) => `@{${assetId}}`;
+
+/** Id aset yang disebut di teks, urut kemunculan pertama, tanpa duplikat. */
+export function parseMentions(text) {
+  return [...new Set([...(text || '').matchAll(MENTION_PATTERN)].map((match) => match[1]))];
+}
+
+/**
+ * Sebutan di prompt panel untuk dikirim ke Topview. Sebutan pertama aset yang
+ * dikirim sebagai acuan (`mentions`: id aset -> shortCode) menjadi `<<@shortCode>>`;
+ * sebutan berikutnya dan aset yang belum jadi acuan menjadi nama aset. Satu token
+ * per acuan, supaya jumlah token sama dengan jumlah input bermention.
+ */
+export function renderMentions(project, text, mentions = null) {
+  const used = new Set();
+  return text.replace(MENTION_PATTERN, (_, id) => {
+    const asset = (project.assets || []).find((item) => item.id === id);
+    if (!asset) return '';
+    const code = asset.kind !== 'style' ? mentions?.get(id) : undefined;
+    if (code && !used.has(id)) {
+      used.add(id);
+      return `<<@${code}>>`;
+    }
+    return asset.name;
+  });
+}
+
+const faceCount = (asset) => (asset.kind === 'character' ? (asset.faceImages || []).length : 0);
+
 /**
  * Deskripsi aset terpilih panel, urut `panel.assetIds`. Aset Style masuk ke
  * bagian gaya, sisanya sesudah prompt panel. Aset tanpa deskripsi dilewati,
  * kecuali aset yang dikirim sebagai acuan (`mentions`: id aset -> shortCode):
- * paragrafnya diawali kalimat peran dengan token `<<@shortCode>>`.
+ * paragrafnya diawali kalimat peran dengan token `<<@shortCode>>`, atau dengan
+ * nama aset bila tokennya sudah muncul di prompt panel lewat sebutan @.
+ * `faces` (id aset -> jumlah): detail wajah yang benar-benar dikirim, bila sebagian dibuang karena batas acuan.
  */
-export function assetTexts(project, panel, mentions = null) {
+export function assetTexts(project, panel, mentions = null, faces = null) {
   const subject = [];
   const style = [];
+  const inline = new Set(parseMentions(panel.prompt));
   for (const id of panel.assetIds || []) {
     const asset = (project.assets || []).find((item) => item.id === id);
     if (!asset) continue;
     const text = asset.description.trim();
     const code = asset.kind !== 'style' ? mentions?.get(id) : undefined;
-    if (code) subject.push(`${ROLE_SENTENCE[asset.kind]} <<@${code}>>${text ? `: ${text}` : '.'}`);
-    else if (text) (asset.kind === 'style' ? style : subject).push(text);
+    if (code) {
+      const who = inline.has(id) ? asset.name : `<<@${code}>>`;
+      const sent = faces?.get(id) ?? faceCount(asset);
+      const faceText = sent ? ` Face close-up references for ${asset.name}: ${sent} image${sent > 1 ? 's' : ''}.` : '';
+      subject.push(`${ROLE_SENTENCE[asset.kind]} ${who}${text ? `: ${text}` : '.'}${faceText}`);
+    } else if (text) (asset.kind === 'style' ? style : subject).push(text);
   }
   return { subject, style };
 }
 
 /** Prompt panel, deskripsi aset, gaya visual, lalu deskripsi aset Style. Satu baris kosong di antaranya. */
-export function composePrompt(project, scene, panel, mentions = null) {
+export function composePrompt(project, scene, panel, mentions = null, faces = null) {
   const style = (scene.styleOverride || '').trim() || (project.settings.stylePrompt || '').trim();
-  const assets = assetTexts(project, panel, mentions);
-  return [panel.prompt.trim(), ...assets.subject, style, ...assets.style].filter(Boolean).join('\n\n');
+  const assets = assetTexts(project, panel, mentions, faces);
+  return [renderMentions(project, panel.prompt.trim(), mentions), ...assets.subject, style, ...assets.style].filter(Boolean).join('\n\n');
+}
+
+/**
+ * Input `reference_image` untuk acuan yang siap: kartu aset dengan mention, lalu
+ * detail wajah Character sebagai media node terpisah tanpa mention.
+ * needs-verification: detail wajah dikirim sebagai media node sendiri (jalur
+ * terdokumentasi reference-resolution.md, "image node"); alternatifnya kartu dengan
+ * banyak `primaryReferenceIds` dan selection `all_enabled`/`reference_ids` belum
+ * terbukti di Topview asli. Ganti hanya di fungsi ini dan di asset-topview.mjs.
+ */
+export function referenceInputs(references) {
+  return references.flatMap((item) => [
+    {
+      role: 'reference_image',
+      source: { kind: 'canvas_node', nodeId: item.nodeId, ...(REFERENCE_SELECTION[item.kind] ? { selection: REFERENCE_SELECTION[item.kind] } : {}) },
+      mention: { shortCode: item.shortCode },
+    },
+    ...(item.faceNodeIds || []).map((nodeId) => ({ role: 'reference_image', source: { kind: 'canvas_node', nodeId } })),
+  ]);
 }
 
 /** Jumlah karakter yang ditambahkan deskripsi aset (dan token acuan) ke prompt akhir, termasuk pemisahnya. */
-export function assetCharCount(project, panel, mentions = null) {
-  const { subject, style } = assetTexts(project, panel, mentions);
+export function assetCharCount(project, panel, mentions = null, faces = null) {
+  const { subject, style } = assetTexts(project, panel, mentions, faces);
   return [...subject, ...style].reduce((sum, text) => sum + text.length + 2, 0);
 }
 
@@ -55,7 +113,7 @@ const UPLOADABLE_MIME = ['image/png', 'image/jpeg'];
 /**
  * Status satu aset sebagai acuan gambar di canvas tertentu (kontrak-aset.md bagian 7.4).
  * `style`, `no-image`, `webp`: hanya teks, tidak pernah jadi input.
- * `not-mounted`, `no-primary`, `pending`: seharusnya jadi acuan tapi belum siap, generate ditahan.
+ * `not-mounted`, `no-primary`, `pending`, `no-faces`: seharusnya jadi acuan tapi belum siap, generate ditahan.
  * `ready`: dikirim sebagai `reference_image`.
  */
 export function referenceStatus(asset, canvasId) {
@@ -67,7 +125,14 @@ export function referenceStatus(asset, canvasId) {
   if (!mapping?.nodeId) return 'not-mounted';
   if (mapping.consistencyStatus !== 'projected' || !mapping.shortCode) return 'pending';
   if (mapping.primaryImageId !== asset.activeImageId) return 'no-primary';
+  if (faceNodeIds(asset, mapping).includes(undefined)) return 'no-faces';
   return 'ready';
+}
+
+/** Node detail wajah aset di satu canvas, urut `faceImages`; `undefined` = belum dikirim ke canvas itu. */
+export function faceNodeIds(asset, mapping) {
+  if (asset.kind !== 'character') return [];
+  return (asset.faceImages || []).map((face) => mapping?.faceNodes?.[face.id]);
 }
 
 /**

@@ -102,6 +102,30 @@ async function sendPrimary(projectId, asset, canvasId, mapping) {
   return { ...mapping, ...patch };
 }
 
+/**
+ * Detail wajah Character yang belum ada di canvas ini: unggah, lalu media node
+ * sendiri di baris aset (tidak dilekatkan ke kartu: kartu aset punya satu slot
+ * gambar). Pemetaan disimpan per gambar, jadi coba lagi melanjutkan dari yang belum.
+ * needs-verification: bentuk kirim ini dijelaskan di plan.mjs `referenceInputs`.
+ */
+async function sendFaces(projectId, asset, canvasId, mapping) {
+  const missing = asset.faceImages.filter((face) => !mapping.faceNodes?.[face.id]);
+  if (!missing.length) return mapping;
+  const boxes = await topview.getCanvasNodeBoxes(canvasId);
+  let faceNodes = { ...mapping.faceNodes };
+  for (const face of missing) {
+    const bytes = await fsp.readFile(path.join(assetsDir(projectId), face.file));
+    const objectKey = await topview.uploadImage({ canvasId, fileName: face.file, bytes, mime: face.mime });
+    const slot = findFreeSlot(boxes, ASSET_ROW, ASSET_CARD_RESERVE);
+    const number = asset.faceImages.indexOf(face) + 1;
+    const media = await topview.createMediaNode({ canvasId, url: objectKey, mimeType: face.mime, title: `${asset.name}, detail wajah ${number}`, ...slot });
+    boxes.push({ ...slot, ...ASSET_CARD_RESERVE });
+    faceNodes = { ...faceNodes, [face.id]: media.nodeId };
+    store.setAssetTopview(projectId, asset.id, canvasId, { faceNodes });
+  }
+  return { ...mapping, faceNodes };
+}
+
 function textPatch(asset) {
   return { title: asset.name, description: asset.description, mentionName: mentionName(asset.name) };
 }
@@ -146,6 +170,10 @@ export async function mountAsset(projectId, assetId) {
     }
     ({ asset } = store.findAsset(projectId, assetId));
     if (needsPrimary(asset, mapping)) mapping = await sendPrimary(projectId, asset, canvasId, mapping);
+    if (asset.kind === 'character') {
+      ({ asset } = store.findAsset(projectId, assetId));
+      mapping = await sendFaces(projectId, asset, canvasId, mapping);
+    }
     await refreshProjection(projectId, [assetId], canvasId);
     log('info', `Aset "${asset.name}" terpasang di canvas.`, { projectId });
     return store.setAssetTopview(projectId, assetId, canvasId, { error: null });
