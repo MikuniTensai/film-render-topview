@@ -147,7 +147,7 @@ export function resolveVideoParams(task, clip, settings, name) {
   return { parameters, notes, problems };
 }
 
-function frameInput(project, scene, frame, role, nodes, problems) {
+function frameInput(project, scene, frame, role, nodes, problems, notes) {
   const label = roleLabel(role);
   const panel = scene.panels.find((item) => item.id === frame.panelId);
   const image = panel?.images.find((item) => item.id === frame.imageId);
@@ -156,7 +156,13 @@ function frameInput(project, scene, frame, role, nodes, problems) {
     return null;
   }
   const where = `${label} "${panel.title || 'Tanpa judul'}"`;
-  if (!image.nodeId || image.canvasId !== project.settings.canvasId) {
+  const onCanvas = image.nodeId && image.canvasId === project.settings.canvasId;
+  // Gambar Codex dibuat di PC ini; baru diunggah ke canvas saat klip dikirim (video.mjs), bukan saat pratinjau.
+  if (!onCanvas && image.model === 'codex') {
+    notes.push(`${where} buatan Codex diunggah ke canvas Topview saat klip dikirim (tanpa kredit).`);
+    return { role, source: { kind: 'codex_upload', panelId: panel.id, imageId: image.id }, panelId: panel.id, imageId: image.id };
+  }
+  if (!onCanvas) {
     problems.push(`${where} tidak dibuat di canvas proyek ini, jadi Topview tidak bisa memakainya. Generate ulang panel itu di canvas proyek.`);
     return null;
   }
@@ -203,10 +209,10 @@ export function planClip({ project, scene, clip, capabilities, nodes = null }) {
 
   const inputs = [];
   if (clip.mode === 'image_to_video') {
-    if (clip.startFrame) inputs.push(frameInput(project, scene, clip.startFrame, 'start_frame', nodes, problems));
-    if (clip.endFrame) inputs.push(frameInput(project, scene, clip.endFrame, 'end_frame', nodes, problems));
+    if (clip.startFrame) inputs.push(frameInput(project, scene, clip.startFrame, 'start_frame', nodes, problems, notes));
+    if (clip.endFrame) inputs.push(frameInput(project, scene, clip.endFrame, 'end_frame', nodes, problems, notes));
   } else if (clip.mode === 'video_edit') {
-    if (clip.startFrame) inputs.push(frameInput(project, scene, clip.startFrame, 'reference_image', nodes, problems));
+    if (clip.startFrame) inputs.push(frameInput(project, scene, clip.startFrame, 'reference_image', nodes, problems, notes));
     for (const reference of clip.references) {
       if (reference.canvasId !== project.settings.canvasId) {
         problems.push(`${roleLabel(reference.role)} "${reference.title || reference.nodeId}" milik canvas lain. Pilih ulang dari canvas proyek.`);

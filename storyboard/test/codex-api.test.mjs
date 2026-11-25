@@ -293,22 +293,55 @@ test('hentikan Codex yang sedang berjalan: proses dimatikan, panel kembali tanpa
   setMode('success');
 });
 
-test('frame klip dari gambar Codex: diunggah sekali ke canvas lalu dipakai sebagai start_frame', async () => {
-  const panel = await panelOf();
-  const image = panel.images[0];
-  const clipId = (await api('POST', inProject(`/scenes/${scene.id}/clips`), {})).data.clipId;
-  await api('PATCH', inProject(`/clips/${clipId}`), { prompt: 'She turns.', startFrame: { panelId, imageId: image.id }, params: { duration: 4, resolution: 480 } });
+test('frame klip dari gambar Codex: pratinjau tidak menulis ke canvas, diunggah sekali saat klip dikirim', async () => {
+  const image = (await panelOf()).images[0];
+  const newClip = async () => {
+    const id = (await api('POST', inProject(`/scenes/${scene.id}/clips`), {})).data.clipId;
+    await api('PATCH', inProject(`/clips/${id}`), { prompt: 'She turns.', startFrame: { panelId, imageId: image.id }, params: { duration: 4, resolution: 480 } });
+    return id;
+  };
+  const clipOf = async (id) => (await project()).scenes.flatMap((item) => item.clips).find((item) => item.id === id);
   const uploads = toolCount('prepare_topview_canvas_media_upload');
+  const nodes = toolCount('create_topview_canvas_media_node');
+  const clipId = await newClip();
+
   const { status, data } = await api('POST', inProject('/video/preview'), { clipIds: [clipId] });
   assert.equal(status, 200, JSON.stringify(data));
   const [item] = data.items;
   assert.deepEqual(item.problems, []);
+  assert.deepEqual(item.inputs[0], { role: 'start_frame', source: { kind: 'codex_upload', panelId, imageId: image.id } });
+  assert.ok(item.notes.some((note) => /buatan Codex diunggah ke canvas Topview saat klip dikirim/.test(note)), item.notes.join());
+  assert.equal(toolCount('prepare_topview_canvas_media_upload'), uploads, 'pratinjau tidak mengunggah');
+  assert.equal(toolCount('create_topview_canvas_media_node'), nodes, 'pratinjau tidak membuat node');
+  assert.equal((await panelOf()).images[0].nodeId ?? null, null);
+
+  const sent = await api('POST', inProject('/video/generate'), { clipIds: [clipId], previewId: data.previewId });
+  assert.equal(sent.status, 200, JSON.stringify(sent.data));
   const stored = (await panelOf()).images[0];
   assert.equal(stored.canvasId, 'canvas_lama');
   assert.match(stored.nodeId, /^node_media_/);
-  assert.deepEqual(item.inputs[0], { role: 'start_frame', source: { kind: 'canvas_node', nodeId: stored.nodeId } });
   assert.equal(toolCount('prepare_topview_canvas_media_upload'), uploads + 1);
+  const job = (await clipOf(clipId)).job;
+  assert.equal(job.inputs[0].role, 'start_frame');
+  assert.deepEqual(job.inputs[0].source, { kind: 'canvas_node', nodeId: stored.nodeId });
 
-  await api('POST', inProject('/video/preview'), { clipIds: [clipId] });
+  // Klip berikutnya memakai node yang tersimpan: pratinjau langsung canvas_node, kirim tanpa unggah ulang.
+  const second = await newClip();
+  const again = await api('POST', inProject('/video/preview'), { clipIds: [second] });
+  assert.deepEqual(again.data.items[0].inputs[0].source, { kind: 'canvas_node', nodeId: stored.nodeId });
+  const sentAgain = await api('POST', inProject('/video/generate'), { clipIds: [second], previewId: again.data.previewId });
+  assert.equal(sentAgain.status, 200, JSON.stringify(sentAgain.data));
   assert.equal(toolCount('prepare_topview_canvas_media_upload'), uploads + 1, 'tidak diunggah ulang');
+});
+
+test('Topview belum tersambung: pratinjau dan generate panel Codex tetap jalan', async () => {
+  await api('POST', '/api/topview/logout');
+  const before = (await panelOf()).images.length;
+  const preview = await api('POST', inProject('/generate/preview'), { panelIds: [panelId] });
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  assert.deepEqual(preview.data.items[0].problems, []);
+  const sent = await api('POST', inProject('/generate'), { panelIds: [panelId] });
+  assert.equal(sent.status, 200, JSON.stringify(sent.data));
+  await waitFor(panelOf, (item) => !item.job && item.images.length === before + 1, 'gambar Codex tanpa Topview');
+  fs.writeFileSync(path.join(dataDir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'token-uji', token_type: 'Bearer' } }));
 });

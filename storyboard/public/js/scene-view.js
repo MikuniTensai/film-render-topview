@@ -27,11 +27,9 @@ import { ReviewView, SceneClaude, lyricsLabel } from './claude-view.js';
 import { PanelAssets, pickAssets } from './aset-view.js';
 import { MentionPrompt } from './mention-view.js';
 import { ClipFields, ClipViewer, DurationSummary, askDeleteClip } from './video-view.js';
+import { CODEX_MODEL, panelModelExtras } from './model-groups.js';
 
 const PROMPT_LIMIT = 3500;
-// Model panel "codex": gambar dibuat Codex CLI di PC ini (server/codex-image.mjs), bukan Topview.
-const CODEX_MODEL = 'codex';
-const CODEX_LABEL = 'Codex di PC ini (tanpa kredit)';
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
 export function askDeleteScene(scene) {
@@ -308,6 +306,9 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
   const titleInputId = `panel-title-input-${panel.id}`;
   const promptId = `panel-prompt-${panel.id}`;
   const hasPrompt = Boolean(panel.prompt.trim());
+  const isCodex = panel.model === CODEX_MODEL;
+  const modelExtras = panelModelExtras(panel.model, models.list, `Ikut proyek (${projectModelName})`, modelName);
+  const pickModel = (value) => editPanel(panel.id, { model: value || null });
 
   return html`
     <section class="island scene-fields" aria-label=${`Isian panel ${panel.title || 'Tanpa judul'}`}>
@@ -343,37 +344,35 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
                 id=${`panel-model-${panel.id}`}
                 label="Model gambar"
                 value=${panel.model || ''}
-                onChange=${(value) => editPanel(panel.id, { model: value || null })}
+                onChange=${pickModel}
                 list=${models.list}
                 pinned=${pinnedModels}
                 note=${(item) => (item.tasks?.image_edit ? '' : 'hanya teks')}
-                extras=${[
-                  { value: '', label: `Ikut proyek (${projectModelName})` },
-                  { value: CODEX_MODEL, label: CODEX_LABEL },
-                  ...(panel.model && panel.model !== CODEX_MODEL && !models.list.some((item) => item.model === panel.model)
-                    ? [{ value: panel.model, label: `${panel.model} (tidak ada di daftar Topview)` }]
-                    : []),
-                ]}
-                describedBy=${`panel-model-${panel.id}-hint`}
+                extras=${modelExtras}
+                describedBy=${isCodex ? null : `panel-model-${panel.id}-hint`}
               />
-              <span id=${`panel-model-${panel.id}-hint`} class="field-hint">
-                Daftar dari Topview, ${models.list.length} model, dikelompokkan per keluarga. Ketik untuk mencari, mis. "seedream"
-                atau "5.5". Model bertanda "hanya teks" tidak menerima gambar aset sebagai acuan. Rasio, resolusi, dan kualitas
-                tetap dari Pengaturan proyek, disesuaikan ke pilihan model ini di dialog Generate.
-              </span>
+              ${isCodex
+                ? null
+                : html`<span id=${`panel-model-${panel.id}-hint`} class="field-hint">
+                    Daftar dari Topview, ${models.list.length} model, dikelompokkan per keluarga. Ketik untuk mencari, mis.
+                    "seedream" atau "5.5". Model bertanda "hanya teks" tidak menerima gambar aset sebagai acuan. Rasio, resolusi,
+                    dan kualitas tetap dari Pengaturan proyek, disesuaikan ke pilihan model ini di dialog Generate.
+                  </span>`}
             </div>
           `
         : html`<${LockedModel}
             id=${`panel-model-${panel.id}`}
             label="Model gambar"
-            value=${panel.model === CODEX_MODEL ? CODEX_LABEL : panel.model ? modelName(panel.model) : `Ikut proyek (${projectModelName})`}
+            extras=${modelExtras}
+            selected=${panel.model || ''}
+            onChange=${pickModel}
             connected=${connected}
             hasCanvas=${Boolean(settings.canvasId)}
             status=${models.status}
             error=${models.error}
             onRetry=${() => loadModels({ refresh: true })}
           />`}
-      ${panel.model === CODEX_MODEL
+      ${isCodex
         ? html`<p class="prose">
             Gambar dibuat Codex di PC ini dengan prompt dan gambar aset panel ini. Tanpa kredit Topview: yang terpakai jatah
             Codex. Rasio diminta ke Codex, ukuran akhirnya mengikuti ukuran yang tersedia di Codex.

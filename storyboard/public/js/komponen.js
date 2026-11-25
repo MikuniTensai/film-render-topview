@@ -156,9 +156,10 @@ export function ModelPicker({ id, label, value, onChange, list, pinned, isPrefer
 
 /**
  * Pemilih model yang terkunci selama daftar Topview belum ada: tetap menunjukkan model yang akan dipakai
- * dan apa yang harus dilakukan supaya semua model bisa dipilih.
+ * dan apa yang harus dilakukan supaya semua model bisa dipilih. Dengan `extras` dan `onChange`, pilihan
+ * yang tidak butuh daftar Topview (Codex) tetap bisa dipilih; `selected` adalah nilai yang terpilih.
  */
-export function LockedModel({ id, label, value, connected, hasCanvas, status, error, onRetry }) {
+export function LockedModel({ id, label, value, connected, hasCanvas, status, error, onRetry, extras = null, selected = '', onChange }) {
   let reason;
   if (!connected) reason = 'Hubungkan Topview di Pengaturan untuk memilih model lain.';
   else if (!hasCanvas) reason = 'Pilih canvas Topview di Pengaturan untuk melihat semua model.';
@@ -170,7 +171,16 @@ export function LockedModel({ id, label, value, connected, hasCanvas, status, er
   return html`
     <div class="field">
       <label class="field-label" for=${id}>${label}</label>
-      <${ModelPicker} id=${id} label=${label} value="" extras=${[{ value: '', label: value }]} list=${[]} disabled describedBy=${`${id}-hint`} />
+      <${ModelPicker}
+        id=${id}
+        label=${label}
+        value=${extras ? selected : ''}
+        extras=${extras || [{ value: '', label: value }]}
+        list=${[]}
+        disabled=${!extras}
+        onChange=${onChange}
+        describedBy=${`${id}-hint`}
+      />
       <span id=${`${id}-hint`} class="field-hint" role=${loading ? 'status' : null}>${reason}</span>
       ${!connected || !hasCanvas
         ? html`<a class="link-target" href=${projectHref('pengaturan')}>Buka Pengaturan</a>`
