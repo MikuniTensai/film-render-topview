@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
-import { AUTH_FILE, DATA_DIR, FALLBACK_IMAGE_SETTINGS, MCP_URL, MCP_SCOPE, REDIRECT_URL } from './config.mjs';
+import { AUTH_FILE, DATA_DIR, FALLBACK_IMAGE_SETTINGS, MCP_URL, MCP_SCOPE, REDIRECT_URL, ROOT } from './config.mjs';
 import { emit, log } from './bus.mjs';
 
 export class TopviewError extends Error {
@@ -83,7 +84,9 @@ class FileOAuthProvider {
   }
 
   saveTokens(tokens) {
-    patchAuth({ tokens });
+    // Waktu kedaluwarsa disimpan terpisah: SDK meminta `tokens` disimpan persis seperti diterima.
+    const seconds = Number(tokens?.expires_in);
+    patchAuth({ tokens, tokensExpireAt: Number.isFinite(seconds) && seconds > 0 ? Date.now() + seconds * 1000 : undefined });
   }
 
   redirectToAuthorization(url) {
@@ -102,8 +105,8 @@ class FileOAuthProvider {
 
   invalidateCredentials(scope) {
     if (scope === 'all') writeAuth({});
-    else if (scope === 'client') patchAuth({ client: undefined, tokens: undefined });
-    else if (scope === 'tokens') patchAuth({ tokens: undefined });
+    else if (scope === 'client') patchAuth({ client: undefined, tokens: undefined, tokensExpireAt: undefined });
+    else if (scope === 'tokens') patchAuth({ tokens: undefined, tokensExpireAt: undefined });
     else if (scope === 'verifier') patchAuth({ codeVerifier: undefined });
   }
 }
@@ -166,16 +169,73 @@ export function takeReturnTo() {
 export async function logout() {
   await dropClient();
   // Pendaftaran klien disimpan supaya login berikutnya tidak mendaftar ulang.
-  patchAuth({ tokens: undefined, state: undefined, codeVerifier: undefined, returnTo: undefined });
+  patchAuth({ tokens: undefined, tokensExpireAt: undefined, state: undefined, codeVerifier: undefined, returnTo: undefined });
   log('info', 'Topview diputus. Token dihapus dari komputer ini.');
   emit('topview', { connected: false });
 }
+
+// --- Penyegaran token ---
+
+export const SESSION_EXPIRED = 'Login Topview kedaluwarsa. Hubungkan ulang di Pengaturan.';
+// Disegarkan sebelum benar-benar habis, supaya panggilan panjang (submit 120 detik) tidak kedaluwarsa di tengah jalan.
+const REFRESH_MARGIN_MS = 5 * 60_000;
+// Gerbang Topview tidak menjawab HTTP 401 untuk token kedaluwarsa, tapi galat JSON-RPC
+// (-32004 "A non-expired oauth_jwt actor ..." atau -32602 "Missing required header: Topview-Uid"),
+// sehingga SDK tidak pernah memicu penyegaran sendiri.
+const AUTH_REJECTION = /oauth_jwt|Topview-Uid/i;
+
+export function isAuthRejection(err) {
+  return err?.code === 401 || AUTH_REJECTION.test(String(err?.message || ''));
+}
+
+let refreshing = null;
+
+/** Satu penyegaran untuk semua panggilan yang menunggu. true bila token baru tersimpan. */
+function refreshTokens() {
+  if (!provider.tokens()?.refresh_token) return Promise.resolve(false);
+  refreshing ||= auth(provider, { serverUrl: MCP_URL, scope: MCP_SCOPE })
+    .then(
+      (result) => result === 'AUTHORIZED',
+      // Hanya nama galat yang dicatat: pesan dari server token tidak dijamin bebas isi kredensial.
+      (err) => {
+        log('warn', `Penyegaran token Topview gagal (${err?.errorCode || err?.name || 'galat'}).`);
+        return false;
+      },
+    )
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
+function tokenExpiring() {
+  const expireAt = Number(readAuth().tokensExpireAt);
+  return Number.isFinite(expireAt) && expireAt > 0 && Date.now() >= expireAt - REFRESH_MARGIN_MS;
+}
+
+/** Token ditolak dan tidak bisa disegarkan: hapus token, kabari UI, kembalikan galat untuk dilempar. */
+async function expireSession() {
+  await dropClient();
+  patchAuth({ tokens: undefined, tokensExpireAt: undefined });
+  log('warn', 'Login Topview kedaluwarsa dan tidak bisa disegarkan. Token dihapus, perlu hubungkan ulang.');
+  emit('topview', { connected: false, error: SESSION_EXPIRED });
+  return new NotConnectedError(SESSION_EXPIRED);
+}
+
+// Plugin resmi mengirim pasangan header ini (.mcp.claude.json di plugin topview-browser 1.0.6).
+// Nilainya identitas NiteMovie sendiri, bukan meniru plugin.
+// shortcut: belum terbukti server Topview menerima nilai client "nitemovie", cek setelah login asli berikutnya.
+const APP_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+export const CLIENT_HEADERS = { 'X-Topview-Plugin-Client': 'nitemovie', 'X-Topview-Plugin-Version': APP_VERSION };
 
 function getClient() {
   if (!isConnected()) throw new NotConnectedError();
   if (!clientPromise) {
     clientPromise = (async () => {
-      const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), { authProvider: provider });
+      const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), {
+        authProvider: provider,
+        requestInit: { headers: CLIENT_HEADERS },
+      });
       const client = new Client({ name: 'storyboard-lokal', version: '0.1.0' }, { capabilities: {} });
       await client.connect(transport);
       return client;
@@ -245,24 +305,31 @@ export async function callTool(name, args = {}, options) {
 }
 
 async function callToolFull(name, args = {}, { timeout = 60_000 } = {}) {
+  // Gagal segar di sini belum tentu token mati (bisa jaringan), jadi panggilan tetap dicoba.
+  if (isConnected() && tokenExpiring() && !(await refreshTokens()) && !isConnected()) throw await expireSession();
   try {
     return await callOnce(name, args, timeout);
   } catch (err) {
-    if (err instanceof TopviewError) throw err;
-    if (err instanceof UnauthorizedError) {
+    // UnauthorizedError: SDK sudah mencoba menyegarkan setelah HTTP 401 dan gagal.
+    if (err instanceof UnauthorizedError) throw await expireSession();
+    if (isAuthRejection(err)) {
+      if (!(await refreshTokens())) throw await expireSession();
+      // Sambungan baru supaya sesi MCP lama yang terikat token lama tidak dipakai lagi.
       await dropClient();
-      patchAuth({ tokens: undefined });
-      emit('topview', { connected: false });
-      throw new NotConnectedError('Sesi Topview berakhir. Hubungkan ulang di tab Pengaturan.');
+      try {
+        return await callOnce(name, args, timeout);
+      } catch (retryErr) {
+        if (retryErr instanceof UnauthorizedError || isAuthRejection(retryErr)) throw await expireSession();
+        throw retryErr instanceof TopviewError ? retryErr : new TopviewError(`Tidak bisa menghubungi Topview: ${retryErr.message}`, { code: 'TRANSPORT', retryable: true });
+      }
     }
+    if (err instanceof TopviewError) throw err;
     await dropClient();
     try {
       return await callOnce(name, args, timeout);
     } catch (retryErr) {
       if (retryErr instanceof TopviewError) throw retryErr;
-      if (retryErr instanceof UnauthorizedError) {
-        throw new NotConnectedError('Sesi Topview berakhir. Hubungkan ulang di tab Pengaturan.');
-      }
+      if (retryErr instanceof UnauthorizedError || isAuthRejection(retryErr)) throw await expireSession();
       throw new TopviewError(`Tidak bisa menghubungi Topview: ${retryErr.message}`, {
         code: 'TRANSPORT',
         retryable: true,

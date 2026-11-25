@@ -5,7 +5,7 @@
 import http from 'node:http';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 
 export const DOWNLOAD_HOST = 'https://unduhan.test';
 // Alamat PUT bertanda tangan dari prepare_topview_canvas_media_upload. Tes menjawabnya lewat `fake.handlePut`.
@@ -168,6 +168,11 @@ export async function startFakeTopview() {
     downloadFailuresLeft: 0,
     pollsUntilDone: 2, // jumlah refresh sampai task selesai
     authHeaders: [],
+    clientHeaders: [], // { client, version } dari X-Topview-Plugin-* per permintaan MCP
+    expiredTokens: new Set(), // access token yang ditolak seperti token kedaluwarsa
+    refreshOutcome: 'ok', // 'ok' | 'invalid_grant'
+    nextAccessToken: 'token-segar',
+    refreshRequests: [], // { grantType, refreshToken, clientId }
     models: structuredClone([...MODELS, ...VIDEO_MODELS]), // tes boleh mengubah batas acuan dan model
     subscribed: true, // false: submit ditolak "Please subscribe to generate." tanpa memotong kredit
     estimateMissing: false, // true: perkiraan tanpa angka
@@ -447,21 +452,54 @@ export async function startFakeTopview() {
     }
   }
 
+  const origin = () => `http://127.0.0.1:${httpServer.address().port}`;
+  const sendJson = (res, status, data) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+
   const httpServer = http.createServer(async (req, res) => {
+    // Penemuan OAuth (RFC 9728 dan RFC 8414) dan endpoint token untuk uji penyegaran.
+    if (req.method === 'GET' && req.url.startsWith('/.well-known/oauth-protected-resource')) {
+      return sendJson(res, 200, { resource: `${origin()}/mcp`, authorization_servers: [origin()], scopes_supported: ['mcp:tools'] });
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/oauth-authorization-server') {
+      return sendJson(res, 200, {
+        issuer: origin(),
+        authorization_endpoint: `${origin()}/authorize`,
+        token_endpoint: `${origin()}/token`,
+        response_types_supported: ['code'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none'],
+      });
+    }
     if (req.method !== 'POST') {
       res.writeHead(405).end();
       return;
     }
-    state.authHeaders.push(req.headers.authorization || null);
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const raw = Buffer.concat(chunks).toString('utf8');
+    if (req.url === '/token') {
+      const form = new URLSearchParams(raw);
+      state.refreshRequests.push({ grantType: form.get('grant_type'), refreshToken: form.get('refresh_token'), clientId: form.get('client_id') });
+      if (form.get('grant_type') !== 'refresh_token' || state.refreshOutcome !== 'ok') {
+        return sendJson(res, 400, { error: 'invalid_grant', error_description: 'Refresh token tidak berlaku.' });
+      }
+      return sendJson(res, 200, { access_token: state.nextAccessToken, token_type: 'Bearer', expires_in: 3600, refresh_token: 'refresh-baru' });
+    }
+    state.authHeaders.push(req.headers.authorization || null);
+    state.clientHeaders.push({ client: req.headers['x-topview-plugin-client'] || null, version: req.headers['x-topview-plugin-version'] || null });
+    const body = JSON.parse(raw);
+    const token = String(req.headers.authorization || '').replace(/^Bearer /, '');
 
     // Tanpa sesi: satu Server dan satu transport per permintaan.
     const server = new Server({ name: 'topview-tiruan', version: '0.0.1' }, { capabilities: { tools: {} } });
-    server.setRequestHandler(CallToolRequestSchema, (request) =>
-      handleTool(request.params.name, request.params.arguments || {}),
-    );
+    server.setRequestHandler(CallToolRequestSchema, (request) => {
+      // Gerbang Topview menolak token kedaluwarsa dengan galat JSON-RPC, bukan HTTP 401 (galat asli 25 Nov 2026).
+      if (state.expiredTokens.has(token)) {
+        if (request.params.name === 'topview_get_credit') throw new McpError(-32602, 'Missing required header: Topview-Uid');
+        throw new McpError(-32004, 'Canvas MCP HTTP 400 : {"error":"A non-expired oauth_jwt actor with uid, teamId, and mcp:tools is required."}');
+      }
+      return handleTool(request.params.name, request.params.arguments || {});
+    });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on('close', () => {
       transport.close();
