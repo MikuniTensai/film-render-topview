@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from '/vendor/preact-htm.js';
 import { api } from './api.js';
 import { resolveSelection } from './selection.js';
+import { pad2 } from './ui.js';
 
 const state = {
   // Halaman yang sedang dibuka: menu proyek, atau satu tab di dalam satu proyek.
@@ -287,7 +288,7 @@ export async function deleteProject(projectId) {
 function applyProject(project) {
   state.project = project;
   reapplyPending();
-  // Salinan dari server masih memuat scene dan panel yang menunggu dihapus. Yang sudah tidak ada di sana
+  // Salinan dari server masih memuat scene, panel, dan klip yang menunggu dihapus. Yang sudah tidak ada di sana
   // (dihapus dari jendela lain) tidak perlu dikirim lagi.
   for (const [id, entry] of pendingDeletes) {
     if (entry.projectId === project.id && !hideDeleted(id, entry)) {
@@ -413,18 +414,23 @@ export const moveScene = (sceneId, direction) =>
   structural(() => api.post(`${base()}/scenes/${sceneId}/move`, { direction }));
 export const addPanel = (sceneId) => structural(() => api.post(`${base()}/scenes/${sceneId}/panels`));
 
-// ---------- Hapus scene dan panel dengan Urungkan ----------
-// Scene atau panel langsung hilang dari layar, tetapi DELETE baru dikirim setelah jeda supaya bisa diurungkan:
-// isinya gambar yang dibuat dengan kredit. Catatannya di tingkat modul (seperti faceDeletes di aset-view.js),
-// jadi penghapusan tetap terkirim walau tab atau proyeknya sudah ditinggalkan. Kalau aplikasi ditutup sebelum
-// jeda habis, tidak ada yang terkirim dan scene atau panel itu masih ada saat proyek dibuka lagi.
+// ---------- Hapus scene, panel, dan klip dengan Urungkan ----------
+// Scene, panel, atau klip langsung hilang dari layar, tetapi DELETE baru dikirim setelah jeda supaya bisa diurungkan:
+// isinya gambar atau video yang dibuat dengan kredit. Catatannya di tingkat modul (seperti faceDeletes di
+// aset-view.js), jadi penghapusan tetap terkirim walau tab atau proyeknya sudah ditinggalkan. Kalau aplikasi ditutup
+// sebelum jeda habis, tidak ada yang terkirim dan scene, panel, atau klip itu masih ada saat proyek dibuka lagi.
 
 export const DELETE_UNDO_MS = 10000;
-const pendingDeletes = new Map(); // id scene atau panel -> { kind, projectId, path, text, action, timer, list, index, item }
+const pendingDeletes = new Map(); // id scene, panel, atau klip -> { kind, projectId, path, text, action, timer, list, index, item }
+const DELETABLE = {
+  scene: { label: 'Scene', list: () => state.project.scenes },
+  panel: { label: 'Panel', list: (id) => findPanel(id)?.scene.panels },
+  clip: { label: 'Klip', list: (id) => findClip(id)?.scene.clips },
+};
 
-/** Mengeluarkan scene atau panel dari salinan proyek di layar dan mencatat tempatnya untuk Urungkan. false bila tidak ada. */
+/** Mengeluarkan scene, panel, atau klip dari salinan proyek di layar dan mencatat tempatnya untuk Urungkan. false bila tidak ada. */
 function hideDeleted(id, entry) {
-  const list = entry.kind === 'scene' ? state.project.scenes : findPanel(id)?.scene.panels;
+  const list = DELETABLE[entry.kind].list(id);
   const index = list ? list.findIndex((item) => item.id === id) : -1;
   if (index < 0) return false;
   Object.assign(entry, { list, index, item: list.splice(index, 1)[0] });
@@ -435,7 +441,9 @@ function hideDeleted(id, entry) {
 function deleteLater(kind, id, path) {
   const entry = { kind, projectId: state.project.id, path };
   if (!hideDeleted(id, entry)) return;
-  entry.text = `${kind === 'scene' ? 'Scene' : 'Panel'} "${entry.item.title || 'Tanpa judul'}" dihapus.`;
+  // Klip tanpa judul disebut dengan nomornya, seperti di deretan "Klip 01, 02" tab Scene.
+  const name = entry.item.title || (kind === 'clip' ? `Klip ${pad2(entry.index + 1)}` : 'Tanpa judul');
+  entry.text = `${DELETABLE[kind].label} "${name}" dihapus.`;
   entry.action = { label: 'Urungkan', run: () => undoDelete(id) };
   entry.timer = setTimeout(() => attempt(() => sendDelete(id)), DELETE_UNDO_MS);
   pendingDeletes.set(id, entry);
@@ -450,10 +458,10 @@ function undoDelete(id) {
   pendingDeletes.delete(id);
   if (state.project?.id !== entry.projectId) return;
   entry.list.splice(entry.index, 0, entry.item);
-  const found = entry.kind === 'panel' ? findPanel(id) : null;
+  const found = entry.kind === 'panel' ? findPanel(id) : entry.kind === 'clip' ? findClip(id) : null;
   state.selectedSceneId = found ? found.scene.id : id;
-  state.selectedPanelId = found ? id : null;
-  state.selectedClipId = null;
+  state.selectedPanelId = entry.kind === 'panel' ? id : null;
+  state.selectedClipId = entry.kind === 'clip' ? id : null;
   settleSelection();
   // Pesan hanya memuat satu Urungkan: hapus sebelumnya yang masih menunggu mendapat gilirannya lagi.
   const earlier = [...pendingDeletes.values()].filter((item) => item.projectId === entry.projectId).at(-1);
@@ -470,7 +478,7 @@ async function sendDelete(id) {
     pendingDeletes.delete(id);
     if (state.project?.id === entry.projectId) applyProject(project);
   } catch (err) {
-    // Server menolak atau tidak menjawab: scene atau panel itu masih ada, jadi ditampilkan lagi.
+    // Server menolak atau tidak menjawab: scene, panel, atau klip itu masih ada, jadi ditampilkan lagi.
     undoDelete(id);
     throw err;
   }
@@ -478,6 +486,7 @@ async function sendDelete(id) {
 
 export const deleteScene = (sceneId) => deleteLater('scene', sceneId, `${base()}/scenes/${sceneId}`);
 export const deletePanel = (panelId) => deleteLater('panel', panelId, `${base()}/panels/${panelId}`);
+export const deleteClip = (clipId) => deleteLater('clip', clipId, `${base()}/clips/${clipId}`);
 
 export async function setActiveImage(panelId, imageId) {
   const found = findPanel(panelId);
@@ -502,7 +511,6 @@ export async function addClip(sceneId, body = {}) {
   if (result?.clipId) selectClip(result.clipId);
   return result;
 }
-export const deleteClip = (clipId) => structural(() => api.delete(`${base()}/clips/${clipId}`));
 export const moveClip = (clipId, direction) => structural(() => api.post(`${base()}/clips/${clipId}/move`, { direction }));
 export const cancelQueuedClip = (clipId) => api.post(`${base()}/clips/${clipId}/cancel`);
 export const resumeClip = (clipId) => api.post(`${base()}/clips/${clipId}/resume`);

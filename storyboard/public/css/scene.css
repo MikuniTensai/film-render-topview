@@ -34,7 +34,7 @@
   }
 }
 
-/* Hapus scene dan Hapus panel: baris sendiri di ujung isian, dipisah garis dari tombol yang sering ditekan. */
+/* Hapus scene, Hapus panel, dan Hapus klip: baris sendiri di ujung isian, dipisah garis dari tombol yang sering ditekan. */
 .delete-row {
   padding-top: var(--space-4);
   border-top: 1px solid var(--color-border);

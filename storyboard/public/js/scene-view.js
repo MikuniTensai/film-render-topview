@@ -33,12 +33,22 @@ const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
 
 export function askDeleteScene(scene) {
   const imageCount = scene.panels.reduce((sum, panel) => sum + panel.images.length, 0);
+  const clips = scene.clips || [];
+  const videoCount = clips.reduce((sum, clip) => sum + clip.videos.length, 0);
+  // Yang dibuat dengan kredit ditulis paling akhir, tepat sebelum keterangan kreditnya; klip yang belum
+  // punya video bukan hasil kredit, jadi ditulis sebelum gambar.
+  const parts = [`${scene.panels.length} panel`];
+  if (clips.length && !videoCount) parts.push(`${clips.length} klip video`);
+  if (imageCount) parts.push(`${imageCount} gambar`);
+  if (videoCount) parts.push(`${clips.length} klip video`);
+  const what = parts.length > 1 ? `Scene, ${parts.slice(0, -1).join(', ')}, dan ${parts.at(-1)}nya` : `Scene dan ${parts[0]}nya`;
+  const files = [imageCount && 'gambar', videoCount && 'video'].filter(Boolean).join(' dan ');
   openDialog({
     type: 'confirm',
     title: `Hapus scene "${scene.title || 'Tanpa judul'}"?`,
-    body: imageCount
-      ? `Scene, ${scene.panels.length} panel, dan ${imageCount} gambarnya (dibuat dengan kredit) dikeluarkan dari proyek. Berkas gambar dipindah ke folder trash proyek.`
-      : `Scene dan ${scene.panels.length} panelnya dihapus dari proyek.`,
+    body: files
+      ? `${what} (dibuat dengan kredit) dikeluarkan dari proyek. Berkas ${files} dipindah ke folder trash proyek.`
+      : `${what} dihapus dari proyek.`,
     confirmLabel: 'Hapus scene',
     onConfirm: () => deleteScene(scene.id),
   });

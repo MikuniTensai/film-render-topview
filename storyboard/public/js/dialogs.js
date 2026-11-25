@@ -172,7 +172,7 @@ export function askDeleteImage(panelId, imageId) {
   openDialog({
     type: 'confirm',
     title: 'Hapus gambar ini?',
-    body: 'Gambar dikeluarkan dari proyek. Berkasnya dipindah ke folder data/trash, jadi masih bisa diambil lagi secara manual.',
+    body: 'Gambar ini (dibuat dengan kredit) dikeluarkan dari proyek. Berkasnya dipindah ke folder trash proyek, jadi masih bisa diambil lagi secara manual.',
     confirmLabel: 'Hapus gambar',
     onConfirm: () => deleteImage(panelId, imageId),
   });

@@ -585,13 +585,23 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
           </button>
           ${!clip.prompt.trim() ? html`<span class="field-hint">Isi prompt gerak dulu.</span>` : null}
         </div>
-        <div class="button-row">
-          <button type="button" class="button" disabled=${scene.clips.indexOf(clip) === 0} onClick=${() => attempt(() => moveClip(clip.id, -1))}>Naikkan</button>
-          <button type="button" class="button" disabled=${scene.clips.indexOf(clip) === scene.clips.length - 1} onClick=${() => attempt(() => moveClip(clip.id, 1))}>Turunkan</button>
-          <button type="button" class="button button-danger" disabled=${locked} onClick=${() => askDeleteClip(clip)}><${Icon} name="trash" />Hapus klip</button>
-        </div>
+        <${ClipActions} scene=${scene} clip=${clip} />
       </div>
     </section>
+  `;
+}
+
+/** Hapus klip di baris sendiri di bawah Naikkan dan Turunkan, sama dengan Hapus scene (SceneFormActions di scene-view.js). */
+export function ClipActions({ scene, clip }) {
+  const index = scene.clips.indexOf(clip);
+  return html`
+    <div class="button-row">
+      <button type="button" class="button" disabled=${index === 0} onClick=${() => attempt(() => moveClip(clip.id, -1))}>Naikkan</button>
+      <button type="button" class="button" disabled=${index === scene.clips.length - 1} onClick=${() => attempt(() => moveClip(clip.id, 1))}>Turunkan</button>
+    </div>
+    <div class="button-row delete-row">
+      <button type="button" class="button button-danger" disabled=${isBusy(clip)} onClick=${() => askDeleteClip(clip)}><${Icon} name="trash" />Hapus klip</button>
+    </div>
   `;
 }
 
@@ -600,7 +610,7 @@ export const askDeleteClip = (clip) =>
     type: 'confirm',
     title: `Hapus klip "${clip.title || 'Tanpa judul'}"?`,
     body: clip.videos.length
-      ? `Klip dan ${clip.videos.length} videonya dikeluarkan dari proyek. Berkas video dipindah ke folder data/trash. Video di canvas Topview tidak dihapus.`
+      ? `Klip dan ${clip.videos.length} videonya (dibuat dengan kredit) dikeluarkan dari proyek. Berkas video dipindah ke folder trash proyek. Video di canvas Topview tidak dihapus.`
       : 'Klip ini dihapus dari proyek. Canvas Topview tidak berubah.',
     confirmLabel: 'Hapus klip',
     onConfirm: () => deleteClip(clip.id),
