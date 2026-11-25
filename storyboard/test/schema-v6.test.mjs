@@ -65,25 +65,25 @@ before(async () => {
 
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
-test('versi 5 naik ke 6: faceImages [] di tiap aset, field lain utuh, salinan project.v5.json', () => {
-  assert.equal(store.PROJECT_VERSION, 6);
+// Versi terbaru 7 (schema-v7.test.mjs); field versi 6 tetap diperiksa di sini.
+test('versi 5 naik ke terbaru: faceImages [] di tiap aset, field lain utuh, salinan project.v5.json', () => {
   const project = store.getProject(V5_ID);
-  assert.equal(project.version, 6);
+  assert.equal(project.version, store.PROJECT_VERSION);
   assert.deepEqual(project.assets[0].faceImages, []);
-  const { faceImages, ...rest } = project.assets[0];
+  const { faceImages, voice, ...rest } = project.assets[0];
   assert.deepEqual(rest, assetV5);
   assert.deepEqual(project.scenes[0].panels[0].assetIds, ['as_aaaaaaaaaaaa']);
   assert.equal(project.scenes[0].panels[0].prompt, 'Rina menari.');
   const onDisk = JSON.parse(fs.readFileSync(file(V5_ID), 'utf8'));
-  assert.equal(onDisk.version, 6);
+  assert.equal(onDisk.version, store.PROJECT_VERSION);
   assert.deepEqual(onDisk.assets[0].faceImages, []);
   assert.equal(JSON.parse(fs.readFileSync(file(V5_ID, 'project.v5.json'), 'utf8')).version, 5);
 });
 
-test('versi 6 dimuat apa adanya: detail wajah tidak tertimpa, tidak ada salinan baru', () => {
+test('versi 6 naik ke terbaru: detail wajah tidak tertimpa, salinan project.v6.json dibuat', () => {
   const project = store.getProject(V6_ID);
   assert.deepEqual(project.assets[0].faceImages.map((item) => item.id), ['ai_bbbbbbbbbbbb']);
-  assert.equal(fs.existsSync(file(V6_ID, 'project.v6.json')), false);
+  assert.equal(JSON.parse(fs.readFileSync(file(V6_ID, 'project.v6.json'), 'utf8')).version, 6);
 });
 
 test('aset baru punya faceImages kosong', async () => {

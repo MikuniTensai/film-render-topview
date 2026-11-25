@@ -1,0 +1,76 @@
+{
+  "result": {
+    "type": "music",
+    "taskType": "ai_music",
+    "source": "aigc-backend",
+    "rawConfigIncluded": true,
+    "agentSubmitInstruction": "Before the first generation submit, select one models[] entry, pass its submitModel exactly, include every requiredSubmitFields field, and choose constrained values from submitParameterOptions. If the user omitted a required constrained value, use defaultSubmitParameters. Never guess a model or omit a required field.",
+    "models": [
+      {
+        "submitModel": "Topview Music",
+        "requiredSubmitFields": ["taskType", "model"],
+        "backendModelCode": "topview-music",
+        "taskType": "ai_music",
+        "provider": "topview",
+        "displayName": "Topview Music",
+        "raw": {
+          "badges": [],
+          "name": "Topview Music",
+          "membership": 0,
+          "id": "topview-music",
+          "parameters": {
+            "styleTags": ["Dancehall", "Hip Hop", "Rap", "Reggaeton", "Salsa", "Samba", "Soca", "Tango", "Tropical", "World Music"],
+            "inputAudioLimits": {
+              "allowedExtensions": [".mp3", ".wav", ".flac", ".m4a", ".ogg", ".oga", ".webm", ".weba"],
+              "minDuration": 20,
+              "maxAudios": 1,
+              "maxFileSize": 10485760,
+              "maxDuration": 120
+            },
+            "maxLyricsLength": 5000,
+            "maxPromptLength": 1000
+          },
+          "pricing": { "default": 1 },
+          "status": 1
+        },
+        "configSection": "aiMusic",
+        "status": 1
+      },
+      {
+        "submitModel": "Minimax Music 2.6",
+        "requiredSubmitFields": ["taskType", "model"],
+        "backendModelCode": "minimax-music-2.6",
+        "taskType": "ai_music",
+        "provider": "minimax",
+        "displayName": "Minimax Music 2.6",
+        "raw": {
+          "badges": [],
+          "name": "Minimax Music 2.6",
+          "membership": 0,
+          "id": "minimax-music-2.6",
+          "parameters": {
+            "styleTags": ["Dancehall", "Hip Hop", "Rap", "Reggaeton", "Salsa", "Samba", "Soca", "Tango", "Tropical", "World Music"],
+            "inputAudioLimits": {
+              "allowedExtensions": [".mp3", ".wav"],
+              "minDuration": 6,
+              "maxAudios": 1,
+              "maxFileSize": 10485760,
+              "maxDuration": 500
+            },
+            "maxLyricsLength": 3500,
+            "maxPromptLength": 2000
+          },
+          "pricing": { "default": 2 },
+          "status": 1
+        },
+        "configSection": "aiMusic",
+        "status": 1
+      }
+    ],
+    "sourceEndpoint": "/v2/ai_music/config/get",
+    "fetchedAt": 1795609932854,
+    "submitModelField": "model"
+  },
+  "code": "200",
+  "message": "Success"
+}

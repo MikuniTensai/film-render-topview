@@ -12,6 +12,7 @@ import {
   PROJECT_ID_PATTERN,
   assetsDir,
   imagesDir,
+  musicDir,
   projectDir,
   projectFile,
   trashDir,
@@ -57,7 +58,18 @@ export class UploadError extends Error {
   }
 }
 
-export const PROJECT_VERSION = 6;
+export const PROJECT_VERSION = 7;
+
+/** Bagian Musik proyek yang masih kosong (skema versi 7, docs/kontrak-musik.md bagian 1). */
+const emptyMusic = () => ({
+  lyrics: { sections: [], lockedAt: null, sha: null },
+  // singerMarkers bawaan nyala: usulan MQ6, belum dijawab Ay.
+  draft: { model: null, styles: '', instrumental: false, enhancePrompt: false, singerMarkers: true, reference: null },
+  references: [],
+  tracks: [],
+  activeTrackId: null,
+  job: null,
+});
 
 // Isian teks scene yang bisa ditulis Claude, dengan batas panjangnya.
 export const SCENE_LIMITS = { title: 120, concept: 2000, lyrics: 4000, note: 2000, styleOverride: 2000 };
@@ -107,6 +119,7 @@ export function loadProjects() {
     fs.mkdirSync(trashDir(project.id), { recursive: true });
     fs.mkdirSync(assetsDir(project.id), { recursive: true });
     fs.mkdirSync(videosDir(project.id), { recursive: true });
+    fs.mkdirSync(musicDir(project.id), { recursive: true });
     projects.set(project.id, project);
     const recovered = recoverInterruptedJobs(project);
     if (upgraded || recovered) persist(project);
@@ -148,15 +161,20 @@ function upgradeProject(project, id, file) {
   project.settings.videoModel ??= null;
   // Versi 6 (kontrak-mention-wajah.md): detail wajah aset Character.
   for (const asset of project.assets) asset.faceImages ??= [];
+  // Versi 7 (kontrak-musik.md): musik proyek dan suara acuan aset. scene.lyrics tidak disentuh.
+  project.music ??= emptyMusic();
+  for (const asset of project.assets) asset.voice ??= null;
   for (const scene of project.scenes) normalizeScene(scene);
   return true;
 }
 
-// Field versi 3 (scene), 4 (panel), dan 5 (model panel, klip) dari versi lama atau dari template.
+// Field versi 3 (scene), 4 (panel), 5 (model panel, klip), dan 7 (lip sync) dari versi lama atau dari template.
 function normalizeScene(scene) {
   scene.concept ??= '';
   scene.draft ??= null;
   scene.clips ??= [];
+  scene.lipSync ??= {};
+  for (const clip of scene.clips) clip.lipSync ??= null;
   for (const panel of scene.panels) {
     panel.assetIds ??= [];
     panel.model ??= null;
@@ -343,11 +361,13 @@ export function createProject({ title, template = 'kosong', brief, settings, sce
     },
     scenes: content.scenes.map(normalizeScene),
     assets: [],
+    music: emptyMusic(),
   };
   fs.mkdirSync(imagesDir(project.id), { recursive: true });
   fs.mkdirSync(trashDir(project.id), { recursive: true });
   fs.mkdirSync(assetsDir(project.id), { recursive: true });
   fs.mkdirSync(videosDir(project.id), { recursive: true });
+  fs.mkdirSync(musicDir(project.id), { recursive: true });
   projects.set(project.id, project);
   persist(project);
   const label = fromClaude ? 'daftar scene dari Claude' : TEMPLATES[template].label.toLowerCase();
@@ -483,6 +503,7 @@ export function addScene(projectId) {
     panels: [],
     draft: null,
     clips: [],
+    lipSync: {},
   };
   project.scenes.push(scene);
   structureChanged(project);
@@ -828,6 +849,7 @@ export async function createAsset(projectId, input) {
     images: [],
     activeImageId: null,
     faceImages: [],
+    voice: null,
     job: null,
     draft: null,
     topview: {},
@@ -1126,6 +1148,7 @@ export function addClip(projectId, sceneId, input = {}) {
     videos: [],
     activeVideoId: null,
     job: null,
+    lipSync: null,
   };
   scene.clips.push(clip);
   structureChanged(project);
