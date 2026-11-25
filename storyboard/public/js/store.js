@@ -25,6 +25,12 @@ const state = {
   // Satu dialog terbuka pada satu waktu:
   // { type: 'generate', panelIds } | { type: 'image', panelId, imageId } | { type: 'confirm', ... }
   dialog: null,
+  // Claude Code di komputer ini (kontrak storyboard/docs/kontrak-claude.md).
+  claude: { status: null, checking: false }, // status = jawaban GET /api/claude/status terakhir
+  claudeJobs: {}, // id job -> snapshot terakhir
+  sceneJobId: null, // job tulis scene terakhir untuk proyek yang dibuka
+  claudeSeen: {}, // id job yang hasilnya sudah dibaca; Daftar scene tidak lagi menampilkan galatnya
+  review: null, // { sceneIds: null | [id] }: layar tinjau draf di tab Scene; null = semua scene berdraf
 };
 
 const listeners = new Set();
@@ -216,8 +222,9 @@ export async function loadProjects() {
   }
 }
 
-export async function createProject(title, template) {
-  const { projectId } = await api.post('/api/projects', { title, template });
+/** `body` sesuai kontrak 4.3: title, template, brief, settings, dan scenes bila template "claude". */
+export async function createProject(body) {
+  const { projectId } = await api.post('/api/projects', body);
   return projectId;
 }
 
@@ -250,7 +257,11 @@ export async function openProject(projectId) {
     log: [],
     models: { status: 'idle', list: [], error: null },
     dialog: null,
+    sceneJobId: null,
+    review: null,
   });
+  // Menyambung ke penulisan Claude yang masih berjalan setelah halaman dimuat ulang (activeJob).
+  checkClaude();
   try {
     const [project, log] = await Promise.all([
       api.get(`/api/projects/${projectId}`),
@@ -269,7 +280,7 @@ export async function openProject(projectId) {
 }
 
 /** Mengambil ulang proyek yang sedang dibuka tanpa mengubah scene terpilih. */
-async function reloadProject() {
+export async function reloadProject() {
   const projectId = state.project?.id;
   if (!projectId) return;
   try {
@@ -291,14 +302,18 @@ export async function closeProject() {
     selectionPicked: false,
     log: [],
     dialog: null,
+    sceneJobId: null,
+    review: null,
   });
 }
 
+/** Memilih scene juga menutup layar tinjau draf, supaya klik di Daftar scene selalu membuka scene itu. */
 export function selectScene(sceneId) {
   setState({
     selectedSceneId: sceneId,
     selectedPanelId: findScene(sceneId)?.panels[0]?.id || null,
     selectionPicked: true,
+    review: null,
   });
 }
 
@@ -373,6 +388,105 @@ export function currentModel() {
   return state.models.list.find((item) => item.model === state.project?.settings.model) || null;
 }
 
+// ---------- Claude ----------
+// Semua penulisan Claude berjalan sebagai job di server; layar hanya memegang snapshot terakhir.
+
+export function trackJob(job) {
+  state.claudeJobs = { ...state.claudeJobs, [job.id]: job };
+  if (job.kind === 'scenes' && job.projectId && job.projectId === state.project?.id) state.sceneJobId = job.id;
+  changed();
+}
+
+export async function checkClaude() {
+  setState({ claude: { ...state.claude, checking: true } });
+  try {
+    const status = await api.get('/api/claude/status');
+    if (status.activeJob) trackJob(status.activeJob);
+    setState({ claude: { status, checking: false } });
+  } catch (err) {
+    setState({ claude: { status: { state: 'unreachable', detail: err.message }, checking: false } });
+  }
+}
+
+export async function refreshJob(jobId) {
+  try {
+    const { job } = await api.get(`/api/claude/jobs/${jobId}`);
+    trackJob(job);
+  } catch (err) {
+    // Job hanya ada di memori server: setelah server dimulai ulang, job lama tidak dikenal lagi (404).
+    const old = state.claudeJobs[jobId];
+    if (err.status === 404 && old) {
+      trackJob({ ...old, status: 'failed', error: { code: 'failed', message: err.message, detail: null, raw: null } });
+    }
+  }
+}
+
+export async function startSurveyJob(kind, answers) {
+  const { job } = await api.post('/api/claude/survey', { kind, answers });
+  trackJob(job);
+  return job;
+}
+
+/** Isian yang belum terkirim disimpan dulu, supaya Claude membaca teks yang sama dengan yang tampil. */
+export async function startSceneJob(request) {
+  await flushSaves();
+  const { job } = await api.post(`${base()}/claude/scenes`, request);
+  trackJob(job);
+  return job;
+}
+
+export async function cancelJob(jobId) {
+  try {
+    const { job } = await api.post(`/api/claude/jobs/${jobId}/cancel`);
+    trackJob(job);
+  } catch (err) {
+    if (err.code !== 'job-finished') throw err;
+    await refreshJob(jobId);
+  }
+}
+
+export function markJobSeen(jobId) {
+  if (jobId && !state.claudeSeen[jobId]) setState({ claudeSeen: { ...state.claudeSeen, [jobId]: true } });
+}
+
+/** Membuka layar tinjau draf di tab Scene. */
+export function openReview(sceneIds = null) {
+  setState({ review: { sceneIds }, dialog: null });
+  if (state.route.tab !== 'scene') window.location.hash = projectHref('scene');
+}
+
+export function closeReview() {
+  setState({ review: null });
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Terapkan atau buang draf (kontrak 4.6). `items`: { sceneId, draftId, fields, shown } dengan `shown` =
+ * teks isian berisi yang dilihat Ay untuk tiap field yang diganti; sidiknya menjadi `confirm`.
+ * Ketikan yang tertunda dikirim dulu, jadi teks yang tampil sama dengan teks di server.
+ */
+export async function applyDrafts(items) {
+  await flushSaves();
+  const projectId = state.project.id;
+  const body = {
+    items: await Promise.all(
+      items.map(async ({ shown, ...item }) => {
+        const entries = await Promise.all(Object.entries(shown).map(async ([field, text]) => [field, await sha256Hex(text)]));
+        return { ...item, confirm: Object.fromEntries(entries) };
+      }),
+    ),
+  };
+  const { scenes } = await api.post(`/api/projects/${projectId}/drafts/apply`, body);
+  if (state.project?.id !== projectId) return;
+  for (const updated of scenes) Object.assign(findScene(updated.id) || {}, updated);
+  reapplyPending();
+  changed();
+}
+
 // ---------- Event dari server ----------
 // Server menyiarkan perubahan semua proyek. Yang bukan milik proyek yang sedang
 // dibuka diabaikan.
@@ -410,6 +524,15 @@ export function connectEvents() {
     if (data.connected === false) setState({ models: { status: 'idle', list: [], error: null } });
     else if (!wasConnected && state.project) loadModels();
   });
+  on('claude', (job) => trackJob(job));
+  // Hanya draf scene itu yang diganti, bukan seluruh proyek, supaya teks yang sedang diketik tidak tertimpa.
+  on('draft', (data) => {
+    if (!isOpen(data.projectId)) return;
+    const scene = findScene(data.sceneId);
+    if (!scene) return;
+    scene.draft = data.draft;
+    changed();
+  });
   on('log', (entry) => {
     if (entry.projectId && !isOpen(entry.projectId)) return;
     state.log = [...state.log, entry].slice(-500);
@@ -424,6 +547,8 @@ export function connectEvents() {
       else if (state.project) reloadProject();
       else openProject(state.route.projectId);
       refreshTopview();
+      // Event job yang terlewat selama putus diambil langsung.
+      for (const job of Object.values(state.claudeJobs)) if (job.status === 'running') refreshJob(job.id);
     }
   };
   source.onerror = () => {

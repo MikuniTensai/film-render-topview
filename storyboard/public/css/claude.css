@@ -1,0 +1,472 @@
+/* Survei proyek baru, tulisan Claude di Daftar scene, dialog Tulis isi scene, dan tinjau draf
+   (survey-view.js, claude-view.js). Diambil dari cek/fitur.css mockup 2026-11-25-claude-survei-scene yang disetujui.
+   Hanya token yang ada: tidak ada warna, ukuran teks, atau radius baru. Aksen kuning tetap berarti aktif/terpilih dan
+   Generate Topview, jadi tombol Claude abu biasa. Token dan kelas dasar ada di /styles.css. */
+
+/* ---------- Survei ---------- */
+.survey {
+  gap: var(--space-4);
+}
+
+.survey-head {
+  display: grid;
+  gap: var(--space-1);
+}
+
+/* HP: empat langkah sama lebar dalam satu baris (seperti tab), supaya langkah 4 tidak turun sendirian. */
+.steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
+@media (min-width: 860px) {
+  .steps {
+    display: flex;
+    gap: var(--space-1) var(--space-5);
+  }
+}
+
+.step {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target);
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
+}
+
+.step .slate {
+  color: inherit;
+}
+
+/* Langkah aktif memakai garis bawah aksen yang sama dengan tab aktif: satu arti "di sini sekarang". */
+.step[aria-current='step'] {
+  color: var(--color-text);
+  font-weight: 700;
+}
+
+.step[aria-current='step']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  background: var(--color-accent-solid);
+}
+
+.survey-body {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.survey-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  justify-content: space-between;
+  align-items: center;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.survey-foot .button-row {
+  margin-inline-start: auto;
+}
+
+@media (max-width: 859px) {
+  .survey-foot .button-row {
+    width: 100%;
+  }
+  .survey-foot .button-row .button {
+    flex: 1 1 0;
+  }
+}
+
+.survey-count {
+  max-width: 8rem;
+}
+
+.survey-ratio {
+  max-width: 14rem;
+}
+
+/* Pilihan radio dan centang sebagai baris setinggi target. */
+.choice-group {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.choice-group legend {
+  margin-bottom: var(--space-1);
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--target);
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+
+.choice input {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  accent-color: var(--color-text);
+}
+
+.choice:has(input:disabled) {
+  color: var(--color-text-secondary);
+  cursor: not-allowed;
+}
+
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-5);
+}
+
+.choice-other {
+  padding-inline-start: calc(1.125rem + var(--space-2));
+}
+
+/* Label sumber: teks biasa, bukan badge. */
+.source-note {
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+
+.source-note strong {
+  color: var(--color-text);
+  font-weight: 700;
+}
+
+/* Baris bantuan Claude di tiap langkah. */
+.assist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  padding: var(--space-3);
+  border: 1px dashed var(--color-border-control);
+  border-radius: var(--radius-control);
+}
+
+.assist .meta {
+  flex: 1 1 16rem;
+}
+
+/* ---------- Proses lama: waktu berjalan + batal ---------- */
+.run {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-sunken);
+}
+
+.run-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.run-title {
+  font-weight: 700;
+}
+
+/* Garis progres tak tentu: tidak ada persentase asli dari `claude -p`. Animasi progress-slide ada di komponen.css. */
+.progress-line {
+  position: relative;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--color-progress-track);
+}
+
+.progress-line::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 35%;
+  background: var(--color-accent-solid);
+  animation: progress-slide 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-line::after {
+    animation: none;
+    width: 100%;
+  }
+}
+
+/* Status penulisan di atas Daftar scene (dan di HP di bawah pilihan scene). */
+.tree-run {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-sunken);
+}
+
+.tree-run .button {
+  justify-self: start;
+}
+
+.tree-foot {
+  display: grid;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.tree-foot .button {
+  width: 100%;
+}
+
+.mobile-claude {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.mobile-claude-start {
+  display: grid;
+}
+
+@media (min-width: 860px) {
+  .mobile-claude {
+    display: none;
+  }
+}
+
+/* ---------- Draf scene di survei ---------- */
+.draft-list {
+  display: grid;
+  border-top: 1px solid var(--color-border);
+}
+
+.draft-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-2);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* Centang tanpa teks terlihat: area klik tetap selebar target, bukan 18px kotaknya saja. */
+.draft-row > .choice {
+  align-self: start;
+  min-width: var(--target);
+  justify-content: center;
+}
+
+.draft-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding-block: var(--space-2);
+}
+
+.draft-text .tree-line {
+  flex-wrap: wrap;
+}
+
+.draft-details {
+  grid-column: 2;
+}
+
+.draft-details summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  border-radius: var(--radius-control);
+  font-size: var(--text-md);
+}
+
+.draft-fields {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-bottom: var(--space-2);
+}
+
+.draft-fields dt {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}
+
+.draft-fields dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.draft-fields .mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+/* ---------- Tinjau draf: per isian ---------- */
+.review-col {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+}
+
+.review-head {
+  gap: var(--space-2);
+}
+
+.review-scene {
+  gap: var(--space-4);
+}
+
+.review-scene-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+}
+
+.diff-field {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+  min-width: 0;
+}
+
+.diff-field-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.diff-state {
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+
+.diff-cols {
+  display: grid;
+  gap: var(--space-2);
+}
+
+@media (min-width: 860px) {
+  .diff-cols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.diff-box {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-sunken);
+}
+
+.diff-box-label {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+
+.diff-text {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+.diff-text.mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+/* Beda tidak hanya lewat warna: coret untuk yang hilang, garis bawah tebal untuk yang baru. */
+.diff-text del {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  color: var(--color-text-secondary);
+}
+
+.diff-text ins {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  border-radius: 2px;
+}
+
+.pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-5);
+}
+
+.review-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.review-bar .button-row {
+  margin-inline-start: auto;
+}
+
+.review-bar .message {
+  flex: 1 1 100%;
+}
+
+@media (max-width: 859px) {
+  .review-bar .button-row {
+    width: 100%;
+  }
+  .review-bar .button-row .button {
+    flex: 1 1 0;
+  }
+}
+
+/* Isian scene yang menunggu tinjauan: teks biasa di meta pohon dan di kepala isian scene. */
+.pending-note {
+  color: var(--color-text);
+}
+
+/* Bagian Claude di isian scene. */
+.scene-claude {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.scene-claude .button {
+  justify-self: start;
+}
