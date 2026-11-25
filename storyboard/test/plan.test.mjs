@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cardSize, composePrompt, findFreeSlot, resolveParameters, validatePrompt } from '../server/plan.mjs';
+import { cardSize, composePrompt, findFreeSlot, referenceStatus, resolveParameters, validatePrompt } from '../server/plan.mjs';
 import { normalizeToolResult, parseToolText } from '../server/topview.mjs';
 
 // Bentuk capability di bawah disalin dari jawaban nyata
@@ -109,6 +109,44 @@ test('slot kosong: melewati kartu yang sudah ada, termasuk jarak aman 24px', () 
   assert.deepEqual(findFreeSlot(wide, 0, size), { x: 1024, y: 0 });
   // Node di baris lain tidak memblokir.
   assert.deepEqual(findFreeSlot(existing, 1, size), { x: 0, y: 630 });
+});
+
+test('G1: rasio proyek yang tidak ada di model panel diganti default model itu dan disebut', () => {
+  const withDefault = { ...imagen4, defaults: { aspectRatio: '1:1' } };
+  const result = resolveParameters(withDefault, { aspectRatio: '21:9' }, { aspectRatio: null });
+  assert.deepEqual(result.parameters, { aspectRatio: '1:1' });
+  assert.deepEqual(result.notes, ['Rasio 21:9 tidak tersedia di Imagen 4, dipakai 1:1.']);
+  assert.deepEqual(result.problems, []);
+});
+
+test('B2: status acuan aset per canvas', () => {
+  const png = { id: 'ai_1', mime: 'image/png' };
+  const mapping = { nodeId: 'node_asset_1', shortCode: 'chr_1', consistencyStatus: 'projected', primaryImageId: 'ai_1' };
+  const asset = (patch) => ({ kind: 'character', images: [png], activeImageId: 'ai_1', topview: { c1: mapping }, ...patch });
+  assert.equal(referenceStatus(asset({}), 'c1'), 'ready');
+  assert.equal(referenceStatus(asset({ kind: 'style' }), 'c1'), 'style');
+  assert.equal(referenceStatus(asset({ images: [], activeImageId: null }), 'c1'), 'no-image');
+  assert.equal(referenceStatus(asset({ images: [{ id: 'ai_1', mime: 'image/webp' }] }), 'c1'), 'webp');
+  assert.equal(referenceStatus(asset({}), 'c2'), 'not-mounted');
+  assert.equal(referenceStatus(asset({ topview: { c1: { ...mapping, consistencyStatus: 'pending_projection', shortCode: null } } }), 'c1'), 'pending');
+  // Gambar utama diganti sesudah dipasang: kartu masih memakai gambar lama.
+  assert.equal(referenceStatus(asset({ images: [png, { id: 'ai_2', mime: 'image/jpeg' }], activeImageId: 'ai_2' }), 'c1'), 'no-primary');
+});
+
+test('B2: acuan tanpa deskripsi tetap mendapat kalimat peran; tanpa mentions prompt tidak berubah', () => {
+  const project = {
+    settings: { stylePrompt: 'Gaya.' },
+    assets: [
+      { id: 'as_1', kind: 'prop', description: '' },
+      { id: 'as_2', kind: 'custom', description: 'Kotak putih.' },
+    ],
+  };
+  const panel = { prompt: 'Adegan.', assetIds: ['as_1', 'as_2'] };
+  assert.equal(composePrompt(project, { styleOverride: '' }, panel), 'Adegan.\n\nKotak putih.\n\nGaya.');
+  assert.equal(
+    composePrompt(project, { styleOverride: '' }, panel, new Map([['as_1', 'obj_1'], ['as_2', 'cus_2']])),
+    'Adegan.\n\nObject reference <<@obj_1>>.\n\nReference <<@cus_2>>: Kotak putih.\n\nGaya.',
+  );
 });
 
 test('teks hasil tool: JSON dan key=value sama-sama terbaca', () => {

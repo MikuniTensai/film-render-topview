@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { assertFakeClaude, fakeCalls, useFakeClaude } from './claude-helper.mjs';
+import { freePort } from './free-port.mjs';
 
-const PORT = 4398;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 let app;
 let bus;

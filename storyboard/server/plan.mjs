@@ -5,32 +5,69 @@ import { PROMPT_MAX } from './config.mjs';
 
 const KNOWN_PARAMETERS = ['aspectRatio', 'resolution', 'quality'];
 
+// Kalimat peran per acuan: dokumen plugin (reference-resolution.md) mewajibkan
+// tiap input acuan punya kalimat peran di prompt, bukan token saja.
+const ROLE_SENTENCE = {
+  character: 'Identity reference',
+  environment: 'Environment reference',
+  prop: 'Object reference',
+  custom: 'Reference',
+};
+
+// Resep aset plugin: Character dan Environment memakai media `primary` kartu.
+export const REFERENCE_SELECTION = { character: 'primary', environment: 'primary' };
+
 /**
  * Deskripsi aset terpilih panel, urut `panel.assetIds`. Aset Style masuk ke
- * bagian gaya, sisanya sesudah prompt panel. Aset tanpa deskripsi dilewati.
+ * bagian gaya, sisanya sesudah prompt panel. Aset tanpa deskripsi dilewati,
+ * kecuali aset yang dikirim sebagai acuan (`mentions`: id aset -> shortCode):
+ * paragrafnya diawali kalimat peran dengan token `<<@shortCode>>`.
  */
-export function assetTexts(project, panel) {
+export function assetTexts(project, panel, mentions = null) {
   const subject = [];
   const style = [];
   for (const id of panel.assetIds || []) {
     const asset = (project.assets || []).find((item) => item.id === id);
-    const text = asset ? asset.description.trim() : '';
-    if (text) (asset.kind === 'style' ? style : subject).push(text);
+    if (!asset) continue;
+    const text = asset.description.trim();
+    const code = asset.kind !== 'style' ? mentions?.get(id) : undefined;
+    if (code) subject.push(`${ROLE_SENTENCE[asset.kind]} <<@${code}>>${text ? `: ${text}` : '.'}`);
+    else if (text) (asset.kind === 'style' ? style : subject).push(text);
   }
   return { subject, style };
 }
 
 /** Prompt panel, deskripsi aset, gaya visual, lalu deskripsi aset Style. Satu baris kosong di antaranya. */
-export function composePrompt(project, scene, panel) {
+export function composePrompt(project, scene, panel, mentions = null) {
   const style = (scene.styleOverride || '').trim() || (project.settings.stylePrompt || '').trim();
-  const assets = assetTexts(project, panel);
+  const assets = assetTexts(project, panel, mentions);
   return [panel.prompt.trim(), ...assets.subject, style, ...assets.style].filter(Boolean).join('\n\n');
 }
 
-/** Jumlah karakter yang ditambahkan deskripsi aset ke prompt akhir, termasuk pemisahnya. */
-export function assetCharCount(project, panel) {
-  const { subject, style } = assetTexts(project, panel);
+/** Jumlah karakter yang ditambahkan deskripsi aset (dan token acuan) ke prompt akhir, termasuk pemisahnya. */
+export function assetCharCount(project, panel, mentions = null) {
+  const { subject, style } = assetTexts(project, panel, mentions);
   return [...subject, ...style].reduce((sum, text) => sum + text.length + 2, 0);
+}
+
+const UPLOADABLE_MIME = ['image/png', 'image/jpeg'];
+
+/**
+ * Status satu aset sebagai acuan gambar di canvas tertentu (kontrak-aset.md bagian 7.4).
+ * `style`, `no-image`, `webp`: hanya teks, tidak pernah jadi input.
+ * `not-mounted`, `no-primary`, `pending`: seharusnya jadi acuan tapi belum siap, generate ditahan.
+ * `ready`: dikirim sebagai `reference_image`.
+ */
+export function referenceStatus(asset, canvasId) {
+  if (asset.kind === 'style') return 'style';
+  const image = asset.images.find((item) => item.id === asset.activeImageId);
+  if (!image) return 'no-image';
+  if (!UPLOADABLE_MIME.includes(image.mime)) return 'webp';
+  const mapping = asset.topview?.[canvasId];
+  if (!mapping?.nodeId) return 'not-mounted';
+  if (mapping.consistencyStatus !== 'projected' || !mapping.shortCode) return 'pending';
+  if (mapping.primaryImageId !== asset.activeImageId) return 'no-primary';
+  return 'ready';
 }
 
 /**
@@ -54,7 +91,11 @@ export function resolveParameters(capability, settings, panel) {
   const ratio = panel.aspectRatio || settings.aspectRatio;
   if (enums.aspectRatio) {
     if (enums.aspectRatio.includes(ratio)) parameters.aspectRatio = ratio;
-    else problems.push(`Rasio ${ratio} tidak tersedia di ${capability.displayName}. Pilihan: ${enums.aspectRatio.join(', ')}.`);
+    else if (enums.aspectRatio.includes(defaults.aspectRatio)) {
+      // Model per panel (G1, KV1): rasio proyek yang tidak ada di model panel diganti default model itu, dan disebut.
+      parameters.aspectRatio = defaults.aspectRatio;
+      notes.push(`Rasio ${ratio} tidak tersedia di ${capability.displayName}, dipakai ${defaults.aspectRatio}.`);
+    } else problems.push(`Rasio ${ratio} tidak tersedia di ${capability.displayName}. Pilihan: ${enums.aspectRatio.join(', ')}.`);
   } else if (required.includes('aspectRatio')) {
     parameters.aspectRatio = ratio;
   }
@@ -103,6 +144,12 @@ const COLUMN_PITCH = CARD_MAX + 32; // jarak antarkartu 32px (aturan layout plug
 const ROW_PITCH = CARD_MAX + 150; // jarak antarbaris 150px
 const COLLISION_BUFFER = 24;
 const MAX_COLUMNS = 200;
+
+// Kartu aset ditaruh di baris sendiri di atas baris scene. Tinggi kartu dihitung
+// server Topview, jadi pencarian slot memakai ruang cadangan persegi; ukuran
+// sebenarnya dibaca dari jawaban create dan disimpan di pemetaan.
+export const ASSET_ROW = -1;
+export const ASSET_CARD_RESERVE = { width: CARD_MAX, height: CARD_MAX };
 
 export function cardSize(aspectRatio) {
   const match = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(aspectRatio || '');
