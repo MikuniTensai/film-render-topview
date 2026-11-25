@@ -67,18 +67,25 @@ export function referenceMax(model) {
 }
 
 /**
- * Detail wajah yang ikut dikirim per aset acuan (id aset -> jumlah) setelah batas `max`, salinan pemangkasan
- * planPanel di server: kelebihan dibuang dari detail wajah aset urutan terakhir dulu, gambar utama tidak pernah.
+ * Detail wajah yang ikut dikirim per aset acuan (id aset -> jumlah) setelah batas `max`, salinan shareFaces di
+ * server/plan.mjs: gambar utama tidak pernah dibuang, sisa tempat dibagi bergilir satu detail wajah per aset tiap
+ * putaran (urut `faceImages`). Giliran: aset yang disebut @ lebih dulu di `prompt` panel, lalu sisanya urut `mentions`.
  */
-export function sentFaces(project, mentions, max) {
-  const faces = new Map();
-  for (const id of mentions.keys()) faces.set(id, faceImagesOf((project.assets || []).find((item) => item.id === id) || {}).length);
-  let over = mentions.size + [...faces.values()].reduce((sum, n) => sum + n, 0) - (max ?? Infinity);
-  for (const id of [...faces.keys()].reverse()) {
-    if (over <= 0) break;
-    const cut = Math.min(faces.get(id), over);
-    faces.set(id, faces.get(id) - cut);
-    over -= cut;
+export function sentFaces(project, mentions, max, prompt) {
+  const counts = new Map();
+  for (const id of mentions.keys()) counts.set(id, faceImagesOf((project.assets || []).find((item) => item.id === id) || {}).length);
+  const order = parseMentions(prompt).filter((id) => counts.has(id));
+  for (const id of counts.keys()) if (!order.includes(id)) order.push(id);
+  const faces = new Map([...counts.keys()].map((id) => [id, 0]));
+  let room = (max ?? Infinity) - counts.size;
+  const rounds = Math.max(0, ...counts.values());
+  for (let round = 0; round < rounds; round += 1) {
+    for (const id of order) {
+      if (room > 0 && counts.get(id) > round) {
+        faces.set(id, round + 1);
+        room -= 1;
+      }
+    }
   }
   return faces;
 }
@@ -91,6 +98,34 @@ export function referenceImageCount(project, mentions) {
     if (asset) count += 1 + faceImagesOf(asset).length;
   }
   return count;
+}
+
+/**
+ * Peringatan saat acuan panel melebihi batas model (permintaan Ay 25 Nov 2026), dipakai panel Scene dan dialog
+ * Generate. `total`: semua gambar utama dan detail wajah aset acuan; `assets`: jumlah gambar utamanya. null bila
+ * semuanya muat. `blocked`: gambar utama saja sudah lewat batas, jadi server menolak Generate.
+ */
+export function referenceNotice(modelName, total, assets, max) {
+  if (!max || total <= max) return null;
+  const title = `Acuan melebihi batas ${modelName}: ${total} gambar, batasnya ${max}.`;
+  if (assets > max) {
+    return {
+      blocked: true,
+      title,
+      lines: [
+        `${assets} gambar utama aset saja sudah tidak muat, jadi Generate ditolak.`,
+        'Kurangi aset yang di-@ atau dipilih di panel ini, atau pilih model dengan batas acuan lebih besar.',
+      ],
+    };
+  }
+  return {
+    blocked: false,
+    title,
+    lines: [
+      `${total - max} detail wajah tidak dikirim. Tiap aset tetap mengirim gambar utamanya; detail wajah dibagi bergilir antar karakter.`,
+      'Kurangi detail wajah, atau pilih model dengan batas acuan lebih besar.',
+    ],
+  };
 }
 
 const TEXT_ONLY = 'Belum bisa jadi acuan gambar, deskripsinya tetap ikut prompt';

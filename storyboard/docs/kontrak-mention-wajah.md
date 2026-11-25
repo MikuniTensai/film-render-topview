@@ -16,8 +16,8 @@
    adalah hasil sinkron; pakai itu, jangan menghitung sendiri.
 4. Rute baru detail wajah: unggah, urutkan, hapus (bagian 4).
 5. "Pasang ke canvas" (`POST assets/<aid>/topview`) juga mengirim detail wajah Character (bagian 5).
-6. Preview generate: `references[].faceNodeIds`, status acuan baru `no-faces`, batas acuan dihitung per gambar
-   (bagian 6).
+6. Preview generate: `references[].faceNodeIds`, status acuan baru `no-faces`, batas acuan dihitung per gambar dan
+   detail wajah yang tidak muat dibagi rata antar Karakter (bagian 6; 6.3 mengubah keputusan 26, menunggu konfirmasi Ay).
 7. Event `asset` saat aset dihapus bertambah `rewrittenPrompts` (bagian 7).
 
 ## 1. Skema proyek versi 6
@@ -127,17 +127,44 @@ Per aset yang siap, urut `panel.assetIds`:
 ]
 ```
 
-- Detail wajah tanpa `mention` dan tanpa `selection`; urutannya mengikuti `faceImages`.
+- Detail wajah tanpa `mention` dan tanpa `selection`; urutannya mengikuti `faceImages`. Bila batas acuan tidak cukup,
+  hanya detail wajah yang lolos bagi rata (6.3) yang dikirim, selalu dari urutan pertama.
 - Preview: `items[].references[]` bertambah `faceNodeIds` (array, kosong untuk aset lain). `items[].inputs` berisi
   semua input di atas. Perkiraan kredit memakai `inputImageCount = inputs.length`.
 
 ### 6.3 Batas jumlah acuan
 
-- Batas dibaca dari capabilities model (`tasks.image_edit.roles[reference_image].max`, sekarang 16), bukan angka tetap.
+> Aturan bagi rata di bawah **mengubah keputusan 26** ("kelebihan acuan dibuang dari urutan terakhir"): usulan tim
+> setelah audit 25 Nov 2026, **menunggu konfirmasi Ay**. Sebabnya: panel 5 Karakter dengan 4 detail wajah masing-masing
+> di Seedream 5.5 (batas 10) mengirim 4 detail wajah untuk Karakter pertama, 1 untuk yang kedua, dan tidak ada untuk
+> tiga sisanya, lalu wajah di hasil tidak mirip.
+
+- Batas = batas efektif model: `tasks.image_edit.roles[reference_image].max` dari capabilities (sekarang 16),
+  diturunkan `server/reference-limits.mjs` bila backend Topview menerima lebih sedikit (Seedream 5.5: 10, dan batas
+  yang dipelajari dari galat "reference images cannot exceed N"). `GET models` dan `items[].referenceMax` di preview
+  sudah memuat batas efektif.
 - Yang dihitung: jumlah gambar yang dikirim (kartu + detail wajah), bukan jumlah aset.
-- Lewat batas: `problems` berisi
-  `Panel ini punya <n> acuan gambar (<a> aset dan <f> detail wajah), <model> menerima paling banyak <max>. Kurangi aset visual atau detail wajah di panel ini.`
-  dan `POST generate` menjawab 400 tanpa submit. Tanpa detail wajah, bagian dalam kurung tidak ditulis.
+- Lewat batas, detail wajah dipangkas dengan bagi rata (`shareFaces` di `server/plan.mjs`, salinan klien `sentFaces`
+  di `public/js/aset.js`); generate tetap jalan:
+  1. Gambar utama semua aset acuan selalu dikirim.
+  2. Sisa tempat dibagi bergilir: putaran 1 memberi tiap Karakter detail wajah ke-1 (urut `faceImages`), putaran 2
+     detail wajah ke-2, dan seterusnya sampai tempat habis. Aset tanpa detail wajah dilewati tanpa memakai giliran.
+  3. Di putaran yang tidak cukup untuk semua, yang didahulukan: aset yang disebut `@` lebih dulu di prompt panel,
+     lalu aset yang tidak disebut (dari "Pilih aset") urut `panel.assetIds`.
+  4. Urutan input tidak berubah (6.2): berkelompok per aset urut `panel.assetIds`, gambar utama lalu detail wajah
+     yang lolos.
+- Contoh di batas 10: 5 Karakter x 4 detail wajah menjadi gambar utama + detail wajah ke-1 untuk tiap Karakter;
+  3 Karakter x 4 detail wajah menjadi 3 gambar utama + 7 detail wajah (3, 2, 2; yang 3 adalah Karakter yang disebut
+  pertama di prompt).
+- Preview: `items[].droppedFaces` = jumlah detail wajah yang tidak ikut; `references[].faceNodeIds` dan `inputs`
+  hanya memuat yang dikirim.
+- UI (permintaan Ay 25 Nov 2026): bila semua gambar utama + semua detail wajah aset acuan melebihi batas, panel Scene
+  dan dialog Generate menampilkan blok peringatan berjudul (`referenceNotice` di `public/js/aset.js`): nama model,
+  jumlah gambar, batasnya, jumlah detail wajah yang tidak dikirim, dan saran. Pas di batas: tidak ada peringatan.
+- Gambar utama saja sudah melebihi batas: `problems` berisi
+  `Panel ini punya <n> acuan gambar tanpa detail wajah, <model> menerima paling banyak <max>. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.`
+  dan `POST generate` menjawab 400 tanpa submit. Bila panel tidak punya detail wajah, " tanpa detail wajah" tidak
+  ditulis.
 - Pemeriksaan ulang sesudah `CAPABILITY_VERSION_EXPIRED` (`planStillValid`) juga memakai jumlah input ini.
 
 ### 6.4 Prompt akhir
@@ -152,7 +179,8 @@ Urutan bagian tidak berubah: prompt panel, paragraf aset, gaya visual, deskripsi
   - tidak disebut di prompt: `Identity reference <<@chr_1>>: <deskripsi>` (sama seperti sebelumnya);
   - sudah disebut di prompt: `Identity reference <nama>: <deskripsi>`, supaya tiap `<<@shortCode>>` muncul sekali dan
     jumlah token sama dengan input bermention.
-  - Karakter dengan detail wajah: ditambah `Face close-up references for <nama>: <n> image(s).`
+  - Karakter dengan detail wajah: ditambah `Face close-up references for <nama>: <n> image(s).`, dengan `<n>` jumlah
+    detail wajah yang benar-benar dikirim (6.3); kalimat ini tidak ditulis bila tidak ada yang dikirim.
 
 Contoh, prompt panel `@{as_…} melompat, @{as_…} tersenyum.` untuk Rina dengan 2 detail wajah:
 

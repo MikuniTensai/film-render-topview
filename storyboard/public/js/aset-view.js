@@ -53,6 +53,7 @@ import {
   panelMentions,
   referenceImageCount,
   referenceMax,
+  referenceNotice,
   referenceStatus,
   refState,
   sentFaces,
@@ -1558,6 +1559,17 @@ export function PickAssetsDialog({ panelId }) {
 
 export const pickAssets = (panelId) => openDialog({ type: 'asset-pick', panelId });
 
+/** Blok peringatan acuan melebihi batas model (`referenceNotice`); gayanya sama dengan peringatan kredit di dialog Generate. */
+function ReferenceNotice({ notice }) {
+  if (!notice) return null;
+  return html`
+    <div class=${notice.blocked ? 'message message-error' : 'message'} role=${notice.blocked ? 'alert' : 'status'} data-testid="reference-notice">
+      <p class="message-title">${notice.title}</p>
+      ${notice.lines.map((line) => html`<p>${line}</p>`)}
+    </div>
+  `;
+}
+
 /** Bagian "Aset di panel ini" di isian panel (mockup 6, 3a). */
 export function PanelAssets({ project, scene, panel }) {
   const state = useStore();
@@ -1591,14 +1603,13 @@ export function PanelAssets({ project, scene, panel }) {
   const mentions = panelMentions(project, panel, model);
   const refMax = referenceMax(model);
   // Sama dengan yang dikirim server: detail wajah di atas batas acuan sudah dibuang.
-  const faces = sentFaces(project, mentions, refMax);
+  const faces = sentFaces(project, mentions, refMax, panel.prompt);
   const { prompt, assetChars } = finalPrompt(project, scene, panel, mentions, faces);
   const canvasId = project.settings.canvasId;
   const waiting = picked.filter((asset) => ['not-mounted', 'pending', 'no-primary', 'no-faces'].includes(referenceStatus(asset, canvasId)));
   const over = prompt.length > FINAL_PROMPT_MAX;
   const mentioned = new Set(parseMentions(panel.prompt));
   const refCount = mentions.size + [...faces.values()].reduce((sum, n) => sum + n, 0);
-  const droppedFaces = referenceImageCount(project, mentions) - refCount;
   // Aset yang masih disebut dilepas bersama sebutannya, yang berubah jadi nama biasa (kontrak bagian 3).
   const release = (asset) =>
     editPanel(panel.id, {
@@ -1652,14 +1663,7 @@ export function PanelAssets({ project, scene, panel }) {
                 Batas ${model.displayName} di Topview. Gambar utama dan detail wajah dihitung satu per satu.
               </span>
             </div>
-            ${droppedFaces
-              ? html`<p class="message" role="status">${droppedFaces} detail wajah tidak ikut dikirim: batas ${refMax} acuan. Yang dibuang dari urutan terakhir.</p>`
-              : null}
-            ${refCount > refMax
-              ? html`<p class="message message-error" role="alert">
-                  ${mentions.size} gambar utama aset tidak muat di batas ${refMax}, jadi Generate ditolak. Kurangi aset yang di-@ atau dipilih di panel ini.
-                </p>`
-              : null}
+            <${ReferenceNotice} notice=${referenceNotice(model.displayName, referenceImageCount(project, mentions), mentions.size, refMax)} />
           `
         : null}
       <div class="button-row">
@@ -1758,9 +1762,7 @@ export function GenerateAssets({ item, onChanged }) {
           </div>
         `
       : null}
-    ${item.droppedFaces
-      ? html`<p class="message" role="status">${item.droppedFaces} detail wajah tidak ikut dikirim: batas ${max || 'model'} acuan. Yang dibuang dari urutan terakhir.</p>`
-      : null}
+    <${ReferenceNotice} notice=${referenceNotice(item.modelName, inputCount + (item.droppedFaces || 0), sent.size, max)} />
     <ul class="ref-send" aria-label=${`Aset panel ${item.panelTitle}`}>
       ${item.assets.map((entry) => {
         const asset = findAsset(entry.id);

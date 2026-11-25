@@ -102,6 +102,30 @@ export function referenceInputs(references) {
   ]);
 }
 
+/**
+ * Detail wajah yang ikut dikirim per aset acuan (id aset -> jumlah) bila batas `max` tidak cukup untuk semuanya.
+ * `counts`: id aset -> jumlah detail wajahnya, urut `panel.assetIds`. Gambar utama tiap aset dihitung dulu; sisa
+ * tempat dibagi bergilir, satu detail wajah per aset tiap putaran (urut `faceImages`), supaya tiap karakter punya
+ * acuan wajah sebelum ada yang dapat dua. Giliran: aset yang disebut @ lebih dulu di prompt panel, lalu sisanya
+ * urut `counts`. Disalin di public/js/aset.js (sentFaces); aturannya di docs/kontrak-mention-wajah.md 6.3.
+ */
+export function shareFaces(counts, prompt, max) {
+  const order = parseMentions(prompt).filter((id) => counts.has(id));
+  for (const id of counts.keys()) if (!order.includes(id)) order.push(id);
+  const sent = new Map([...counts.keys()].map((id) => [id, 0]));
+  let room = (max ?? Infinity) - counts.size;
+  const rounds = Math.max(0, ...counts.values());
+  for (let round = 0; round < rounds; round += 1) {
+    for (const id of order) {
+      if (room > 0 && counts.get(id) > round) {
+        sent.set(id, round + 1);
+        room -= 1;
+      }
+    }
+  }
+  return sent;
+}
+
 /** Jumlah karakter yang ditambahkan deskripsi aset (dan token acuan) ke prompt akhir, termasuk pemisahnya. */
 export function assetCharCount(project, panel, mentions = null, faces = null) {
   const { subject, style } = assetTexts(project, panel, mentions, faces);

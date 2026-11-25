@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matchAssets, mentionQuery, shiftMentions, syncAssetIds, toDisplay, toStored, unmention } from '../public/js/mention.js';
-import { ASSET_KINDS, finalPrompt, referenceImageCount, referenceStatus, sentFaces } from '../public/js/aset.js';
-import { composePrompt, referenceStatus as serverStatus } from '../server/plan.mjs';
+import { ASSET_KINDS, finalPrompt, panelMentions, referenceImageCount, referenceMax, referenceNotice, referenceStatus, sentFaces } from '../public/js/aset.js';
+import { composePrompt, referenceStatus as serverStatus, shareFaces } from '../server/plan.mjs';
 
 const M1 = 'as_111111111111';
 const KEY = 'as_222222222222';
@@ -74,9 +74,10 @@ test('status no-faces dan prompt akhir klien sama dengan server', () => {
   assert.equal(referenceImageCount(project, mentions), 3);
 });
 
-test('sentFaces memangkas seperti server: detail wajah aset terakhir dulu, prompt akhir panel sama dengan prompt yang dikirim', () => {
-  const character = (id, name, faces) => ({
-    id,
+test('sentFaces sama dengan shareFaces server: sisa tempat dibagi bergilir dari detail wajah pertama, yang disebut lebih dulu di prompt didahulukan', () => {
+  const idOf = (name) => `as_${name.toLowerCase()}00000000000`;
+  const character = ([name, faces]) => ({
+    id: idOf(name),
     kind: 'character',
     name,
     description: `${name}.`,
@@ -84,18 +85,89 @@ test('sentFaces memangkas seperti server: detail wajah aset terakhir dulu, promp
     activeImageId: image.id,
     faceImages: Array.from({ length: faces }, (_, n) => face(n + 1)),
   });
-  const A = 'as_a00000000000';
-  const B = 'as_b00000000000';
-  const C = 'as_c00000000000';
-  const project = { settings: { stylePrompt: '' }, assets: [character(A, 'A', 4), character(B, 'B', 1), character(C, 'C', 1)] };
-  const mentions = new Map([[A, 'chr_1'], [B, 'chr_2'], [C, 'chr_3']]);
-  assert.deepEqual([...sentFaces(project, mentions, 6)], [[A, 3], [B, 0], [C, 0]]);
-  assert.deepEqual([...sentFaces(project, mentions, 9)], [[A, 4], [B, 1], [C, 1]]);
-  assert.deepEqual([...sentFaces(project, mentions, null)], [[A, 4], [B, 1], [C, 1]]);
-  assert.deepEqual([...sentFaces(project, mentions, 2)], [[A, 0], [B, 0], [C, 0]], 'gambar utama tidak pernah dibuang');
+  // `cast`: nama -> jumlah detail wajah, urut assetIds panel. `said`: urutan sebutan @ di prompt.
+  const plan = (cast, said, max) => {
+    const project = { settings: { stylePrompt: '' }, assets: Object.entries(cast).map(character) };
+    const mentions = new Map(project.assets.map((asset, index) => [asset.id, `chr_${index + 1}`]));
+    const panel = { prompt: said.map((name) => `@{${idOf(name)}}`).join(' '), assetIds: [...mentions.keys()] };
+    const faces = sentFaces(project, mentions, max, panel.prompt);
+    const counts = new Map(project.assets.map((asset) => [asset.id, asset.faceImages.length]));
+    assert.deepEqual([...faces], [...shareFaces(counts, panel.prompt, max)], `klien sama dengan server, batas ${max}`);
+    const { prompt } = finalPrompt(project, { styleOverride: '' }, panel, mentions, faces);
+    assert.equal(prompt, composePrompt(project, { styleOverride: '' }, panel, mentions, faces));
+    return { sent: [...faces.values()], prompt };
+  };
 
-  const panel = { prompt: `@{${A}} @{${B}} @{${C}}`, assetIds: [A, B, C] };
-  const faces = sentFaces(project, mentions, 6);
-  assert.equal(finalPrompt(project, { styleOverride: '' }, panel, mentions, faces).prompt, composePrompt(project, { styleOverride: '' }, panel, mentions, faces));
-  assert.match(finalPrompt(project, { styleOverride: '' }, panel, mentions, faces).prompt, /Face close-up references for A: 3 images\./);
+  // Kasus Ay 25 Nov 2026: 5 karakter x (1 + 4 detail wajah) = 25 gambar, batas Seedream 5.5 10.
+  const ay = plan({ A: 4, B: 4, C: 4, D: 4, E: 4 }, ['A', 'B', 'C', 'D', 'E'], 10);
+  assert.deepEqual(ay.sent, [1, 1, 1, 1, 1]);
+  for (const name of 'ABCDE') assert.match(ay.prompt, new RegExp(`Face close-up references for ${name}: 1 image\\.`));
+  // 3 gambar utama + 7 detail wajah: putaran ketiga hanya cukup untuk satu, yaitu yang disebut pertama (C), bukan urutan assetIds.
+  assert.deepEqual(plan({ A: 4, B: 4, C: 4 }, ['C', 'A', 'B'], 10).sent, [2, 2, 3]);
+  // Aset dari "Pilih aset" (tidak disebut) bergilir sesudah yang disebut, urut assetIds.
+  assert.deepEqual(plan({ A: 4, B: 4, C: 4 }, ['C'], 8).sent, [2, 1, 2]);
+  assert.deepEqual(plan({ A: 4, B: 4, C: 4 }, ['C', 'B'], 8).sent, [1, 2, 2]);
+  // Karakter tanpa detail wajah (B) tidak memakai giliran.
+  assert.deepEqual(plan({ A: 4, B: 0, C: 4 }, ['A', 'B', 'C'], 6).sent, [2, 0, 1]);
+  // Di bawah batas, pas di batas, dan tanpa batas: tidak ada yang dipangkas.
+  assert.deepEqual(plan({ A: 4, B: 1, C: 1 }, ['A', 'B', 'C'], 16).sent, [4, 1, 1]);
+  assert.deepEqual(plan({ A: 4, B: 1, C: 1 }, ['A', 'B', 'C'], 9).sent, [4, 1, 1]);
+  assert.deepEqual(plan({ A: 4, B: 1, C: 1 }, ['A', 'B', 'C'], null).sent, [4, 1, 1]);
+  assert.deepEqual(plan({ A: 4, B: 1, C: 1 }, ['A', 'B', 'C'], 2).sent, [0, 0, 0], 'gambar utama tidak pernah dibuang');
+
+  // Semua batas dari 0 sampai muat semua: klien sama dengan server, slot terpakai habis, selisih antar karakter paling banyak 1.
+  for (let max = 0; max <= 20; max += 1) {
+    const { sent } = plan({ A: 4, B: 4, C: 4, D: 4 }, ['D', 'B'], max);
+    assert.equal(sent.reduce((sum, n) => sum + n, 0), Math.min(16, Math.max(0, max - 4)));
+    assert.ok(Math.max(...sent) - Math.min(...sent) <= 1, `batas ${max}: ${sent}`);
+  }
+});
+
+test('peringatan batas acuan: muncul hanya saat acuan melebihi batas model panel, ikut berganti saat model diganti, menolak bila gambar utama saja tidak muat', () => {
+  const canvasId = 'cv';
+  // Lima karakter siap jadi acuan, `faces` detail wajah masing-masing, semuanya disebut di prompt panel.
+  const setup = (faces) => {
+    const assets = ['a', 'b', 'c', 'd', 'e'].map((letter, index) => {
+      const faceImages = Array.from({ length: faces }, (_, n) => face(n + 1));
+      const mapping = {
+        nodeId: `n${index}`,
+        shortCode: `chr_${index + 1}`,
+        consistencyStatus: 'projected',
+        primaryImageId: image.id,
+        faceNodes: Object.fromEntries(faceImages.map((item) => [item.id, `f${index}${item.id}`])),
+      };
+      return { id: `as_${letter}00000000000`, kind: 'character', name: letter.toUpperCase(), description: '', images: [image], activeImageId: image.id, faceImages, topview: { [canvasId]: mapping } };
+    });
+    const project = { settings: { canvasId, stylePrompt: '' }, assets };
+    const panel = { prompt: assets.map((asset) => `@{${asset.id}}`).join(' '), assetIds: assets.map((asset) => asset.id) };
+    return { project, panel };
+  };
+  const model = (displayName, max) => ({ displayName, tasks: { image_edit: { roles: [{ role: 'reference_image', max }] } } });
+  // Rangkaian yang sama dengan PanelAssets: model panel menentukan batas, lalu peringatan dihitung dari aset acuan.
+  const notice = ({ project, panel }, picked) => {
+    const mentions = panelMentions(project, panel, picked);
+    return referenceNotice(picked.displayName, referenceImageCount(project, mentions), mentions.size, referenceMax(picked));
+  };
+  const seedream = model('Seedream 5.5', 10);
+
+  // Kasus Ay 25 Nov 2026 sebelum datanya dirapikan: 5 x (1 + 4) = 25 gambar di batas 10.
+  const over = notice(setup(4), seedream);
+  assert.equal(over.blocked, false);
+  assert.equal(over.title, 'Acuan melebihi batas Seedream 5.5: 25 gambar, batasnya 10.');
+  assert.match(over.lines[0], /^15 detail wajah tidak dikirim\. /);
+  assert.match(over.lines[1], /pilih model dengan batas acuan lebih besar/);
+
+  // Kasus Ay sesudah dirapikan: 5 x (1 + 1) = 10, pas di batas, tanpa peringatan.
+  assert.equal(notice(setup(1), seedream), null);
+
+  // Model panel diganti: peringatan mengikuti batas model itu. Model tanpa acuan gambar tidak memunculkan peringatan.
+  assert.equal(notice(setup(2), model('GPT Image 2', 16)), null);
+  assert.equal(notice(setup(2), seedream).title, 'Acuan melebihi batas Seedream 5.5: 15 gambar, batasnya 10.');
+  assert.equal(notice(setup(4), { displayName: 'Imagen 4', tasks: {} }), null);
+
+  // Gambar utama saja sudah lewat batas: gaya yang sama, ditandai menolak.
+  const blocked = notice(setup(4), model('GPT Image 2', 3));
+  assert.equal(blocked.blocked, true);
+  assert.equal(blocked.title, 'Acuan melebihi batas GPT Image 2: 25 gambar, batasnya 3.');
+  assert.match(blocked.lines[0], /^5 gambar utama aset saja sudah tidak muat, jadi Generate ditolak\./);
 });

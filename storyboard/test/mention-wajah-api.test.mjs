@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DOWNLOAD_HOST, UPLOAD_HOST, startFakeTopview } from './fake-topview.mjs';
 import { freePort } from './free-port.mjs';
+import { referenceNotice } from '../public/js/aset.js';
 
 const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -46,6 +47,8 @@ const calls = (name) => fake.callsTo(name);
 const submits = () => calls('submit_topview_canvas_generation_task');
 const panelAt = async (sceneIndex) => (await project()).scenes[sceneIndex].panels[0];
 const token = (assetId) => `@{${assetId}}`;
+// Peringatan batas acuan di dialog Generate, dari angka rencana yang sama dengan GenerateAssets (public/js/aset-view.js).
+const noticeOf = (item) => referenceNotice(item.modelName, item.inputs.length + item.droppedFaces, item.references.length, item.referenceMax);
 
 async function character(name, faces = 0) {
   const { data } = await api('POST', inProject('/assets'), { kind: 'character', name, description: `${name} in chrome jacket.` });
@@ -273,7 +276,7 @@ test('detail wajah baru sesudah dipasang menahan generate sampai dipasang lagi; 
 
 let cast;
 
-test('batas acuan dari capabilities (16) dihitung per gambar: 4 Character x (1 + 4 detail wajah) = 20, 4 detail wajah urutan terakhir dibuang, generate tetap jalan', async () => {
+test('batas acuan dari capabilities (16) dihitung per gambar: 4 Character x (1 + 4 detail wajah) = 20, dibagi rata jadi 3 detail wajah per Character, generate tetap jalan', async () => {
   const panel = await panelAt(2);
   cast = [];
   for (const name of ['A', 'B', 'C', 'D']) {
@@ -293,9 +296,9 @@ test('batas acuan dari capabilities (16) dihitung per gambar: 4 Character x (1 +
   assert.deepEqual(item.problems, []);
   assert.equal(item.droppedFaces, 4);
   assert.equal(item.inputs.length, 16);
-  assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [4, 4, 4, 0]);
-  assert.match(item.prompt, /Face close-up references for A: 4 images\./);
-  assert.doesNotMatch(item.prompt, /Face close-up references for D/);
+  assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [3, 3, 3, 3]);
+  assert.match(item.prompt, /Face close-up references for A: 3 images\./);
+  assert.match(item.prompt, /Face close-up references for D: 3 images\./);
 
   const submitCount = submits().length;
   assert.equal((await api('POST', inProject('/generate'), { panelIds: [panel.id] })).status, 200);
@@ -307,20 +310,24 @@ test('batas acuan dari capabilities (16) dihitung per gambar: 4 Character x (1 +
   assert.equal(args.inputs.filter((input) => input.mention).length, 4);
 });
 
-test('batas acuan: sebagian detail wajah aset terakhir dibuang dari belakang; gambar utama melebihi batas tetap ditahan', async () => {
+test('batas acuan: putaran yang tidak cukup mendahulukan yang disebut lebih dulu, detail wajah diambil dari urutan pertama; gambar utama melebihi batas tetap ditahan', async () => {
   const edit = fake.state.models.find((item) => item.model === 'gpt-image-2' && item.taskType === 'image_edit');
   const panel = await panelAt(2);
   try {
-    // Batas 13: 20 gambar, kelebihan 7 = 4 detail wajah D lalu 3 detail wajah terakhir C.
+    // Batas 13: 4 gambar utama, sisa 9 = dua putaran penuh (8) lalu satu untuk A, yang disebut pertama.
     edit.inputRoles[0].max = 13;
     await api('GET', inProject('/models?refresh=1'));
     const item = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
     assert.deepEqual(item.problems, []);
     assert.equal(item.droppedFaces, 7);
-    assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [4, 4, 1, 0]);
+    assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [3, 2, 2, 2]);
     const project = (await api('GET', inProject())).data;
     const c = project.assets.find((asset) => asset.id === cast[2].id);
-    assert.deepEqual(item.references[2].faceNodeIds, [c.topview[canvasId].faceNodes[c.faceImages[0].id]], 'detail wajah pertama C yang tersisa');
+    assert.deepEqual(
+      item.references[2].faceNodeIds,
+      c.faceImages.slice(0, 2).map((face) => c.topview[canvasId].faceNodes[face.id]),
+      'dua detail wajah pertama C yang ikut',
+    );
 
     // Batas 3: empat gambar utama tidak muat walau semua detail wajah dibuang.
     edit.inputRoles[0].max = 3;
@@ -332,6 +339,8 @@ test('batas acuan: sebagian detail wajah aset terakhir dibuang dari belakang; ga
       ),
       blocked.problems.join(' | '),
     );
+    assert.equal(noticeOf(blocked).blocked, true);
+    assert.equal(noticeOf(blocked).title, 'Acuan melebihi batas GPT Image 2: 20 gambar, batasnya 3.');
     const submitCount = submits().length;
     assert.equal((await api('POST', inProject('/generate'), { panelIds: [panel.id] })).status, 400);
     assert.equal(submits().length, submitCount);
@@ -346,7 +355,7 @@ test('batas acuan: sebagian detail wajah aset terakhir dibuang dari belakang; ga
 const limitsFile = () => path.join(dataDir, 'reference-limits.json');
 const REFUSED = (n) => `The parameter \`image\` specified in the request are not valid: number of reference images cannot exceed ${n}. credits have been refunded`;
 
-test('kasus Ay: Seedream 5.5 dibatasi 10 walau capabilities menyebut 16; 14 acuan jadi 10, detail wajah urutan terakhir dibuang, gambar utama dan Gaya tetap', async () => {
+test('kasus Ay: Seedream 5.5 dibatasi 10 walau capabilities menyebut 16; 14 acuan jadi 10, sisa 4 tempat dibagi bergilir, gambar utama dan Gaya tetap', async () => {
   const panel = await panelAt(3);
   const afris = await character('Afris', 4);
   const others = [];
@@ -368,10 +377,12 @@ test('kasus Ay: Seedream 5.5 dibatasi 10 walau capabilities menyebut 16; 14 acua
   assert.equal(item.referenceMax, 10);
   assert.equal(item.droppedFaces, 4);
   assert.equal(item.inputs.length, 10);
-  assert.deepEqual(item.references.map((ref) => [ref.name, ref.faceNodeIds.length]), [['Afris', 4], ['Bima', 0], ['Citra', 0], ['Dewi', 0], ['Eka', 0], ['Koridor', 0]]);
+  // 6 gambar utama, sisa 4: putaran pertama cukup untuk empat yang disebut lebih dulu, Eka tidak kebagian.
+  assert.deepEqual(item.references.map((ref) => [ref.name, ref.faceNodeIds.length]), [['Afris', 1], ['Bima', 1], ['Citra', 1], ['Dewi', 1], ['Eka', 0], ['Koridor', 0]]);
   assert.deepEqual(item.textOnlyAssets.map((entry) => entry.name), ['Gaya']);
-  assert.match(item.prompt, /Face close-up references for Afris: 4 images\./);
-  assert.doesNotMatch(item.prompt, /Face close-up references for (Bima|Citra|Dewi|Eka)/);
+  assert.match(item.prompt, /Face close-up references for Afris: 1 image\./);
+  assert.match(item.prompt, /Face close-up references for Dewi: 1 image\./);
+  assert.doesNotMatch(item.prompt, /Face close-up references for Eka/);
   assert.match(item.prompt, /Pastel film look\./);
   assert.equal(calls('topview_estimate_task_credits').slice(estimatesBefore)[0].args.req.inputImageCount, 10);
 
@@ -382,6 +393,94 @@ test('kasus Ay: Seedream 5.5 dibatasi 10 walau capabilities menyebut 16; 14 acua
   assert.equal(submits().length, submitCount + 1);
   assert.equal(args.inputs.length, 10);
   assert.equal(args.inputs.filter((input) => input.mention).length, 6, 'keenam gambar utama terkirim');
+});
+
+test('bagi rata, kasus Ay 25 Nov 2026: 5 Character x (1 + 4 detail wajah) = 25 di Seedream 5.5 (batas 10), tiap Character terkirim gambar utama lalu detail wajah pertamanya', async () => {
+  const panel = await panelAt(3);
+  const fifth = await character('E', 4);
+  assert.equal((await api('POST', inProject(`/assets/${fifth.id}/topview`))).status, 200);
+  const five = [...cast, fifth];
+  const prompt = five.map((asset) => token(asset.id)).join(' dan ') + ' berpose.';
+  assert.equal((await api('PATCH', inProject(`/panels/${panel.id}`), { model: 'seedream-5.5', prompt })).status, 200);
+
+  const assets = (await project()).assets;
+  const expected = five.flatMap(({ id }) => {
+    const asset = assets.find((entry) => entry.id === id);
+    const mapping = asset.topview[canvasId];
+    return [
+      { role: 'reference_image', source: { kind: 'canvas_node', nodeId: mapping.nodeId, selection: 'primary' }, mention: { shortCode: mapping.shortCode } },
+      { role: 'reference_image', source: { kind: 'canvas_node', nodeId: mapping.faceNodes[asset.faceImages[0].id] } },
+    ];
+  });
+  const item = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
+  assert.deepEqual(item.problems, []);
+  assert.equal(item.referenceMax, 10);
+  assert.equal(item.droppedFaces, 15);
+  assert.deepEqual(item.inputs, expected);
+  for (const { name } of five) assert.match(item.prompt, new RegExp(`Face close-up references for ${name}: 1 image\\.`));
+  assert.equal(noticeOf(item).title, 'Acuan melebihi batas Seedream 5.5: 25 gambar, batasnya 10.');
+  assert.match(noticeOf(item).lines[0], /^15 detail wajah tidak dikirim\. /);
+
+  const submitCount = submits().length;
+  const images = panel.images.length;
+  assert.equal((await api('POST', inProject('/generate'), { panelIds: [panel.id] })).status, 200);
+  await waitForPanel(panel.id, (value) => !value.job && value.images.length === images + 1, 'panel 5 Character selesai');
+  assert.equal(submits().length, submitCount + 1);
+  assert.deepEqual(submits().at(-1).args.inputs, expected);
+});
+
+test('bagi rata: 3 Character x 4 detail wajah di batas 10 jadi 3 gambar utama + 7 detail wajah, kelebihan ke yang disebut pertama di prompt; Character tanpa detail wajah tidak memakai giliran', async () => {
+  const panel = await panelAt(3);
+  const [a, b, c] = cast;
+  const patch = (body) => api('PATCH', inProject(`/panels/${panel.id}`), body);
+  const preview = async () => (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
+
+  // C disebut pertama di prompt, tapi urutan aset panel tetap A, B, C.
+  const saved = await patch({ prompt: `${token(c.id)} di depan, ${token(a.id)} dan ${token(b.id)} di belakang.`, assetIds: [a.id, b.id, c.id] });
+  assert.deepEqual(saved.data.panel.assetIds, [a.id, b.id, c.id]);
+  const item = await preview();
+  assert.deepEqual(item.problems, []);
+  assert.equal(item.droppedFaces, 5);
+  assert.deepEqual(item.references.map((ref) => [ref.name, ref.faceNodeIds.length]), [['A', 2], ['B', 2], ['C', 3]]);
+  // Urutan kirim tetap berkelompok per aset menurut urutan aset panel: gambar utama lalu detail wajahnya.
+  const codes = item.references.map((ref) => ref.shortCode);
+  assert.deepEqual(
+    item.inputs.map((input) => input.mention?.shortCode ?? 'wajah'),
+    [codes[0], 'wajah', 'wajah', codes[1], 'wajah', 'wajah', codes[2], 'wajah', 'wajah', 'wajah'],
+  );
+
+  // Polos disebut paling awal tapi tidak punya detail wajah: 4 gambar utama, sisa 6 tetap dibagi ke C, A, B.
+  const polos = await character('Polos');
+  assert.equal((await api('POST', inProject(`/assets/${polos.id}/topview`))).status, 200);
+  await patch({ prompt: `${token(polos.id)} menonton ${token(c.id)}, ${token(a.id)} dan ${token(b.id)}.`, assetIds: [a.id, b.id, c.id, polos.id] });
+  const withPolos = await preview();
+  assert.equal(withPolos.inputs.length, 10);
+  assert.deepEqual(withPolos.references.map((ref) => [ref.name, ref.faceNodeIds.length]), [['A', 2], ['B', 2], ['C', 2], ['Polos', 0]]);
+
+  // Di bawah batas tidak ada yang dipangkas: A lengkap = 5 gambar.
+  await patch({ prompt: `${token(a.id)} sendirian.` });
+  const fits = await preview();
+  assert.equal(fits.droppedFaces, 0);
+  assert.deepEqual(fits.references.map((ref) => [ref.name, ref.faceNodeIds.length]), [['A', 4]]);
+  assert.equal(noticeOf(fits), null);
+});
+
+test('pas di batas, kasus Ay sesudah datanya dirapikan: 5 Character x (1 + 1 detail wajah) = 10 di Seedream 5.5, semua terkirim tanpa peringatan', async () => {
+  const panel = await panelAt(3);
+  const five = [];
+  for (const name of ['P', 'Q', 'R', 'S', 'T']) {
+    const asset = await character(name, 1);
+    assert.equal((await api('POST', inProject(`/assets/${asset.id}/topview`))).status, 200);
+    five.push(asset);
+  }
+  await api('PATCH', inProject(`/panels/${panel.id}`), { prompt: five.map((asset) => token(asset.id)).join(' dan ') + ' berpose.' });
+  const item = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
+  assert.deepEqual(item.problems, []);
+  assert.equal(item.referenceMax, 10);
+  assert.equal(item.inputs.length, 10);
+  assert.equal(item.droppedFaces, 0);
+  assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [1, 1, 1, 1, 1]);
+  assert.equal(noticeOf(item), null);
 });
 
 test('belajar dari galat: "cannot exceed 8" dari GPT Image 2 disimpan di data app, tanpa kirim ulang; generate berikutnya memangkas ke 8', async () => {
@@ -411,7 +510,7 @@ test('belajar dari galat: "cannot exceed 8" dari GPT Image 2 disimpan di data ap
   const item = (await api('POST', inProject('/generate/preview'), { panelIds: [panel.id] })).data.items[0];
   assert.deepEqual(item.problems, []);
   assert.equal(item.referenceMax, 8);
-  assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [4, 0, 0, 0]);
+  assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [1, 1, 1, 1]);
   assert.equal((await api('POST', inProject('/generate'), { panelIds: [panel.id] })).status, 200);
   await waitForPanel(panel.id, (value) => !value.job && value.images.length === 1, 'panel 8 acuan selesai');
   assert.equal(submits().at(-1).args.inputs.length, 8);

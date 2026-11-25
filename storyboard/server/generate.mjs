@@ -23,6 +23,7 @@ import {
   referenceInputs,
   referenceStatus,
   resolveParameters,
+  shareFaces,
   validatePrompt,
 } from './plan.mjs';
 import { refreshProjection } from './asset-topview.mjs';
@@ -130,16 +131,12 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
       problems.push(`${capability.displayName} tidak menerima gambar acuan. Kirim tanpa acuan (aset dikirim sebagai teks), atau pilih model lain.`);
     } else {
       for (const issue of sorted.issues) problems.push(issue.message);
-      // Batas dihitung per gambar yang dikirim: kartu aset ditambah detail wajahnya. Kelebihan
-      // dibuang dari detail wajah urutan terakhir dulu, gambar utama aset tidak pernah (keputusan Ay 26).
-      references = sorted.references.map((item) => ({ ...item, faceNodeIds: [...item.faceNodeIds] }));
-      let over = referenceInputs(references).length - role.max;
-      for (let i = references.length - 1; i >= 0 && over > 0; i--) {
-        const cut = references[i].faceNodeIds.splice(Math.max(0, references[i].faceNodeIds.length - over)).length;
-        droppedFaces += cut;
-        over -= cut;
-      }
-      if (over > 0) {
+      // Batas dihitung per gambar yang dikirim: kartu aset ditambah detail wajahnya. Gambar utama aset tidak pernah
+      // dibuang; detail wajah dibagi rata antar aset (mengubah keputusan Ay 26, menunggu konfirmasi Ay).
+      const sent = shareFaces(new Map(sorted.references.map((item) => [item.assetId, item.faceNodeIds.length])), panel.prompt, role.max);
+      references = sorted.references.map((item) => ({ ...item, faceNodeIds: item.faceNodeIds.slice(0, sent.get(item.assetId)) }));
+      droppedFaces = referenceInputs(sorted.references).length - referenceInputs(references).length;
+      if (references.length > role.max) {
         const faces = droppedFaces ? ' tanpa detail wajah' : '';
         problems.push(
           `Panel ini punya ${references.length} acuan gambar${faces}, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.`,
