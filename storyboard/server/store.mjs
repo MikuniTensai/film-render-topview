@@ -512,7 +512,11 @@ export function addPanel(projectId, sceneId) {
 export function updatePanel(projectId, panelId, patch) {
   const { project, panel } = findPanel(projectId, panelId);
   const assetIds = 'assetIds' in patch ? checkPanelAssetIds(project, patch.assetIds) : null;
-  Object.assign(panel, pickStrings(patch, ['title', 'prompt', 'aspectRatio'], { title: 120, prompt: 3500 }));
+  const fields = pickStrings(patch, ['title', 'prompt', 'aspectRatio', 'model'], { title: 120, prompt: 3500, model: 160 });
+  // Model panel (G1): tidak ada, null, atau kosong = ikut model proyek. Field ini resmi masuk skema di v5 (V1).
+  // Keberadaannya di Topview diperiksa saat preview, bukan di sini.
+  if ('model' in fields) fields.model = fields.model?.trim() || null;
+  Object.assign(panel, fields);
   if (assetIds) panel.assetIds = assetIds;
   if ('activeImageId' in patch) {
     if (!panel.images.some((image) => image.id === patch.activeImageId)) throw new NotFoundError('Gambar');
@@ -862,6 +866,16 @@ export async function deleteAssetImage(projectId, assetId, imageId) {
   await trashImages(project, [image], assetsDir(project.id));
   asset.images = asset.images.filter((item) => item.id !== imageId);
   if (asset.activeImageId === imageId) asset.activeImageId = asset.images.length ? asset.images[asset.images.length - 1].id : null;
+  return assetChanged(project, asset);
+}
+
+/**
+ * Menggabungkan `patch` ke pemetaan aset di satu canvas Topview (kontrak-aset.md
+ * bagian 7). Hanya pemetaan yang disimpan; kartu di canvas tidak pernah dihapus.
+ */
+export function setAssetTopview(projectId, assetId, canvasId, patch) {
+  const { project, asset } = findAsset(projectId, assetId);
+  asset.topview[canvasId] = { ...asset.topview[canvasId], ...patch, syncedAt: new Date().toISOString() };
   return assetChanged(project, asset);
 }
 

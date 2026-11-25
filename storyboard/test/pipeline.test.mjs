@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DOWNLOAD_HOST, startFakeTopview } from './fake-topview.mjs';
+import { freePort } from './free-port.mjs';
 
-const PORT = 4399;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 // PNG 1x1 yang valid.
 const PNG = Buffer.from(

@@ -8,8 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DOWNLOAD_HOST, startFakeTopview } from './fake-topview.mjs';
 import { assertFakeClaude, fakeCalls, useFakeClaude } from './claude-helper.mjs';
+import { freePort } from './free-port.mjs';
 
-const PORT = 4386;
+const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);

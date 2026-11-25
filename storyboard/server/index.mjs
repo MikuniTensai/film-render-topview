@@ -200,8 +200,8 @@ async function handleProjectApi({ method, parts, body, url, ok }, projectId) {
   }
 
   // --- generate ---
-  if (route === 'POST /generate/preview') return ok(await generate.previewGeneration(projectId, body.panelIds));
-  if (route === 'POST /generate') return ok(await generate.enqueueGeneration(projectId, body.panelIds));
+  if (route === 'POST /generate/preview') return ok(await generate.previewGeneration(projectId, body.panelIds, body));
+  if (route === 'POST /generate') return ok(await generate.enqueueGeneration(projectId, body.panelIds, body));
 
   // --- canvas dan model proyek ini ---
   if (route === 'POST /canvases') {

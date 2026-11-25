@@ -4,6 +4,7 @@ import path from 'node:path';
 import { PROJECT_ID_PATTERN, assetsDir } from './config.mjs';
 import * as store from './store.mjs';
 import * as jobs from './claude-jobs.mjs';
+import * as assetTopview from './asset-topview.mjs';
 
 const UPLOAD_PATH = /^\/api\/projects\/pr_[0-9a-f]{12}\/assets\/as_[0-9a-f]{12}\/images$/;
 const ASSET_FILE = /^ai_[0-9a-f]{12}\.(png|jpg|webp)$/;
@@ -47,7 +48,18 @@ export async function handleAssetApi({ method, parts, body, req, url, send }) {
     if (rest[0] !== 'assets' || !rest[1]) return null;
     const assetId = rest[1];
     const tail = `${method} /${rest.slice(2).join('/')}`;
-    if (tail === 'PATCH /') return ok({ asset: store.updateAsset(projectId, assetId, body) });
+    if (tail === 'PATCH /') {
+      const asset = store.updateAsset(projectId, assetId, body);
+      if (!('name' in body) && !('description' in body)) return ok({ asset });
+      return ok({ asset: await assetTopview.syncAssetText(projectId, assetId) });
+    }
+    if (tail === 'POST /topview') return ok({ asset: await assetTopview.mountAsset(projectId, assetId) });
+    if (tail === 'POST /topview/refresh') {
+      const { project } = store.findAsset(projectId, assetId);
+      if (!project.settings.canvasId) throw new store.InputError('Canvas tujuan belum dipilih.');
+      await assetTopview.refreshProjection(projectId, [assetId], project.settings.canvasId);
+      return ok({ asset: store.findAsset(projectId, assetId).asset });
+    }
     if (tail === 'DELETE /') {
       await store.deleteAsset(projectId, assetId, { confirm: url.searchParams.get('confirm') === '1' });
       return ok();
