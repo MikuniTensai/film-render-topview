@@ -46,6 +46,7 @@ import {
   mainFollowers,
   mainOutfit,
   modestyConflicts,
+  outfitGenerateButton,
   outfitRefState,
   outfitUsers,
   outfitsOf,
@@ -218,7 +219,7 @@ function OutfitForm({ asset, outfit = null, onDone }) {
       const body = { name: name.trim(), description };
       if (outfit) await editOutfit(asset.id, outfit.id, body);
       else await createOutfit(asset.id, body);
-      onDone(outfit ? null : `Setelan ${name.trim()} dibuat. Tekan Desain ulang busana untuk membuat versi pertamanya.`);
+      onDone(outfit ? null : `Setelan ${name.trim()} dibuat. Tekan Generate gambar setelan untuk membuat versi pertamanya.`);
     } catch (err) {
       setError(err.message);
       setBusy(false);
@@ -286,7 +287,7 @@ function OutfitForm({ asset, outfit = null, onDone }) {
         ${conflicts.length ? html`<${ConflictLine} words=${conflicts} />` : null}
         <${ClaudeFill} what="deskripsi busana" request=${() => ({ ...draft(), field: 'description' })} onUse=${setDescription} savedBy="Pakai mengganti isi deskripsi di atas; belum tersimpan sampai kamu menekan tombol di bawah." />
       </div>
-      ${outfit ? null : html`<p class="meta">Setelan baru belum bergambar. Sesudah dibuat, tekan Desain ulang busana untuk membuat versi pertamanya.</p>`}
+      ${outfit ? null : html`<p class="meta">Setelan baru belum bergambar. Sesudah dibuat, tekan Generate gambar setelan untuk membuat versi pertamanya.</p>`}
       <div class="button-row">
         <button type="button" class="button" disabled=${busy} onClick=${save}>${busy ? 'Menyimpan…' : outfit ? 'Simpan' : 'Buat setelan'}</button>
         <button type="button" class="button button-quiet" onClick=${() => onDone(null)}>Batal</button>
@@ -326,7 +327,7 @@ function JobBox({ asset, outfit, notice, onNotice }) {
     const wasQueued = job.status === 'queued';
     try {
       await cancelRedesign(asset.id, outfit.id);
-      if (job.status !== 'failed') onNotice({ tone: 'info', text: wasQueued ? 'Antrean dibatalkan. Versi yang ada tidak berubah.' : 'Desain ulang dihentikan. Versi yang ada tidak berubah.' });
+      if (job.status !== 'failed') onNotice({ tone: 'info', text: wasQueued ? 'Antrean dibatalkan. Versi yang ada tidak berubah.' : 'Generate dihentikan. Versi yang ada tidak berubah.' });
     } catch (err) {
       notify('error', err.message);
     }
@@ -358,7 +359,7 @@ function JobBox({ asset, outfit, notice, onNotice }) {
   if (job?.status === 'failed') {
     return html`
       <div class="message message-error" role="alert">
-        <p class="message-title">Desain ulang busana gagal.</p>
+        <p class="message-title">Generate gambar setelan gagal.</p>
         <p>${job.error}</p>
         <p>Versi yang ada tidak berubah.</p>
       </div>
@@ -445,7 +446,7 @@ function Versions({ asset, outfit, open, onToggle }) {
               })}
             </ul>
           `
-        : html`<p class="meta">Belum ada versi. Desain ulang busana membuat versi pertama, atau unggah gambar.</p>`}
+        : html`<p class="meta">Belum ada versi. Generate gambar setelan membuat versi pertama, atau unggah gambar.</p>`}
       ${full
         ? html`<${RefLine} state=${{ tone: 'info', short: `${outfit.name} sudah punya ${MAX_OUTFIT_IMAGES} versi${isActiveJob(outfit.job) ? ' termasuk yang sedang dibuat' : ''}. Hapus satu versi untuk membuat atau mengunggah yang baru.` }} />`
         : null}
@@ -476,6 +477,7 @@ function OutfitRow({ asset, outfit, state, editing, onEdit, onAsk }) {
   // Setelan utama juga dipakai panel yang menyebut karakternya tanpa setelan (mockup layar 1).
   const users = deleteImpact(state.project, asset, outfit).list;
   const busyJob = isActiveJob(outfit.job);
+  const generate = outfitGenerateButton(outfit);
   const ref = outfitRefState(asset, outfit, {
     connected: state.topview.connected,
     canvasId: state.project.settings.canvasId,
@@ -523,8 +525,8 @@ function OutfitRow({ asset, outfit, state, editing, onEdit, onAsk }) {
         ? html`<${OutfitForm} asset=${asset} outfit=${outfit} onDone=${() => onEdit(null)} />`
         : html`
             <span class="setelan-actions">
-              <button type="button" class="button" disabled=${busyJob} onClick=${() => openRedesign(asset, outfit)}>
-                Desain ulang busana<span class="visually-hidden"> ${outfit.name}</span>
+              <button type="button" class=${generate.primary ? 'button button-generate' : 'button'} disabled=${generate.disabled} onClick=${() => openRedesign(asset, outfit)}>
+                <${Icon} name="paper-plane-tilt" />${generate.label}<span class="visually-hidden"> ${outfit.name}</span>
               </button>
               ${isMain || !image
                 ? null
@@ -850,7 +852,7 @@ export function RedesignDialog({ assetId, outfitId, baseImageId = null }) {
     } catch (err) {
       if (err.code === 'plan-changed' && err.data?.plan) {
         setPlan(err.data.plan);
-        setError('Rencana berubah sejak pratinjau tampil (gambar atau teks setelan diganti di tempat lain). Periksa lagi, lalu tekan Buat 1 versi.');
+        setError('Rencana berubah sejak pratinjau tampil (gambar atau teks setelan diganti di tempat lain). Periksa lagi, lalu tekan Generate 1 versi.');
       } else setError(err.message);
       setSending(false);
     }
@@ -860,12 +862,12 @@ export function RedesignDialog({ assetId, outfitId, baseImageId = null }) {
   const footer = html`
     <button type="button" class="button button-quiet" onClick=${closeDialog}>Batal</button>
     <button type="button" class="button button-generate" disabled=${blocked} onClick=${send}>
-      <${Icon} name="paper-plane-tilt" />${sending ? 'Mengirim…' : 'Buat 1 versi'}
+      <${Icon} name="paper-plane-tilt" />${sending ? 'Mengirim…' : 'Generate 1 versi'}
     </button>
   `;
 
   return html`
-    <${Dialog} title=${`Desain ulang busana: ${asset.name} · ${outfit.name}`} onClose=${closeDialog} footer=${footer} wide=${true}>
+    <${Dialog} title=${`${outfitGenerateButton(outfit).label}: ${asset.name} · ${outfit.name}`} onClose=${closeDialog} footer=${footer} wide=${true}>
       <div class="busana-dialog-body">
         <div class="dlg-cols">
           <div>
@@ -957,7 +959,7 @@ export function RedesignDialog({ assetId, outfitId, baseImageId = null }) {
                 what="instruksi tambahan"
                 request=${() => ({ assetId: asset.id, outfitId: outfit.id, field: 'instruction', draft: { instruction } })}
                 onUse=${setInstruction}
-                savedBy="Pakai mengisi instruksi di atas; dikirim saat kamu menekan Buat 1 versi."
+                savedBy="Pakai mengisi instruksi di atas; dikirim saat kamu menekan Generate 1 versi."
               />
             </div>
             <div class="aturan-box" role="note" aria-labelledby="desain-aturan-h">

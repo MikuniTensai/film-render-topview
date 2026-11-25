@@ -7,6 +7,7 @@ import {
   codexMentions,
   finalPrompt,
   modestyConflicts,
+  outfitGenerateButton,
   outfitRefState,
   outfitStatus,
   panelMentions,
@@ -158,7 +159,7 @@ test('dua setelan untuk satu karakter: utama dan setelan utama yang sama boleh, 
 test('status kartu setelan untuk bagian Busana: belum gambar, belum terpasang, ganti versi minta pasang lagi, siap', () => {
   const a = character('a', { outfits: [['Glam hitam'], ['Panggung perak', false], ['Jas', true, false]] });
   const ctx = { connected: true, canvasId: CANVAS };
-  assert.match(outfitRefState(a, a.outfits[1], ctx).short, /^Belum ada gambar/);
+  assert.match(outfitRefState(a, a.outfits[1], ctx).short, /^Belum ada gambar.*Tekan Generate gambar setelan/);
   assert.equal(outfitRefState(a, a.outfits[2], ctx).action, 'mount');
   assert.equal(outfitRefState(a, a.outfits[0], ctx).tone, 'ready');
   const next = img('ai_onew00000000');
@@ -166,6 +167,18 @@ test('status kartu setelan untuk bagian Busana: belum gambar, belum terpasang, g
   assert.equal(outfitRefState(a, switched, ctx).action, 'mount', 'versi baru tidak dipasang otomatis');
   assert.equal(outfitStatus(a, switched, CANVAS), 'outfit-no-primary');
   assert.match(outfitRefState(a, a.outfits[0], { connected: false, canvasId: null }).short, /Codex tetap bisa/);
+});
+
+test('tombol generate setelan: tanpa gambar tombol utama, sudah bergambar versi baru, job antre atau berjalan nonaktif', () => {
+  const a = character('a', { outfits: [['Glam hitam', false], ['Jas biru tua']] });
+  const [empty, drawn] = a.outfits;
+  assert.deepEqual(outfitGenerateButton(empty), { label: 'Generate gambar setelan', primary: true, disabled: false });
+  assert.deepEqual(outfitGenerateButton(drawn), { label: 'Generate versi baru', primary: false, disabled: false });
+  for (const status of ['queued', 'running']) {
+    assert.equal(outfitGenerateButton({ ...empty, job: { status } }).disabled, true, `tanpa gambar, ${status}`);
+    assert.equal(outfitGenerateButton({ ...drawn, job: { status } }).disabled, true, `bergambar, ${status}`);
+  }
+  assert.equal(outfitGenerateButton({ ...empty, job: { status: 'failed' } }).disabled, false, 'job gagal boleh dicoba lagi');
 });
 
 test('aturan busana dikutip dari gaya proyek; kata bertentangan hanya diperiksa bila gaya memuat aturan tertutup', () => {

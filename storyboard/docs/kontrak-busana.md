@@ -256,7 +256,7 @@ Ay no. 38 di `docs/rencana-ui-referensi-4/KEPUTUSAN-G0.md`.
 | `POST /api/projects/<id>/claude/outfit-text` | `{ assetId, outfitId?, field: "name" \| "description" \| "instruction", draft?: { name?, description?, instruction? } }` | `{ job }`, kind `outfit-text`, membawa `assetId`, `outfitId` (null = setelan yang sedang dibuat), `field` |
 
 - Hasil hanya di `job.result.text` (di-trim). Tidak ada yang tersimpan di proyek; layar menaruh teks di isian sesudah Ay
-  menekan "Pakai tulisan ini", lalu yang menyimpan tetap Simpan, Buat setelan, atau Buat 1 versi.
+  menekan "Pakai tulisan ini", lalu yang menyimpan tetap Simpan, Buat setelan, atau Generate 1 versi.
 - Schema keluaran `{ text }` dengan `maxLength` per isian: nama 60, deskripsi 600, instruksi 600.
 - `draft`: teks yang sedang tampil (belum tentu tersimpan). Isian yang dikirim menggantikan teks tersimpan setelan sasaran
   di bahan; yang tidak dikirim memakai teks tersimpan.
@@ -298,3 +298,18 @@ dengan rencana server di setiap skenario tabel 5.2 (Codex dan Seedream 5.5); `te
 | "Antre di Codex, urutan 2" | "Antre di Codex" tanpa nomor | Server tidak mengirim posisi antrean; menambahnya di luar lingkup |
 | Versi hanya Pakai dan Perbaiki | Ditambah "Hapus versi" dengan konfirmasi | Batas 8 versi butuh jalan keluar di layar; rute sudah ada |
 | Galeri versi tertutup | Terbuka sendiri saat versi baru dari job jadi | Mockup layar 1 alur "versi baru" |
+
+### 9.5 Tombol generate setelan (permintaan Ay, 2026-11-25)
+
+Ay tidak mengenali "Desain ulang busana" sebagai tombol generate. Label diganti; rute dan dialognya tetap.
+
+| Keadaan setelan | Tombol di baris setelan | Judul dialog | Tombol aksi dialog |
+|---|---|---|---|
+| Belum ada gambar | "Generate gambar setelan", kuning (`button-generate`) | "Generate gambar setelan: <karakter> · <setelan>" | "Generate 1 versi" |
+| Sudah punya gambar | "Generate versi baru", sekunder, dialog dengan pilihan versi dasar | "Generate versi baru: <karakter> · <setelan>" | "Generate 1 versi" |
+| Job antre atau berjalan | Tombol yang sama, nonaktif; status di kotak job seperti sebelumnya | | |
+
+- Judul dialog mengikuti label tombol yang dibuka, supaya kata yang Ay tekan sama dengan yang tampil di dialog.
+  "Perbaiki dari versi ini" dan "Coba lagi" membuka dialog yang sama dengan judul menurut keadaan setelan.
+- Fungsi: `outfitGenerateButton` di `public/js/aset.js`, diuji di `test/busana-ui.test.mjs`.
+- Pesan server untuk job yang terputus saat aplikasi ditutup kini menyuruh "Tekan Coba lagi." (tombol di kotak galat).

@@ -581,7 +581,7 @@ export function failInterruptedOutfits(project) {
         ...outfit.job,
         status: 'failed',
         stage: 'codex',
-        error: 'Aplikasi ditutup sebelum Codex selesai. Tekan Desain ulang busana lagi.',
+        error: 'Aplikasi ditutup sebelum Codex selesai. Tekan Coba lagi.',
         errorCode: 'interrupted',
       });
     }

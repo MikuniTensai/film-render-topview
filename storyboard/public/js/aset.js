@@ -103,13 +103,26 @@ export function outfitStatus(asset, outfit, canvasId) {
 }
 
 /**
+ * Tombol generate di baris setelan, juga judul dialognya. Setelan tanpa gambar memakai tombol utama (kuning) karena
+ * Ay tidak mengenali "Desain ulang busana" sebagai tombol generate. Nonaktif saat job antre atau berjalan.
+ */
+export function outfitGenerateButton(outfit) {
+  const first = !outfit.images.length;
+  return {
+    label: first ? 'Generate gambar setelan' : 'Generate versi baru',
+    primary: first,
+    disabled: ['queued', 'running'].includes(outfit.job?.status),
+  };
+}
+
+/**
  * Status kartu setelan di canvas untuk bagian Busana (mockup layar 1): tone, kalimat, dan aksi `mount`.
  * Ganti versi tidak memasang ulang otomatis (keputusan Ay no. 38 butir 4), jadi `outfit-no-primary` meminta Pasang lagi.
  */
 export function outfitRefState(asset, outfit, { connected, canvasId, mounting = false }) {
   const code = outfitStatus(asset, outfit, canvasId);
   if (code === 'outfit-no-image') {
-    return { tone: 'info', short: 'Belum ada gambar, jadi belum bisa jadi setelan utama, dipilih di menu @, atau dipasang ke canvas.' };
+    return { tone: 'info', short: 'Belum ada gambar, jadi belum bisa jadi setelan utama, dipilih di menu @, atau dipasang ke canvas. Tekan Generate gambar setelan untuk membuat versi pertamanya.' };
   }
   const label = `"${asset.name} · ${outfit.name}"`;
   if (!connected || !canvasId) {
