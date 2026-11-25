@@ -364,6 +364,116 @@ export async function getImageCapabilities(canvasId, { refresh = false } = {}) {
   return value;
 }
 
+// --- Video (RENCANA-VIDEO V2, docs/kontrak-video.md) ---
+
+export const VIDEO_TASKS = ['image_to_video', 'text_to_video', 'video_edit'];
+
+/**
+ * Model video per canvas, bentuk sama dengan model gambar: satu entri per model, `tasks[taskType]`
+ * berisi `required`, `defaults`, `enums`, `roles`, `limits` (inputLimits), `constraints` apa adanya.
+ */
+export async function getVideoCapabilities(canvasId, { refresh = false } = {}) {
+  const key = `video:${canvasId}`;
+  const cached = capabilityCache.get(key);
+  if (!refresh && cached && Date.now() - cached.at < CAPABILITY_TTL) return cached.value;
+  const data = await callTool('get_topview_canvas_generation_capabilities', {
+    canvasId,
+    mediaType: 'video',
+    taskTypes: VIDEO_TASKS,
+    include: [],
+    ...(refresh ? { refresh: true } : {}),
+  });
+  const value = normalizeVideoCapabilities(data);
+  capabilityCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+/** Jawaban mentah capabilities video menjadi `{ capabilityVersion, models }`. Murni, untuk tes. */
+export function normalizeVideoCapabilities(data) {
+  if (!data.capabilityVersion || !Array.isArray(data.capabilities)) {
+    throw new TopviewError('Daftar model video dari Topview tidak terbaca.');
+  }
+  const byModel = new Map();
+  for (const cap of data.capabilities) {
+    if (cap.mediaType !== 'video' || !VIDEO_TASKS.includes(cap.taskType) || cap.generationKind) continue;
+    if (!byModel.has(cap.model)) {
+      byModel.set(cap.model, { model: cap.model, displayName: cap.displayName || cap.model, preferred: {}, tasks: {} });
+    }
+    const entry = byModel.get(cap.model);
+    // `preferred` berlaku per taskType: model bawaan teks ke video bisa beda dengan gambar ke video.
+    entry.preferred[cap.taskType] = Boolean(cap.preferred);
+    entry.tasks[cap.taskType] = {
+      required: cap.requiredParameters || [],
+      defaults: cap.defaults || {},
+      enums: cap.parameterEnums || {},
+      roles: (cap.inputRoles || cap.inputs || []).map(({ role, min, max }) => ({ role, min: Number(min), max: Number(max) })),
+      limits: cap.inputLimits || {},
+      constraints: cap.constraints || [],
+    };
+  }
+  return { capabilityVersion: data.capabilityVersion, models: [...byModel.values()] };
+}
+
+/**
+ * Perkiraan kredit satu klip. `credits` null bila Topview tidak memberi angka (tidak pernah dianggap nol).
+ * `postpaid`: biaya akhir mengikuti durasi asli hasil (keterangan tool perkiraan).
+ */
+export async function estimateVideoCredits(req) {
+  const clean = Object.fromEntries(Object.entries({ count: 1, ...req }).filter(([, value]) => value !== undefined));
+  const result = await callLegacy('topview_estimate_task_credits', clean);
+  const credits = Number(result?.estimatedPayableCredits ?? result?.estimatedCredits ?? NaN);
+  return {
+    credits: Number.isFinite(credits) ? credits : null,
+    postpaid: /postpaid/i.test(String(result?.billingMode || '')),
+  };
+}
+
+export async function submitVideo({ canvasId, capabilityVersion, taskType, model, prompt, parameters, commandId, layout, inputs }) {
+  const args = { canvasId, mediaType: 'video', taskType, model, prompt, capabilityVersion, parameters, commandId, layout };
+  if (inputs?.length) args.inputs = inputs;
+  const data = await callTool('submit_topview_canvas_generation_task', args, { timeout: 120_000 });
+  if (!data.nodeId || !data.taskId) {
+    throw new TopviewError('Topview menerima permintaan tapi tidak mengembalikan nodeId dan taskId.');
+  }
+  return { nodeId: data.nodeId, taskId: String(data.taskId), status: data.status };
+}
+
+/**
+ * Jenis, shortCode, judul, dan durasi media beberapa node (frame panel, audio acuan).
+ * Durasi dari `data.mediaRef.durationMs` (canvas-mcp-api.md bagian 4); null bila tidak dikirim.
+ */
+export async function getNodeMedia(canvasId, nodeIds) {
+  if (!nodeIds.length) return new Map();
+  const data = await callTool('get_topview_canvas_node_details', { canvasId, nodeIds });
+  const details = Array.isArray(data.nodeDetails) ? data.nodeDetails : [];
+  return new Map(
+    details
+      .filter((item) => item.nodeId)
+      .map((item) => {
+        const inner = item.data || {};
+        const ms = Number(inner.mediaRef?.durationMs ?? item.mediaRef?.durationMs);
+        return [
+          item.nodeId,
+          {
+            nodeId: item.nodeId,
+            type: item.type || inner.type || null,
+            title: item.title || inner.title || null,
+            shortCode: item.shortCode || inner.shortCode || null,
+            durationMs: Number.isFinite(ms) ? ms : null,
+          },
+        ];
+      }),
+  );
+}
+
+/** Node audio di canvas (KV4: potongan lagu ditaruh Ay di topview.ai), dengan durasinya bila ada. */
+export async function getCanvasAudioNodes(canvasId) {
+  const data = await callTool('get_topview_canvas_state', { canvasId, types: ['audio'], fields: ['nodes.basic', 'nodes.identity'] });
+  const ids = (data.nodes || []).filter((node) => (node.type || 'audio') === 'audio').map((node) => node.id || node.nodeId).filter(Boolean);
+  const media = await getNodeMedia(canvasId, ids);
+  return ids.map((id) => media.get(id) || { nodeId: id, type: 'audio', title: null, shortCode: null, durationMs: null });
+}
+
 // --- Kartu aset dan unggah (B1, docs/kontrak-aset.md bagian 7) ---
 
 // Jawaban tool tulis memuat identitas node; letaknya (akar, `node`, atau `geometry`)
@@ -471,9 +581,12 @@ export async function submitImage({ canvasId, capabilityVersion, taskType = 'tex
 
 export async function refreshImageTask({ canvasId, nodeId, taskId }) {
   const data = await callTool('refresh_topview_canvas_generation_task', { canvasId, nodeId, taskId });
+  const durationMs = Number(data.mediaRef?.durationMs);
   return {
     status: String(data.status || '').toLowerCase(),
     errorMessage: data.errorMessage || data.message || null,
+    // Hanya video; mediaRef berbentuk objek bila jawaban membawa structuredContent.
+    durationMs: Number.isFinite(durationMs) ? durationMs : null,
   };
 }
 

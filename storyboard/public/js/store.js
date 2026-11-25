@@ -17,6 +17,12 @@ const state = {
   selectionPicked: false,
   log: [],
   models: { status: 'idle', list: [], error: null },
+  // Model video dari capabilities hidup (docs/kontrak-video.md bagian 3); `readAt` untuk Pengaturan.
+  videoModels: { status: 'idle', list: [], capabilityVersion: null, readAt: null, error: null },
+  // Klip yang dibuka di tab Scene; null = panel terpilih yang tampil.
+  selectedClipId: null,
+  // id klip -> perkiraan kredit dari pratinjau terakhir (null = Topview tidak memberi angka).
+  clipEstimates: {},
   // Koneksi Topview berlaku untuk semua proyek.
   topview: { checking: true, connected: false, credit: null, error: null },
   saveStatus: 'saved', // saved | saving | error
@@ -108,6 +114,10 @@ export function imageUrl(image, projectId = state.project?.id) {
   return `/images/${projectId}/${image.file}`;
 }
 
+export function videoUrl(video, projectId = state.project?.id) {
+  return `/videos/${projectId}/${video.file}`;
+}
+
 export function assetImageUrl(image, projectId = state.project?.id) {
   return `/asset-images/${projectId}/${image.file}`;
 }
@@ -126,6 +136,14 @@ export function findPanel(panelId) {
   for (const scene of state.project?.scenes || []) {
     const panel = scene.panels.find((item) => item.id === panelId);
     if (panel) return { scene, panel };
+  }
+  return null;
+}
+
+export function findClip(clipId) {
+  for (const scene of state.project?.scenes || []) {
+    const clip = (scene.clips || []).find((item) => item.id === clipId);
+    if (clip) return { scene, clip };
   }
   return null;
 }
@@ -199,6 +217,14 @@ export function editPanel(panelId, patch) {
   changed();
 }
 
+export function editClip(clipId, patch) {
+  const found = findClip(clipId);
+  if (!found) return;
+  Object.assign(found.clip, patch);
+  queueSave(`clip:${clipId}`, `${base()}/clips/${clipId}`, patch, (p) => Object.assign(findClip(clipId)?.clip || {}, p));
+  changed();
+}
+
 export function editSettings(patch) {
   const { id, settings } = state.project;
   Object.assign(settings, patch);
@@ -249,6 +275,8 @@ function applyProject(project) {
   const selection = resolveSelection(project.scenes, state.selectedSceneId, state.selectedPanelId);
   state.selectedSceneId = selection.sceneId;
   state.selectedPanelId = selection.panelId;
+  const clip = state.selectedClipId ? findClip(state.selectedClipId) : null;
+  if (!clip || clip.scene.id !== selection.sceneId) state.selectedClipId = null;
   changed();
 }
 
@@ -264,6 +292,9 @@ export async function openProject(projectId) {
     selectionPicked: false,
     log: [],
     models: { status: 'idle', list: [], error: null },
+    videoModels: { status: 'idle', list: [], capabilityVersion: null, readAt: null, error: null },
+    selectedClipId: null,
+    clipEstimates: {},
     dialog: null,
     sceneJobId: null,
     review: null,
@@ -310,6 +341,7 @@ export async function closeProject() {
     selectedSceneId: null,
     selectedPanelId: null,
     selectionPicked: false,
+    selectedClipId: null,
     log: [],
     dialog: null,
     sceneJobId: null,
@@ -322,6 +354,7 @@ export function selectScene(sceneId) {
   setState({
     selectedSceneId: sceneId,
     selectedPanelId: findScene(sceneId)?.panels[0]?.id || null,
+    selectedClipId: null,
     selectionPicked: true,
     review: null,
   });
@@ -329,7 +362,12 @@ export function selectScene(sceneId) {
 
 export function selectPanel(panelId, { picked = true } = {}) {
   const found = findPanel(panelId);
-  if (found) setState({ selectedSceneId: found.scene.id, selectedPanelId: panelId, selectionPicked: picked });
+  if (found) setState({ selectedSceneId: found.scene.id, selectedPanelId: panelId, selectedClipId: null, selectionPicked: picked });
+}
+
+export function selectClip(clipId) {
+  const found = findClip(clipId);
+  if (found) setState({ selectedSceneId: found.scene.id, selectedClipId: clipId, selectionPicked: true, review: null });
 }
 
 async function structural(call) {
@@ -366,6 +404,55 @@ export const previewGeneration = (panelIds, withoutReferences = []) =>
   api.post(`${base()}/generate/preview`, { panelIds, withoutReferences });
 export const startGeneration = (panelIds, withoutReferences = []) =>
   api.post(`${base()}/generate`, { panelIds, withoutReferences });
+// ---------- Klip video (docs/kontrak-video.md) ----------
+
+export async function addClip(sceneId, body = {}) {
+  const result = await structural(() => api.post(`${base()}/scenes/${sceneId}/clips`, body));
+  if (result?.clipId) selectClip(result.clipId);
+  return result;
+}
+export const deleteClip = (clipId) => structural(() => api.delete(`${base()}/clips/${clipId}`));
+export const moveClip = (clipId, direction) => structural(() => api.post(`${base()}/clips/${clipId}/move`, { direction }));
+export const cancelQueuedClip = (clipId) => api.post(`${base()}/clips/${clipId}/cancel`);
+export const resumeClip = (clipId) => api.post(`${base()}/clips/${clipId}/resume`);
+export const getAudioNodes = () => api.get(`${base()}/audio-nodes`);
+
+export async function setActiveVideo(clipId, videoId) {
+  const found = findClip(clipId);
+  if (!found) return;
+  found.clip.activeVideoId = videoId;
+  changed();
+  await api.patch(`${base()}/clips/${clipId}`, { activeVideoId: videoId });
+}
+
+/** Pratinjau berbayar-nol: ketikan dikirim dulu supaya rencana server sama dengan yang tampil. */
+export async function previewClips(clipIds) {
+  await flushSaves();
+  const data = await api.post(`${base()}/video/preview`, { clipIds });
+  const estimates = { ...state.clipEstimates };
+  for (const item of data.items) estimates[item.clipId] = item.estimate;
+  setState({ clipEstimates: estimates });
+  return data;
+}
+export const startClips = (clipIds, previewId) => api.post(`${base()}/video/generate`, { clipIds, previewId });
+
+export async function loadVideoModels({ refresh = false } = {}) {
+  const projectId = state.project?.id;
+  if (!state.topview.connected || !state.project?.settings.canvasId) {
+    setState({ videoModels: { status: 'idle', list: [], capabilityVersion: null, readAt: null, error: null } });
+    return;
+  }
+  setState({ videoModels: { ...state.videoModels, status: 'loading', error: null } });
+  try {
+    const data = await api.get(`${base()}/video-models${refresh ? '?refresh=1' : ''}`);
+    if (state.project?.id !== projectId) return;
+    setState({ videoModels: { status: 'ready', list: data.models, capabilityVersion: data.capabilityVersion, readAt: new Date().toISOString(), error: null } });
+  } catch (err) {
+    if (state.project?.id !== projectId) return;
+    setState({ videoModels: { ...state.videoModels, status: 'error', list: [], error: err.message } });
+  }
+}
+
 export const createCanvas = (name) => api.post(`${base()}/canvases`, { name });
 export const getCanvasLink = () => api.get(`${base()}/canvas-link`);
 
@@ -516,6 +603,8 @@ export async function refreshTopview() {
 }
 
 export async function loadModels({ refresh = false } = {}) {
+  // Daftar video dibaca bersama daftar gambar: pemicunya sama (canvas dipilih, Topview tersambung).
+  loadVideoModels({ refresh });
   const projectId = state.project?.id;
   if (!state.topview.connected || !state.project?.settings.canvasId) {
     setState({ models: { status: 'idle', list: [], error: null } });
@@ -672,8 +761,22 @@ export function connectEvents() {
   on('topview', (data) => {
     const wasConnected = state.topview.connected;
     setState({ topview: { ...state.topview, checking: false, ...data } });
-    if (data.connected === false) setState({ models: { status: 'idle', list: [], error: null } });
-    else if (!wasConnected && state.project) loadModels();
+    if (data.connected === false) {
+      setState({
+        models: { status: 'idle', list: [], error: null },
+        videoModels: { status: 'idle', list: [], capabilityVersion: null, readAt: null, error: null },
+      });
+    } else if (!wasConnected && state.project) {
+      loadModels();
+    }
+  });
+  // Hanya bagian klip yang berubah, supaya prompt yang sedang diketik tidak tertimpa.
+  on('clip', (data) => {
+    if (!isOpen(data.projectId)) return;
+    const found = findClip(data.id);
+    if (!found) return;
+    Object.assign(found.clip, { job: data.job, videos: data.videos, activeVideoId: data.activeVideoId });
+    changed();
   });
   on('claude', (job) => trackJob(job));
   // Hanya draf scene itu yang diganti, bukan seluruh proyek, supaya teks yang sedang diketik tidak tertimpa.

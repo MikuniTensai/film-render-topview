@@ -365,7 +365,7 @@ test('proyek yang sedang membuat gambar tidak bisa dihapus', async () => {
   await waitForPanel(panelId, (panel) => panel.job?.status === 'running', 'job berjalan');
   const refused = await api('DELETE', inProject(mv));
   assert.equal(refused.status, 400);
-  assert.match(refused.data.error, /masih punya gambar yang sedang dibuat/);
+  assert.match(refused.data.error, /masih punya gambar atau klip yang sedang dibuat/);
   fake.state.pollsUntilDone = 2;
   await waitForPanel(panelId, done, 'job selesai');
   assert.equal((await api('GET', inProject(mv))).status, 200);

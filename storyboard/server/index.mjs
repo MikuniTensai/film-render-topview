@@ -8,6 +8,8 @@ import * as topview from './topview.mjs';
 import * as generate from './generate.mjs';
 import { handleClaudeApi } from './claude-routes.mjs';
 import { assetImageFile, handleAssetApi, isUploadRequest } from './asset-routes.mjs';
+import { handleVideoApi, serveVideo } from './video-routes.mjs';
+import { resumeRunningClips } from './video.mjs';
 
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([ORIGIN, `http://127.0.0.1:${PORT}`]);
@@ -235,6 +237,7 @@ async function handleApi(req, res, url) {
   const ok = (data = { ok: true }) => sendJson(res, 200, data);
   if ((await handleClaudeApi({ method, parts, body, send: (status, data) => sendJson(res, status, data) })) !== null) return;
   if ((await handleAssetApi({ method, parts, body, req, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
+  if ((await handleVideoApi({ method, parts, body, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
 
   // --- daftar proyek ---
   if (route === 'GET /projects') {
@@ -337,6 +340,10 @@ async function handleRequest(req, res) {
       sendFile(res, file, 'max-age=31536000, immutable');
       return;
     }
+    if (pathname.startsWith('/videos/')) {
+      if (!serveVideo(req, res, pathname)) sendJson(res, 404, { error: 'Video tidak ditemukan.' });
+      return;
+    }
     if (pathname.startsWith('/asset-images/')) {
       const file = assetImageFile(pathname);
       if (!file) {
@@ -364,6 +371,7 @@ async function handleRequest(req, res) {
 
 store.loadProjects();
 generate.resumeRunningJobs();
+resumeRunningClips();
 
 const server = http.createServer(handleRequest);
 server.on('error', (err) => {

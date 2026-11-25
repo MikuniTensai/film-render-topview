@@ -2,12 +2,14 @@
 // tanpa ubah perilaku supaya jalur scene dan galeri tidak menyunting berkas yang sama.
 import { html, useState } from '/vendor/preact-htm.js';
 import {
+  addClip,
   addScene,
   attempt,
   cancelQueued,
   imageUrl,
   projectHref,
   resumeJob,
+  selectClip,
   selectPanel,
   selectScene,
   setActiveImage,
@@ -23,10 +25,24 @@ export const activeImage = (panel) => panel.images.find((image) => image.id === 
 export function sceneSummary(scene) {
   const withImage = scene.panels.filter((panel) => panel.images.length).length;
   const busy = scene.panels.filter(isBusy).length;
+  const clips = scene.clips || [];
   const parts = [`${scene.panels.length} panel`, `${withImage} bergambar`];
-  if (busy) parts.push(`${busy} sedang dibuat`);
+  if (clips.length) parts.push(`${clips.length} klip`);
+  const busyAll = busy + clips.filter(isBusy).length;
+  if (busyAll) parts.push(`${busyAll} sedang dibuat`);
   if (scene.draft) parts.push('draf menunggu');
   return parts.join(', ');
+}
+
+/** Keterangan pendek klip di daftar scene: durasi hasil, keadaan job, atau "rencana". */
+export function clipStateLabel(clip) {
+  const job = clip.job;
+  if (job?.status === 'failed') return 'gagal';
+  if (job?.status === 'queued') return 'antre';
+  if (job) return 'dibuat';
+  const video = clip.videos.find((item) => item.id === clip.activeVideoId);
+  if (video) return Number.isFinite(video.durationSec) ? `${Math.round(video.durationSec)} dtk` : 'selesai';
+  return 'rencana';
 }
 
 // Tab yang punya penampil scene sendiri. Dari tab lain, klik di DAFTAR SCENE membuka tab Scene.
@@ -34,7 +50,7 @@ const TREE_STAYS = ['scene', 'galeri'];
 
 /** DAFTAR SCENE di kerangka (860px ke atas, semua tab proyek). */
 export function SceneList() {
-  const { project, route, selectedSceneId, selectedPanelId } = useStore();
+  const { project, route, selectedSceneId, selectedPanelId, selectedClipId } = useStore();
   const scenes = project.scenes;
   const openScene = () => {
     if (!TREE_STAYS.includes(route.tab)) window.location.hash = projectHref('scene');
@@ -82,16 +98,16 @@ export function SceneList() {
                         <span class="meta numeric">${sceneSummary(scene)}</span>
                       </span>
                     </button>
-                    ${active && scene.panels.length
+                    ${active
                       ? html`
-                          <ul class="tree-kids" aria-label=${`Panel scene ${title}`}>
+                          <ul class="tree-kids" aria-label=${`Panel dan klip scene ${title}`}>
                             ${scene.panels.map(
                               (panel) => html`
                                 <li key=${panel.id}>
                                   <button
                                     type="button"
                                     class="tree-panel"
-                                    aria-current=${panel.id === selectedPanelId ? 'true' : null}
+                                    aria-current=${!selectedClipId && panel.id === selectedPanelId ? 'true' : null}
                                     onClick=${() => {
                                       selectPanel(panel.id);
                                       openScene();
@@ -103,6 +119,39 @@ export function SceneList() {
                                 </li>
                               `,
                             )}
+                            ${(scene.clips || []).map(
+                              (clip) => html`
+                                <li key=${clip.id}>
+                                  <button
+                                    type="button"
+                                    class="tree-panel"
+                                    aria-current=${clip.id === selectedClipId ? 'true' : null}
+                                    onClick=${() => {
+                                      selectClip(clip.id);
+                                      openScene();
+                                    }}
+                                  >
+                                    <${Icon} name="film-slate" />
+                                    <span class="tree-title">${clip.title || 'Tanpa judul'}</span>
+                                    <span class="tree-meta">${clipStateLabel(clip)}</span>
+                                  </button>
+                                </li>
+                              `,
+                            )}
+                            ${scene.clips?.length ? null : html`<li class="meta tree-note">Belum ada klip video.</li>`}
+                            <li>
+                              <button
+                                type="button"
+                                class="tree-panel"
+                                onClick=${async () => {
+                                  await attempt(() => addClip(scene.id));
+                                  openScene();
+                                }}
+                              >
+                                <${Icon} name="plus" />
+                                <span class="tree-title">Tambah klip</span>
+                              </button>
+                            </li>
                           </ul>
                         `
                       : null}

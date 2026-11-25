@@ -1,0 +1,59 @@
+/* Pemilih model gambar dan klip video. Disalin dari mockup/2026-11-25-model-video/cek/video.css (SETUJU,
+   sha256 897c4de6…1241); hanya token yang sudah disetujui. Kuning tetap dua arti: terpilih (garis) dan
+   Generate berbayar (tombol). `.choice` dan `.choice-row` dipakai dari claude.css. */
+
+.model-box { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border); min-width: 0; }
+.fixed-value { display: flex; align-items: center; min-height: var(--target); font-size: var(--text-md); line-height: 1.4; color: var(--color-text-secondary); }
+.select optgroup { font-weight: 700; }
+
+/* Mode klip: tiga pilihan berkalimat, terpilih ditandai garis kuning seperti panel terpilih. */
+.mode-pick { display: grid; gap: var(--space-1); border: 0; margin: 0; padding: 0; min-width: 0; }
+@media (min-width: 1240px) { .mode-pick { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.mode-pick legend { padding: 0; margin-bottom: var(--space-1); }
+.mode-option { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--space-2); align-items: start; min-height: var(--target); padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: var(--color-surface-raised); cursor: pointer; }
+.mode-option input { width: 1.125rem; height: 1.125rem; margin: 1px 0 0; accent-color: var(--color-text); }
+.mode-option strong { font-size: var(--text-md); line-height: 1.4; }
+.mode-option .meta { grid-column: 2; }
+.mode-option:has(input:checked) { box-shadow: inset 0 0 0 1px var(--color-selected-outline); }
+.mode-option:has(input:disabled) { cursor: not-allowed; }
+
+/* Frame awal dan akhir dipilih dari gambar panel di scene ini. */
+.frame-group { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--space-1); }
+.frame-group legend { padding: 0; margin-bottom: var(--space-1); }
+.frame-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr)); gap: var(--space-2); }
+.frame-option { display: grid; grid-template-areas: "img img" "in txt"; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-2); align-items: center; min-height: var(--target); padding: 4px 4px var(--space-1); border-radius: var(--radius-control); background: var(--color-surface-raised); font-size: var(--text-md); cursor: pointer; }
+.frame-option img, .frame-none { grid-area: img; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 3px; background: var(--color-matte); }
+.frame-none { display: block; border: 1px dashed var(--color-border-control); }
+.frame-option input { grid-area: in; width: 1.125rem; height: 1.125rem; margin: 0 0 0 var(--space-1); accent-color: var(--color-text); }
+.frame-option > span:last-child { grid-area: txt; line-height: 1.4; overflow-wrap: anywhere; }
+.frame-option:has(input:checked) { box-shadow: inset 0 0 0 2px var(--color-selected-outline); }
+
+.range { width: 100%; min-height: var(--target); margin: 0; accent-color: var(--color-text); cursor: pointer; }
+.dur-out { font-family: var(--font-mono); font-size: var(--text-md); font-weight: 700; }
+.clip-body { display: grid; gap: var(--space-4); min-width: 0; }
+.file-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-2) var(--space-3); align-items: center; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-control); border-radius: var(--radius-control); background: var(--color-surface-sunken); font-size: var(--text-md); }
+.file-row > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
+
+/* Klip di daftar scene: baris anak yang sama dengan panel, ikon film-slate membedakan klip dari panel. */
+.tree-panel .tree-meta { flex: none; margin-inline-start: auto; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
+/* Judul klip yang panjang dipotong, bukan mendorong daftar scene bergulir mendatar. */
+.tree-panel .tree-title { min-width: 0; }
+.tree .tree-list, .tree .tree-kids { grid-template-columns: minmax(0, 1fr); }
+/* Tautan yang berdiri sendiri (bukan di dalam kalimat) tetap setinggi target sentuh. */
+.link-target { display: inline-flex; align-items: center; min-height: var(--target); }
+.tree-note { padding: var(--space-1) var(--space-2); }
+
+/* Durasi klip dibanding lagu. */
+.dur-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.dur-list li { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: baseline; padding-block: var(--space-1); border-bottom: 1px solid var(--color-border); font-size: var(--text-md); }
+.dur-list li:last-child { border-bottom: 0; }
+.dur-list .numeric { margin-inline-start: auto; }
+
+/* Rincian klip di dialog konfirmasi. */
+.clip-frames { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.clip-frames figure { display: grid; gap: 2px; width: 6rem; margin: 0; }
+.clip-frames img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 3px; background: var(--color-matte); }
+.clip-frames figcaption { font-size: var(--text-xs); line-height: 1.4; color: var(--color-text-secondary); }
+
+/* Pemutar klip: kontrol bawaan browser (keyboard dan pembaca layar sudah ditangani). */
+.clip-player { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--color-matte); }
