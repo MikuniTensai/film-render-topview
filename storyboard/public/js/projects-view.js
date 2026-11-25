@@ -1,6 +1,7 @@
-import { html, useState } from '/vendor/preact-htm.js';
-import { attempt, createProject, deleteProject, imageUrl, loadProjects, openDialog, projectHref, useStore } from './store.js';
+import { html } from '/vendor/preact-htm.js';
+import { deleteProject, imageUrl, loadProjects, openDialog, projectHref, useStore } from './store.js';
 import { formatTime, pad2 } from './ui.js';
+import { NewProjectSurvey } from './survey-view.js';
 
 function projectFacts(project) {
   const parts = [`${project.sceneCount} scene`, `${project.panelCount} panel`, `${project.imageCount} gambar`];
@@ -37,52 +38,6 @@ function ProjectRow({ project, index }) {
         Hapus
       </button>
     </li>
-  `;
-}
-
-function NewProjectForm({ templates, first }) {
-  const [title, setTitle] = useState('');
-  const [template, setTemplate] = useState('kosong');
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event) => {
-    event.preventDefault();
-    if (!title.trim()) return;
-    setBusy(true);
-    const projectId = await attempt(() => createProject(title.trim(), template));
-    setBusy(false);
-    // Proyek baru langsung dibuka.
-    if (projectId) window.location.hash = projectHref('scene', projectId);
-  };
-
-  return html`
-    <form class="settings-section" onSubmit=${submit} aria-labelledby="new-project-title">
-      <h2 id="new-project-title" class="section-title">${first ? 'Buat proyek pertama' : 'Proyek baru'}</h2>
-      <div class="field-grid">
-        <label class="field">
-          <span class="field-label">Nama proyek</span>
-          <input
-            class="input"
-            type="text"
-            maxlength="120"
-            required
-            value=${title}
-            onInput=${(event) => setTitle(event.target.value)}
-          />
-        </label>
-        <label class="field">
-          <span class="field-label">Isi awal</span>
-          <select class="select" value=${template} onChange=${(event) => setTemplate(event.target.value)}>
-            ${templates.map((item) => html`<option key=${item.id} value=${item.id}>${item.label}</option>`)}
-          </select>
-        </label>
-      </div>
-      <div class="button-row">
-        <button type="submit" class="button" disabled=${busy || !title.trim()}>
-          ${busy ? 'Membuat…' : 'Buat dan buka proyek'}
-        </button>
-      </div>
-    </form>
   `;
 }
 
@@ -132,7 +87,7 @@ export function ProjectsView() {
               </div>
             `}
       </section>
-      <${NewProjectForm} templates=${templates} first=${!list.length} />
+      <${NewProjectSurvey} templates=${templates} first=${!list.length} />
     </div>
   `;
 }

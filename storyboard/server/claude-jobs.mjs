@@ -31,7 +31,7 @@ export function getJob(jobId) {
   return snapshot(job);
 }
 
-function createJob(kind, { projectId = null, fields = [], sceneIds = [] } = {}) {
+function createJob(kind, { projectId = null, fields = [], sceneIds = [], instruction = '' } = {}) {
   if (active) throw new store.ConflictError('busy', 'Claude masih mengerjakan permintaan lain.', { jobId: active.id });
   const job = {
     id: store.newId('cj'),
@@ -42,6 +42,7 @@ function createJob(kind, { projectId = null, fields = [], sceneIds = [] } = {}) 
     finishedAt: null,
     timeoutMs: CLAUDE_TIMEOUT_MS,
     fields,
+    instruction,
     items: sceneIds.map((sceneId) => ({ sceneId, status: 'queued', startedAt: null, finishedAt: null, error: null })),
     result: null,
     error: null,
@@ -113,7 +114,12 @@ export function startScenes(projectId, body) {
   if (withDraft.length && !request.replaceDrafts) {
     throw new store.ConflictError('draft-exists', 'Ada scene yang drafnya belum ditinjau.', { sceneIds: withDraft });
   }
-  const job = createJob('scenes', { projectId, fields: request.fields, sceneIds: ordered.map((scene) => scene.id) });
+  const job = createJob('scenes', {
+    projectId,
+    fields: request.fields,
+    sceneIds: ordered.map((scene) => scene.id),
+    instruction: request.instruction,
+  });
   launch(job, async () => {
     const check = await preflight();
     if (check.error) return stopQueue(job, check.error);

@@ -15,6 +15,7 @@ import {
 } from './store.js';
 import { Elapsed, cssAspect, pad2 } from './ui.js';
 import { Icon } from './icons.js';
+import { ClaudeStart, ClaudeStatus } from './claude-view.js';
 
 export const isBusy = (panel) => Boolean(panel.job && panel.job.status !== 'failed');
 export const activeImage = (panel) => panel.images.find((image) => image.id === panel.activeImageId) || null;
@@ -24,6 +25,7 @@ export function sceneSummary(scene) {
   const busy = scene.panels.filter(isBusy).length;
   const parts = [`${scene.panels.length} panel`, `${withImage} bergambar`];
   if (busy) parts.push(`${busy} sedang dibuat`);
+  if (scene.draft) parts.push('draf menunggu');
   return parts.join(', ');
 }
 
@@ -50,6 +52,7 @@ export function SceneList() {
           <${Icon} name="plus" />
         </button>
       </div>
+      <${ClaudeStatus} />
       ${scenes.length
         ? html`
             <ol class="tree-list">
@@ -109,6 +112,7 @@ export function SceneList() {
             </ol>
           `
         : html`<p class="meta tree-empty">Belum ada scene.</p>`}
+      ${scenes.length ? html`<${ClaudeStart} className="tree-foot" />` : null}
     </nav>
   `;
 }
@@ -128,6 +132,10 @@ export function ScenePicker({ scenes, selectedId }) {
         </select>
       </label>
       <button type="button" class="button" onClick=${() => attempt(addScene)}><${Icon} name="plus" />Tambah scene</button>
+      <div class="mobile-claude">
+        <${ClaudeStatus} />
+        <${ClaudeStart} className="mobile-claude-start" />
+      </div>
     </div>
   `;
 }

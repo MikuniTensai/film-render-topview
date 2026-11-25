@@ -1,8 +1,10 @@
 export class ApiError extends Error {
-  constructor(message, status, code) {
+  constructor(message, status, code, data = null) {
     super(message);
     this.status = status;
     this.code = code;
+    // Isi balasan galat utuh: 409 Claude membawa jobId, sceneIds, atau conflicts.
+    this.data = data;
   }
 }
 
@@ -24,7 +26,7 @@ async function request(method, path, body) {
     // Jawaban tanpa isi JSON ditangani lewat status di bawah.
   }
   if (!response.ok) {
-    throw new ApiError(data?.error || `Permintaan gagal (HTTP ${response.status}).`, response.status, data?.code);
+    throw new ApiError(data?.error || `Permintaan gagal (HTTP ${response.status}).`, response.status, data?.code, data);
   }
   return data;
 }

@@ -12,6 +12,37 @@ npm start
 
 Buka http://localhost:4317. Server hanya menerima sambungan dari komputer ini.
 
+## Aplikasi desktop (NiteMovie)
+
+Server yang sama bisa jalan di dalam jendela Electron, tanpa browser:
+
+```
+cd storyboard
+npm install     # sekali saja, ikut mengunduh Electron
+npm run desktop
+```
+
+- Electron 45.3.0, devDependency terpatok. Dipilih karena rilis stabil terbaru dari seri 45 yang sudah lebih dari dua minggu dirilis (10 November 2026).
+- Port tetap 4317 karena alamat kembali login Topview terdaftar ke port itu. Bila port sudah dipakai (misalnya `npm start` masih jalan), aplikasi menampilkan pesan lalu keluar, tidak pindah port diam-diam.
+- Data tetap di `storyboard/data`, atau di `STORYBOARD_DATA_DIR` bila diset.
+- Hanya satu jendela: membuka aplikasi lagi memunculkan jendela yang sudah ada. Menutup jendela menghentikan server.
+- Jendela hanya menampilkan halaman aplikasi. Login Topview, canvas, dan "Buka berkas asli" dibuka di browser bawaan; setelah login di browser, jendela aplikasi ikut berstatus terhubung.
+- Keamanan halaman: `contextIsolation` aktif, `nodeIntegration` mati, `sandbox` aktif, tanpa preload, semua permintaan izin (kamera, notifikasi, dan sejenisnya) ditolak.
+
+### Pasang di menu aplikasi
+
+Hanya di tingkat pengguna, tanpa sudo. Jalankan dari folder `storyboard` yang akan dipakai seterusnya, karena path-nya ditulis ke berkas menu:
+
+```
+mkdir -p ~/.local/share/applications
+sed "s|@STORYBOARD@|$PWD|g" desktop/nitemovie.desktop > ~/.local/share/applications/nitemovie.desktop
+update-desktop-database ~/.local/share/applications
+```
+
+Cari "NiteMovie" (atau "storyboard", "mv") di menu aplikasi. Kalau folder `storyboard` pindah, jalankan ulang perintah `sed` di atas dari folder barunya. Melepas dari menu: hapus `~/.local/share/applications/nitemovie.desktop`.
+
+Ikon memakai ikon tema `video-x-generic` sampai ada logo resmi.
+
 ## Proyek
 
 Halaman awal adalah menu proyek: daftar proyek (yang terakhir diubah di atas), form proyek baru, dan tombol hapus. Tiap proyek punya scene, gambar, canvas Topview, model, dan gaya visualnya sendiri.

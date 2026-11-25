@@ -239,12 +239,11 @@ async function handleApi(req, res, url) {
   // --- daftar proyek ---
   if (route === 'GET /projects') {
     const templates = Object.entries(store.TEMPLATES).map(([id, item]) => ({ id, label: item.label }));
+    // "claude" tidak punya build di TEMPLATES: scenenya dikirim UI dari draf survei (kontrak 4.3).
+    templates.push({ id: 'claude', label: 'Disusun Claude dari jawaban survei' });
     return ok({ projects: store.listProjects(), templates });
   }
-  if (route === 'POST /projects') {
-    const project = store.createProject({ title: body.title, template: body.template });
-    return ok({ projectId: project.id });
-  }
+  // POST /projects ditangani handleClaudeApi (perluasan kontrak 4.3).
   if (parts[0] === 'projects' && parts[1]) {
     const handled = await handleProjectApi({ method, parts: parts.slice(2), body, url, ok }, parts[1]);
     if (handled !== null) return handled;
