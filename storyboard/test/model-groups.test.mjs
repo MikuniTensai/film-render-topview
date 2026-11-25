@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OTHER, PINNED, groupModels, modelFamily } from '../public/js/model-groups.js';
+import { OTHER, PINNED, filterGroups, groupModels, matchesText, modelFamily } from '../public/js/model-groups.js';
 
 // 33 model gambar dengan urutan Topview, disalin dari mockup/2026-11-25-model-video/cek/kapabilitas.mjs
 // (capabilities hidup 2026-11-25). Seedream ada di posisi 28 sampai 32 (dari 0), seperti yang dicek Nisa.
@@ -118,4 +118,27 @@ test('keluarga video: pola khusus menang atas pola umum', () => {
   assert.equal(family('minimax-hailuo-2.3', 'MiniMax-Hailuo-2.3'), 'MiniMax');
   assert.equal(family('grok-imagine-video', 'Grok Video'), 'Grok');
   assert.equal(family('topview-t1', 'Topview T1'), 'Topview');
+});
+
+test('cari model: nama, versi, id, dan keluarga; kelompok atas ikut tersaring', () => {
+  const groups = groupModels(IMAGE, { pinned: ['seedream-5.5'] });
+  const found = (query) => filterGroups(groups, query).flatMap(ids);
+  assert.deepEqual(found('seedream'), ['seedream-5.5', 'seedream-5.0', 'seedream-5.0-pro', 'seedream-4.5', 'seedream-4.0']);
+  assert.deepEqual(found('seed'), found('seedream'));
+  assert.deepEqual(found('nano'), ['nano_banana_2.1', 'nano_banana_2', 'nano_banana_2_lite', 'nano_banana2', 'nano_banana']);
+  assert.deepEqual(found('NANO banana pro'), ['nano_banana2']);
+  assert.deepEqual(found('5.5'), ['seedream-5.5']);
+  assert.deepEqual(found('wan 2.7'), ['qwen-wan2.7-image', 'qwen-wan2.7-image-pro']);
+  assert.deepEqual(found('mid v8'), ['midjourney-v8.2', 'midjourney-v8.1']);
+  // judul kelompok tetap ada untuk hasil: Seedream 5.5 di kelompok atas, sisanya di Seedream
+  assert.deepEqual(labels(filterGroups(groups, 'seedream')), [PINNED, 'Seedream']);
+});
+
+test('cari model: kosong atau spasi mengembalikan semua, tanpa hasil mengembalikan daftar kosong', () => {
+  const groups = groupModels(IMAGE);
+  assert.equal(filterGroups(groups, ''), groups);
+  assert.equal(filterGroups(groups, '   '), groups);
+  assert.deepEqual(filterGroups(groups, 'sora'), []);
+  assert.ok(matchesText('Ikut proyek (GPT Image 2)', 'ikut'));
+  assert.ok(!matchesText('Ikut proyek (GPT Image 2)', 'ikut seedream'));
 });

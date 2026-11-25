@@ -19,7 +19,7 @@ import {
   useStore,
 } from './store.js';
 import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
-import { Frame, JobError, LockedModel, Rail, RailButton, ScenePicker, Versions, activeImage, isBusy, modelOptions } from './komponen.js';
+import { Frame, JobError, LockedModel, ModelPicker, Rail, RailButton, ScenePicker, Versions, activeImage, isBusy } from './komponen.js';
 import { Icon } from './icons.js';
 import { Estimate } from './settings-view.js';
 import { LogMini } from './log-view.js';
@@ -266,7 +266,7 @@ function PanelViewer({ scene, panel, index, ratio }) {
 
 function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, settings, connected, models }) {
   const projectModelName = modelName(settings.model) || 'belum dipilih';
-  const pinnedModels = useMemo(() => [panel.model, settings.model], [panel.id, models.list]); // beku, lihat modelOptions
+  const pinnedModels = useMemo(() => [panel.model, settings.model], [panel.id, models.list]); // beku, lihat ModelPicker
   const edit = (key) => (event) => editPanel(panel.id, { [key]: event.target.value });
   const ratioOptions = panel.aspectRatio && !ratios.includes(panel.aspectRatio) ? [panel.aspectRatio, ...ratios] : ratios;
   const titleInputId = `panel-title-input-${panel.id}`;
@@ -315,28 +315,30 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
       </label>
       ${models.list.length
         ? html`
-            <label class="field">
-              <span class="field-label">Model gambar</span>
-              <select
-                class="select"
+            <div class="field">
+              <label class="field-label" for=${`panel-model-${panel.id}`}>Model gambar</label>
+              <${ModelPicker}
+                id=${`panel-model-${panel.id}`}
+                label="Model gambar"
                 value=${panel.model || ''}
-                onChange=${(event) => editPanel(panel.id, { model: event.target.value || null })}
-              >
-                <option value="">Ikut proyek (${projectModelName})</option>
-                ${panel.model && !models.list.some((item) => item.model === panel.model)
-                  ? html`<option value=${panel.model}>${panel.model} (tidak ada di daftar Topview)</option>`
-                  : null}
-                ${modelOptions(models.list, {
-                  pinned: pinnedModels,
-                  label: (item) => `${item.displayName}${item.tasks?.image_edit ? '' : ' (hanya teks)'}`,
-                })}
-              </select>
-              <span class="field-hint">
-                Daftar dari Topview, ${models.list.length} model, dikelompokkan per keluarga. Model bertanda "hanya teks" tidak
-                menerima gambar aset sebagai acuan. Rasio, resolusi, dan kualitas tetap dari Pengaturan proyek, disesuaikan ke
-                pilihan model ini di dialog Generate.
+                onChange=${(value) => editPanel(panel.id, { model: value || null })}
+                list=${models.list}
+                pinned=${pinnedModels}
+                note=${(item) => (item.tasks?.image_edit ? '' : 'hanya teks')}
+                extras=${[
+                  { value: '', label: `Ikut proyek (${projectModelName})` },
+                  ...(panel.model && !models.list.some((item) => item.model === panel.model)
+                    ? [{ value: panel.model, label: `${panel.model} (tidak ada di daftar Topview)` }]
+                    : []),
+                ]}
+                describedBy=${`panel-model-${panel.id}-hint`}
+              />
+              <span id=${`panel-model-${panel.id}-hint`} class="field-hint">
+                Daftar dari Topview, ${models.list.length} model, dikelompokkan per keluarga. Ketik untuk mencari, mis. "seedream"
+                atau "5.5". Model bertanda "hanya teks" tidak menerima gambar aset sebagai acuan. Rasio, resolusi, dan kualitas
+                tetap dari Pengaturan proyek, disesuaikan ke pilihan model ini di dialog Generate.
               </span>
-            </label>
+            </div>
           `
         : html`<${LockedModel}
             id=${`panel-model-${panel.id}`}

@@ -1,6 +1,6 @@
 // Komponen yang dipakai lebih dari satu layar (kerangka, Scene, Galeri). Dipindah dari scene-view.js
 // tanpa ubah perilaku supaya jalur scene dan galeri tidak menyunting berkas yang sama.
-import { html, useState } from '/vendor/preact-htm.js';
+import { html, useEffect, useState } from '/vendor/preact-htm.js';
 import {
   addClip,
   addScene,
@@ -18,19 +18,140 @@ import {
 import { Elapsed, cssAspect, pad2 } from './ui.js';
 import { Icon } from './icons.js';
 import { ClaudeStart, ClaudeStatus } from './claude-view.js';
-import { groupModels } from './model-groups.js';
+import { filterGroups, groupModels, matchesText } from './model-groups.js';
 
 /**
- * Opsi <select> model gambar atau video, dikelompokkan per keluarga (lihat groupModels).
- * Pemanggil membekukan `pinned` dengan useMemo: kalau kelompok atas ikut berubah tiap pilihan,
- * panah atas/bawah di select tertutup meloncat karena opsi terpilih pindah tempat.
+ * Pemilih model gambar atau video: kotak cari dengan daftar (pola ARIA combobox + listbox), bukan <select>,
+ * karena popup <select> WebKitGTK di jendela Tauri terpotong untuk daftar 33+ model.
+ * Daftar dikelompokkan per keluarga (groupModels), ketikan menyaring nama, id, dan keluarga (filterGroups).
+ * `extras` ({ value, label }) tampil di atas daftar Topview, mis. "Ikut proyek". Label kolom ditulis pemanggil
+ * dengan <label for=${id}>, jangan membungkus komponen ini dengan <label>: klik opsi akan diteruskan ke input.
+ * Pemanggil membekukan `pinned` dengan useMemo supaya kelompok atas tidak pindah tempat sesudah memilih.
  */
-export function modelOptions(list, { pinned, isPreferred, label = (item) => item.displayName } = {}) {
-  return groupModels(list, { pinned, isPreferred }).map(
-    (group) => html`<optgroup key=${group.label} label=${group.label}>
-      ${group.items.map((item) => html`<option key=${item.model} value=${item.model}>${label(item)}</option>`)}
-    </optgroup>`,
-  );
+export function ModelPicker({ id, label, value, onChange, list, pinned, isPreferred, note = () => '', extras = [], disabled = false, describedBy }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(-1);
+
+  const sections = [];
+  const options = [];
+  const add = (option) => {
+    options.push(option);
+    return option;
+  };
+  const shownExtras = extras.filter((extra) => matchesText(extra.label, query));
+  if (shownExtras.length) sections.push({ label: null, options: shownExtras.map((extra) => add({ ...extra, note: '' })) });
+  for (const group of filterGroups(groupModels(list, { pinned, isPreferred }), query)) {
+    sections.push({
+      label: group.label,
+      options: group.items.map((item) => add({ value: item.model, label: item.displayName, note: note(item), model: item.model })),
+    });
+  }
+  const optionId = (index) => `${id}-opsi-${index}`;
+  const listId = `${id}-daftar`;
+
+  const extra = extras.find((item) => item.value === value);
+  const item = list.find((entry) => entry.model === value);
+  const shown = extra ? extra.label : item ? `${item.displayName}${note(item) ? ` (${note(item)})` : ''}` : value || '';
+
+  useEffect(() => {
+    if (open && active >= 0) document.getElementById(optionId(active))?.scrollIntoView({ block: 'nearest' });
+  }, [open, active, query]);
+
+  const show = () => {
+    setOpen(true);
+    setActive(options.findIndex((option) => option.value === value));
+  };
+  const close = () => {
+    setOpen(false);
+    setQuery('');
+    setActive(-1);
+  };
+  const choose = (option) => {
+    close();
+    if (option.value !== value) onChange(option.value);
+  };
+  const onKeyDown = (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!open) show();
+      else setActive(event.key === 'ArrowDown' ? Math.min(active + 1, options.length - 1) : Math.max(active - 1, 0));
+    } else if (event.key === 'Enter' && open) {
+      event.preventDefault();
+      if (options[active]) choose(options[active]);
+    } else if (event.key === 'Escape' && open) {
+      // Tanpa ini Escape juga menutup <dialog> di sekitarnya.
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    } else if (event.key === 'Tab') close();
+  };
+
+  let index = 0;
+  const renderOption = (option) => {
+    const at = index++;
+    return html`
+      <div
+        key=${option.value}
+        id=${optionId(at)}
+        role="option"
+        aria-selected=${option.value === value ? 'true' : 'false'}
+        class=${`model-picker-option${at === active ? ' is-active' : ''}`}
+        onClick=${() => choose(option)}
+      >
+        <span class="model-picker-name">${option.label}</span>
+        ${option.note ? html`<span class="model-picker-note">${option.note}</span>` : null}
+        ${option.model ? html`<span class="model-picker-id">${option.model}</span>` : null}
+      </div>
+    `;
+  };
+
+  return html`
+    <div class="model-picker">
+      <input
+        id=${id}
+        class="input model-picker-input"
+        type="text"
+        role="combobox"
+        autocomplete="off"
+        spellcheck="false"
+        aria-autocomplete="list"
+        aria-expanded=${open ? 'true' : 'false'}
+        aria-controls=${listId}
+        aria-activedescendant=${open && active >= 0 ? optionId(active) : null}
+        aria-describedby=${describedBy || null}
+        placeholder="Cari nama, versi, atau keluarga"
+        disabled=${disabled}
+        value=${open ? query : shown}
+        onFocus=${(event) => event.target.select()}
+        onClick=${() => open || show()}
+        onInput=${(event) => {
+          setQuery(event.target.value);
+          setOpen(true);
+          setActive(0);
+        }}
+        onKeyDown=${onKeyDown}
+        onBlur=${close}
+      />
+      <${Icon} name="caret-down" className="model-picker-caret" />
+      <div class="model-picker-pop" hidden=${!open} onMouseDown=${(event) => event.preventDefault()}>
+        <div id=${listId} role="listbox" aria-label=${label}>
+          ${sections.map((section, at) =>
+            section.label
+              ? html`<div key=${section.label} role="group" aria-labelledby=${`${id}-kelompok-${at}`}>
+                  <div id=${`${id}-kelompok-${at}`} class="model-picker-group label-caps" role="presentation">${section.label}</div>
+                  ${section.options.map(renderOption)}
+                </div>`
+              : section.options.map(renderOption),
+          )}
+        </div>
+        ${options.length ? null : html`<p class="model-picker-empty" aria-hidden="true">Tidak ada model yang cocok</p>`}
+      </div>
+      <span class="visually-hidden" role="status">
+        ${open && query.trim() ? (options.length ? `${options.length} pilihan cocok` : 'Tidak ada model yang cocok') : ''}
+      </span>
+    </div>
+  `;
 }
 
 /**
@@ -49,7 +170,7 @@ export function LockedModel({ id, label, value, connected, hasCanvas, status, er
   return html`
     <div class="field">
       <label class="field-label" for=${id}>${label}</label>
-      <select id=${id} class="select" disabled aria-describedby=${`${id}-hint`}><option>${value}</option></select>
+      <${ModelPicker} id=${id} label=${label} value="" extras=${[{ value: '', label: value }]} list=${[]} disabled describedBy=${`${id}-hint`} />
       <span id=${`${id}-hint`} class="field-hint" role=${loading ? 'status' : null}>${reason}</span>
       ${!connected || !hasCanvas
         ? html`<a class="link-target" href=${projectHref('pengaturan')}>Buka Pengaturan</a>`

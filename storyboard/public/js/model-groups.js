@@ -73,3 +73,22 @@ export function groupModels(list, { pinned = [], isPreferred = (item) => item.pr
     .map(([label, items]) => ({ label, items: items.sort(newerFirst) }));
   return top.length ? [{ label: PINNED, items: top }, ...groups] : groups;
 }
+
+const words = (text) => text.toLowerCase().replace(/[-_]+/g, ' ');
+
+/** Cocok bila tiap kata di `query` ada di `text`, tanpa beda huruf besar, - dan _. */
+export function matchesText(text, query) {
+  const haystack = words(text);
+  return words(query).split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
+}
+
+/** Pencarian model memakai nama tampilan, id, dan nama keluarga ("nano" menemukan "Nano Banana Pro" = nano_banana2). */
+export const matchesModel = (item, query) => matchesText(`${item.displayName || ''} ${item.model} ${modelFamily(item)}`, query);
+
+/** Hasil groupModels yang disaring `query`; kelompok tanpa isi dibuang, urutan tetap. */
+export function filterGroups(groups, query) {
+  if (!query.trim()) return groups;
+  return groups
+    .map((group) => ({ ...group, items: group.items.filter((item) => matchesModel(item, query)) }))
+    .filter((group) => group.items.length);
+}
