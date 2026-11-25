@@ -49,7 +49,11 @@ function GenerateDialog({ panelIds }) {
     setWithout((list) => (list.includes(panelId) ? list.filter((id) => id !== panelId) : [...list, panelId]));
 
   const ready = plan ? plan.items.filter((item) => !item.problems.length) : [];
-  const enough = plan ? plan.balance >= plan.total : false;
+  // Panel Codex dibuat di PC ini tanpa kredit, jadi saldo hanya dihitung untuk panel Topview.
+  const credited = ready.filter((item) => item.engine !== 'codex');
+  const codexCount = ready.length - credited.length;
+  const hasTopview = plan ? plan.items.some((item) => item.engine !== 'codex') : false;
+  const enough = plan ? !credited.length || plan.balance >= plan.total : false;
   const notes = plan ? [...new Set(plan.items.flatMap((item) => item.notes))] : [];
 
   const send = async () => {
@@ -88,10 +92,18 @@ function GenerateDialog({ panelIds }) {
       ${!plan && !error ? html`<p class="meta" role="status">Menghitung biaya di Topview…</p>` : null}
       ${plan
         ? html`
-            <p class="prose">
-              Gambar dibuat di canvas <strong>${plan.canvasName || 'terpilih'}</strong> lalu disalin ke
-              aplikasi ini. Kredit terpotong begitu dikirim dan tidak bisa dibatalkan.
-            </p>
+            ${hasTopview
+              ? html`<p class="prose">
+                  Gambar dibuat di canvas <strong>${plan.canvasName || 'terpilih'}</strong> lalu disalin ke
+                  aplikasi ini. Kredit terpotong begitu dikirim dan tidak bisa dibatalkan.
+                </p>`
+              : null}
+            ${plan.items.some((item) => item.engine === 'codex')
+              ? html`<p class="prose" data-testid="codex-notice">
+                  Panel bermodel Codex dibuat Codex di PC ini. Yang terpakai <strong>jatah Codex akunmu</strong>, bukan
+                  kredit Topview. Satu gambar bisa makan beberapa menit; selama itu Codex bisa dihentikan dari panelnya.
+                </p>`
+              : null}
             <ul class="plan-list">
               ${plan.items.map(
                 (item) => html`
@@ -100,6 +112,8 @@ function GenerateDialog({ panelIds }) {
                       <strong>${item.sceneTitle} / ${item.panelTitle}</strong>
                       ${item.problems.length
                         ? null
+                        : item.engine === 'codex'
+                        ? html`<span>jatah Codex</span>`
                         : html`<span class="numeric">${formatCredit(item.estimate)} kredit</span>`}
                     </div>
                     ${item.problems.map((problem) => html`<p class="plan-problem">Dilewati: ${problem}</p>`)}
@@ -136,10 +150,11 @@ function GenerateDialog({ panelIds }) {
               )}
             </ul>
             ${notes.map((note) => html`<p class="message">${note}</p>`)}
-            <${CreditNotice} items=${ready} total=${plan.total} balance=${plan.balance} />
-            <div class="totals">
+            <${CreditNotice} items=${credited} total=${plan.total} balance=${plan.balance} />
+            ${credited.length
+              ? html`<div class="totals">
               <div class="totals-row">
-                <span>Perkiraan biaya ${ready.length} gambar</span>
+                <span>Perkiraan biaya ${credited.length} gambar${codexCount ? ` Topview (${codexCount} gambar Codex tanpa kredit)` : ''}</span>
                 <strong>${formatCredit(plan.total)} kredit</strong>
               </div>
               <div class="totals-row">
@@ -150,7 +165,8 @@ function GenerateDialog({ panelIds }) {
                 <span>Perkiraan sisa</span>
                 <strong>${formatCredit(plan.balance - plan.total)} kredit</strong>
               </div>
-            </div>
+            </div>`
+              : null}
             ${ready.length && !enough
               ? html`<p class="message message-error" role="alert">
                   Saldo tidak cukup. Kurangi jumlah panel atau isi kredit di Topview.

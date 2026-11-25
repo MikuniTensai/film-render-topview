@@ -651,6 +651,16 @@ export function addPanelImage(panelId, image) {
   return panel;
 }
 
+/** Gambar panel buatan Codex yang sudah diunggah ke canvas sebagai frame klip: node disimpan supaya tidak diunggah ulang. */
+export function setPanelImageNode(panelId, imageId, { canvasId, nodeId }) {
+  const { project, panel } = locatePanel(panelId);
+  const image = panel.images.find((item) => item.id === imageId);
+  if (!image) throw new NotFoundError('Gambar');
+  Object.assign(image, { canvasId, nodeId });
+  save(project);
+  emitPanel(project, panel);
+}
+
 // ---------- Draf tulisan Claude ----------
 // Draf terpisah dari isian scene. Hanya applyDrafts yang menulis ke isian scene.
 

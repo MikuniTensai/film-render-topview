@@ -11,6 +11,7 @@ import * as topview from './topview.mjs';
 import { estimateRequest, planClip, planFingerprint, videoPlanStillValid } from './clip-plan.mjs';
 import { cardSize, findFreeSlot } from './plan.mjs';
 import { logCharge } from './generate.mjs';
+import { placeCodexFrames } from './codex-image.mjs';
 
 // Video jauh lebih lama dari gambar; nilai ini milik kontrak-video.md bagian 6.
 const POLL_TIMEOUT = 30 * 60_000;
@@ -60,13 +61,15 @@ async function readNodes(project, clips) {
   return topview.getNodeMedia(project.settings.canvasId, [...ids]);
 }
 
-async function planAll(projectId, clipIds, { refresh = false } = {}) {
+async function planAll(projectId, clipIds, { refresh = false, uploadCodex = false } = {}) {
   const project = getProject(projectId);
   checkClipIds(projectId, clipIds);
   if (!topview.isConnected()) throw new topview.NotConnectedError();
   const canvasId = requireCanvas(project);
   const capabilities = await topview.getVideoCapabilities(canvasId, { refresh });
   const clips = clipIds.map((id) => findClip(projectId, id));
+  // Pratinjau tidak menulis ke canvas; frame Codex baru diunggah saat klip benar-benar dikirim.
+  if (uploadCodex) await placeCodexFrames(project, clips);
   const nodes = await readNodes(project, clips);
   const plans = clips.map(({ scene, clip }) => planClip({ project, scene, clip, capabilities, nodes }));
   return { project, canvasId, capabilities, plans };
@@ -136,13 +139,21 @@ export async function enqueueClips(projectId, clipIds, previewId) {
   if (!preview || preview.projectId !== projectId || Date.now() - preview.at > PREVIEW_TTL) {
     throw stale('Pratinjau biaya sudah kedaluwarsa. Buka dialog generate lagi.');
   }
-  const { canvasId, capabilities, plans } = await planAll(projectId, clipIds);
+  let { canvasId, capabilities, plans } = await planAll(projectId, clipIds);
   const sameList = clipIds.length === preview.clipIds.length && clipIds.every((id) => preview.clipIds.includes(id));
   if (!sameList) throw stale('Daftar klip berbeda dengan pratinjau terakhir. Buka dialog generate lagi.');
   const changed = plans.find(
     (plan) => plan.problems.length || preview.fingerprints.get(plan.clipId) !== planFingerprint(plan, capabilities.capabilityVersion),
   );
   if (changed) throw stale(`${changed.sceneTitle} / ${changed.clipTitle}: rencana berubah sejak pratinjau. Buka dialog generate lagi; tidak ada kredit terpakai.`);
+  if (plans.some((plan) => plan.inputs.some((input) => input.source.kind === 'codex_upload'))) {
+    // Rencana sudah sama dengan yang dikonfirmasi; sekarang baru frame Codex ditaruh di canvas (nodeId disimpan, tidak diunggah ulang).
+    ({ canvasId, capabilities, plans } = await planAll(projectId, clipIds, { uploadCodex: true }));
+    const blocked = plans.find((plan) => plan.problems.length || plan.inputs.some((input) => input.source.kind !== 'canvas_node'));
+    if (blocked) {
+      throw stale(`${blocked.sceneTitle} / ${blocked.clipTitle}: ${blocked.problems[0] || 'frame Codex belum ada di canvas'}. Buka dialog generate lagi; tidak ada kredit terpakai.`);
+    }
+  }
   previews.delete(previewId);
 
   const total = plans.reduce((sum, plan) => sum + preview.estimates.get(plan.clipId).credits, 0);

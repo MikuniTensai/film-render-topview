@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OTHER, PINNED, filterGroups, groupModels, matchesText, modelFamily } from '../public/js/model-groups.js';
+import { CODEX_LABEL, OTHER, PINNED, filterGroups, groupModels, matchesText, modelFamily, panelModelExtras } from '../public/js/model-groups.js';
 
 // 33 model gambar dengan urutan Topview, disalin dari mockup/2026-11-25-model-video/cek/kapabilitas.mjs
 // (capabilities hidup 2026-11-25). Seedream ada di posisi 28 sampai 32 (dari 0), seperti yang dicek Nisa.
@@ -141,4 +141,17 @@ test('cari model: kosong atau spasi mengembalikan semua, tanpa hasil mengembalik
   assert.deepEqual(filterGroups(groups, 'sora'), []);
   assert.ok(matchesText('Ikut proyek (GPT Image 2)', 'ikut'));
   assert.ok(!matchesText('Ikut proyek (GPT Image 2)', 'ikut seedream'));
+});
+
+test('panelModelExtras: Codex selalu bisa dipilih, juga sebelum daftar Topview termuat', () => {
+  const project = 'Ikut proyek (GPT Image 2)';
+  const base = [{ value: '', label: project }, { value: 'codex', label: CODEX_LABEL }];
+  assert.deepEqual(panelModelExtras(null, [], project), base);
+  assert.deepEqual(panelModelExtras('codex', [], project), base);
+  // Daftar belum termuat: model panel tetap tampil dengan namanya.
+  assert.deepEqual(panelModelExtras('seedream-5.5', [], project, () => 'Seedream 5.5'), [...base, { value: 'seedream-5.5', label: 'Seedream 5.5' }]);
+  // Daftar termuat: model yang ada di daftar tidak diulang, yang hilang ditandai.
+  const list = [{ model: 'seedream-5.5', displayName: 'Seedream 5.5' }];
+  assert.deepEqual(panelModelExtras('seedream-5.5', list, project), base);
+  assert.deepEqual(panelModelExtras('lama-1', list, project), [...base, { value: 'lama-1', label: 'lama-1 (tidak ada di daftar Topview)' }]);
 });

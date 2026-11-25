@@ -156,9 +156,10 @@ export function ModelPicker({ id, label, value, onChange, list, pinned, isPrefer
 
 /**
  * Pemilih model yang terkunci selama daftar Topview belum ada: tetap menunjukkan model yang akan dipakai
- * dan apa yang harus dilakukan supaya semua model bisa dipilih.
+ * dan apa yang harus dilakukan supaya semua model bisa dipilih. Dengan `extras` dan `onChange`, pilihan
+ * yang tidak butuh daftar Topview (Codex) tetap bisa dipilih; `selected` adalah nilai yang terpilih.
  */
-export function LockedModel({ id, label, value, connected, hasCanvas, status, error, onRetry }) {
+export function LockedModel({ id, label, value, connected, hasCanvas, status, error, onRetry, extras = null, selected = '', onChange }) {
   let reason;
   if (!connected) reason = 'Hubungkan Topview di Pengaturan untuk memilih model lain.';
   else if (!hasCanvas) reason = 'Pilih canvas Topview di Pengaturan untuk melihat semua model.';
@@ -170,7 +171,16 @@ export function LockedModel({ id, label, value, connected, hasCanvas, status, er
   return html`
     <div class="field">
       <label class="field-label" for=${id}>${label}</label>
-      <${ModelPicker} id=${id} label=${label} value="" extras=${[{ value: '', label: value }]} list=${[]} disabled describedBy=${`${id}-hint`} />
+      <${ModelPicker}
+        id=${id}
+        label=${label}
+        value=${extras ? selected : ''}
+        extras=${extras || [{ value: '', label: value }]}
+        list=${[]}
+        disabled=${!extras}
+        onChange=${onChange}
+        describedBy=${`${id}-hint`}
+      />
       <span id=${`${id}-hint`} class="field-hint" role=${loading ? 'status' : null}>${reason}</span>
       ${!connected || !hasCanvas
         ? html`<a class="link-target" href=${projectHref('pengaturan')}>Buka Pengaturan</a>`
@@ -352,6 +362,7 @@ export function ScenePicker({ scenes, selectedId }) {
 }
 
 function jobText(job) {
+  if (job.engine === 'codex') return job.status === 'queued' ? 'Antre, menunggu giliran Codex.' : 'Sedang dibuat Codex di PC ini.';
   if (job.status === 'queued') return 'Antre, menunggu giliran dikirim.';
   if (job.status === 'submitting') return 'Mengirim ke Topview…';
   if (job.status === 'downloading') return 'Gambar jadi. Menyalin ke aplikasi…';
@@ -363,6 +374,7 @@ const FAILED_STAGE = {
   generate: 'Topview gagal membuat gambar.',
   poll: 'Status gambar tidak bisa dipantau.',
   download: 'Gambar sudah jadi di Topview, tapi gagal disalin ke aplikasi.',
+  codex: 'Codex gagal membuat gambar.',
 };
 
 /**
@@ -387,9 +399,9 @@ export function Frame({ scene, panel, ratio, image = activeImage(panel), onOpen 
           ${job.startedAt && job.status !== 'queued'
             ? html`<span class="meta">Berjalan <${Elapsed} since=${job.startedAt} /></span>`
             : null}
-          ${job.status === 'queued'
+          ${job.status === 'queued' || job.engine === 'codex'
             ? html`<button type="button" class="button" onClick=${() => attempt(() => cancelQueued(panel.id))}>
-                Batalkan antrean
+                ${job.status === 'queued' ? 'Batalkan antrean' : 'Hentikan Codex'}
               </button>`
             : null}
         </div>

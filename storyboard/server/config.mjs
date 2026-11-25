@@ -60,3 +60,7 @@ export const FALLBACK_IMAGE_SETTINGS = { model: 'gpt-image-2', resolution: '1K',
 
 // Batas waktu satu panggilan `claude -p` (keputusan Ay no. 15: 3 menit).
 export const CLAUDE_TIMEOUT_MS = Number(process.env.STORYBOARD_CLAUDE_TIMEOUT_MS || 180_000);
+
+// Batas waktu satu `codex exec` untuk gambar panel. Uji nyata 25 Nov 2026: satu panggilan image_gen
+// sekitar 114 detik (uji-codex/2026-11-25-intro/hasil/CATATAN.md), jadi 5 menit memberi ruang.
+export const CODEX_TIMEOUT_MS = Number(process.env.STORYBOARD_CODEX_TIMEOUT_MS || 300_000);

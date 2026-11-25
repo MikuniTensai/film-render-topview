@@ -26,6 +26,24 @@ const FAMILIES = [
 ];
 export const OTHER = 'Lainnya';
 export const PINNED = 'Sedang dipakai dan bawaan Topview';
+// Model panel "codex": gambar dibuat Codex CLI di PC ini (server/codex-image.mjs), bukan Topview.
+export const CODEX_MODEL = 'codex';
+export const CODEX_LABEL = 'Codex di PC ini (tanpa kredit)';
+
+/**
+ * Pilihan tetap di pemilih model panel, di atas daftar Topview. Codex selalu ada karena tidak butuh Topview.
+ * Model panel yang tidak ada di daftar (atau daftar belum termuat) tetap tampil supaya pilihannya tidak hilang.
+ */
+export function panelModelExtras(model, list, projectLabel, nameOf = (id) => id) {
+  const extras = [
+    { value: '', label: projectLabel },
+    { value: CODEX_MODEL, label: CODEX_LABEL },
+  ];
+  if (model && model !== CODEX_MODEL && !list.some((item) => item.model === model)) {
+    extras.push({ value: model, label: list.length ? `${model} (tidak ada di daftar Topview)` : nameOf(model) });
+  }
+  return extras;
+}
 
 export function modelFamily(item) {
   const text = `${item.model} ${item.displayName || ''}`.toLowerCase();

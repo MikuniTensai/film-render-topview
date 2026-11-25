@@ -45,7 +45,7 @@ export function claudeError(code, { detail = null, raw = null } = {}) {
   };
 }
 
-function isExecutable(file) {
+export function isExecutable(file) {
   try {
     fs.accessSync(file, fs.constants.X_OK);
     return fs.statSync(file).isFile();
@@ -78,8 +78,8 @@ function childEnv() {
   return env;
 }
 
-/** Menjalankan satu proses tanpa shell. Selalu resolve, tidak pernah reject. */
-function runProcess(bin, args, { input = '', timeoutMs, signal, cwd }) {
+/** Menjalankan satu proses tanpa shell. Selalu resolve, tidak pernah reject. Dipakai juga codex-runner.mjs. */
+export function runProcess(bin, args, { input = '', timeoutMs, signal, cwd, env = childEnv() }) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -91,7 +91,7 @@ function runProcess(bin, args, { input = '', timeoutMs, signal, cwd }) {
 
     let child;
     try {
-      child = spawn(bin, args, { cwd, env: childEnv(), shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(bin, args, { cwd, env, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (err) {
       resolve({ spawnError: err });
       return;
