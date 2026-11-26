@@ -59,6 +59,23 @@
 .pita-gel svg { position: relative; display: block; width: 100%; height: 100%; fill: currentColor; }
 .pita-kepala { position: absolute; inset-block: 0; width: 2px; margin-inline-start: -1px; background: var(--color-text); pointer-events: none; }
 
+/* ---------- Langkah 01: dua sisi, lirik utuh dan isian per bagian (keputusan Ay no. 45) ---------- */
+
+/* Lebar diukur dari pulau, bukan layar: kolom tengah menyempit lagi di 1240px saat kolom kanan mendapat tempat sendiri. */
+.lirik-pulau { container: lirik-pulau / inline-size; }
+.lirik-dua { display: grid; gap: var(--space-3); min-width: 0; }
+.lirik-utuh, .lirik-sisi { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.lirik-utuh-teks { flex: none; height: 16rem; }
+/* Selagi teks kiri menunggu keputusan, sisi per bagian hanya pratinjau: warna isian nonaktif (.input[disabled]). */
+.lirik-sisi[inert], .lirik-sisi[inert] .input, .lirik-sisi[inert] .button { color: var(--color-text-secondary); }
+@container lirik-pulau (min-width: 40rem) {
+  .lirik-dua { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  /* Kotak teks menempel dan setinggi layar selagi sisi per bagian digulir, supaya dua sisi terlihat bersama.
+     7rem: topbar, jarak kerangka, dan jarak tempel di atas dan bawahnya. */
+  .lirik-utuh { position: sticky; top: var(--space-2); height: calc(100dvh - 7rem); min-height: 16rem; }
+  .lirik-utuh-teks { flex: 1 1 0; height: auto; min-height: 6rem; resize: none; }
+}
+
 /* ---------- Langkah 01: lirik per bagian dan per baris ---------- */
 
 /* Lembar lirik seperti di berkas konsep: penyanyi di kiri, baris di kanan. */

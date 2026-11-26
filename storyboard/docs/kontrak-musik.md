@@ -21,6 +21,7 @@
 | MU6 | waktu bagian, rentang scene (potongan MU7 butir 1), lirik dan penyanyi turunan, centang lip sync | berlaku (bagian 9); waktu bagian dari scene memakai rentang scene (Ay no. 35) |
 | MU4, MU7, MU8, MU12 | generate musik, masalah rentang dan potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 11 masih usulan |
 | Lirik Claude dan perkiraan waktu | tulis ulang lirik dengan Claude (4.6), skema v9 dan perkiraan waktu per bagian (bagian 12). Permintaan Ay 26 Nov: "generate lyrik ulang dan rekomendasi detiknya sampai menitnya" | berlaku, jalur `jalur/musik-2` |
+| Lirik utuh | langkah Lirik dua sisi: satu kotak teks seluruh lirik dan isian per bagian, sinkron dua arah (4.7). Keputusan Ay no. 45 | berlaku di klien, jalur `jalur/lirik-utuh`; server dan skema tidak berubah |
 
 ## Keputusan MQ6 sampai MQ10
 
@@ -206,6 +207,46 @@ Pagi datang, ikat sepatu
 - Layar: perbandingan per bagian ("sekarang" dan "tulisan Claude"), daftar bagian sekarang yang tidak ada di draf, lalu
   "Buang draf" atau "Ganti dengan tulisan Claude". Seluruh draf dipakai sekaligus; pilih per bagian (catatan mockup 2p)
   belum ada.
+
+### 4.7 Lirik utuh (keputusan no. 45)
+
+Langkah Lirik punya dua sisi yang selalu sama: kotak "Lirik utuh" (satu teks) dan isian per bagian dengan penyanyi. Hanya
+klien (`public/js/musik.js`: `plainLyrics`, `sectionsFromText`, `sectionExtras`, `lostNotice`); simpan tetap lewat
+`PUT /music/lyrics`. Tanpa rute, field, atau versi skema baru.
+
+Format teks, sama dengan lirik terkirim tanpa penanda penyanyi (4.4):
+
+```
+[Intro]
+B! P! A! (hey!)
+
+[Verse 1]
+Pagi datang, ikat sepatu
+```
+
+- Judul bagian: satu baris yang seluruhnya berupa satu kurung siku. Kurung siku di tengah kalimat (`Angkat [tangan] ke
+  atas`) tetap baris lirik. Batasnya: baris lirik yang seluruhnya `[...]` terbaca sebagai judul.
+- Baris kosong dan spasi di tepi baris dibuang; baris kosong tidak memisahkan bagian. Baris sebelum judul pertama masuk
+  ke bagian bernama `Bagian 1`. Penyanyi tidak tertulis di teks.
+- Dari teks ke bagian, yang tidak tertulis (`id`, `singers`, `voiceAssetId`, `fromSceneId`) diambil dari lirik sekarang:
+  1. Bagian berjudul sama; bila judulnya kembar, yang barisnya paling banyak sama, seri menurut urutan.
+  2. Bagian yang judulnya diganti: bagian lama yang belum terpakai dan paling banyak barisnya sama, asal paling sedikit
+     separuh baris (dari yang lebih panjang di antara keduanya) sama. Bagian tanpa baris yang diganti namanya dianggap baru.
+  3. Bagian lain baru: tanpa id, `singers: []`.
+  4. Baris di bagian yang cocok: teks yang sama dulu, lalu baris sisanya berurutan (baris yang disunting memakai id dan
+     penyanyi baris lama). Baris lain baru: tanpa id, `singers: null`. Baris yang pindah ke bagian baru tidak membawa
+     penyanyinya.
+- Bar ubahan (`timing.bars`) dan rentang scene ikut `id` bagian dan `fromSceneId`, jadi bertahan selama bagiannya cocok.
+- Ditahan: bila teks membuang bagian yang punya penyanyi (bagian atau baris), `voiceAssetId`, `fromSceneId`, atau bar
+  ubahan, layar menampilkan hasilnya sebagai pratinjau, menyebut bagian dan apa yang ikut terhapus, dan **tidak mengirim
+  `PUT`** sampai Ay memilih "Simpan tanpa bagian itu" atau "Urungkan". Selama ditahan teks tetap dicocokkan ke lirik
+  sebelum ditahan (judul yang rusak sebentar lalu diperbaiki kembali persis), sisi per bagian dan "Ganti dengan tulisan
+  Claude" tidak bisa dipakai, dan "Kunci lirik" mati. Pratinjau hanya ada di layar: meninggalkan langkah Lirik
+  membuangnya. Bagian tanpa hal-hal itu dihapus dari teks tanpa ditahan.
+- `lyricsProblem` juga menahan kiriman untuk batas 4.1 yang hanya bisa terlampaui dari teks: judul di atas 60 karakter,
+  lebih dari 80 baris per bagian, lebih dari 60 bagian.
+- Lirik terkunci: kotak teks baca saja (bisa diseleksi dan disalin). Lirik kosong: kotak teks tetap ada, sisi per bagian
+  menawarkan "Ambil dari lirik scene".
 
 ### 4.5 Aset dihapus
 

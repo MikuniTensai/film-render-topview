@@ -45,13 +45,16 @@ import {
   formatSec,
   isStale,
   lineSingers,
+  lostNotice,
   lyricsCounts,
   lyricsProblem,
   peaks,
   plainLyrics,
   ribu,
   sameSingersAsPrevious,
+  sectionExtras,
   sectionMeta,
+  sectionsFromText,
   singerNames,
   singersForSection,
   stepNotes,
@@ -161,9 +164,25 @@ function BelumTersedia({ head, step }) {
 
 // ---------- Langkah 01: Lirik ----------
 
+/**
+ * Ketikan kotak Lirik utuh diurai terhadap lirik sekarang (kontrak 4.7). `lost`: bagian yang hilang dari ketikan dan
+ * membawa hal yang tidak tertulis di teks. Selama `lost` berisi, ketikan itu ditahan dan tidak disimpan.
+ */
+function readTyped(text, sections, bars) {
+  const { sections: next, removed } = sectionsFromText(text, sections);
+  return { sections: next, lost: removed.filter((section) => sectionExtras(section, bars).length) };
+}
+
 function LirikStep({ head }) {
   const { project, music, compiled, musicModels } = useStore();
-  const { lyrics, tracks } = music.data;
+  const { lyrics: saved, tracks } = music.data;
+  const bars = music.data.timing?.bars;
+  // Ketikan kotak Lirik utuh selama kotak dipakai; null = kotak mengikuti lirik. Dipegang layar, bukan store: ketikan
+  // yang ditahan hanya pratinjau di semua pulau langkah ini, dan hilang sendiri bila langkah ini ditinggalkan.
+  const [text, setText] = useState(null);
+  const typed = text === null ? null : readTyped(text, saved.sections, bars);
+  const lyrics = typed ? { ...saved, sections: typed.sections } : saved;
+  const lost = typed ? typed.lost : [];
   useEffect(() => {
     if (musicModels.status === 'idle') loadMusicModels();
     if (compiled.status === 'idle') refreshCompiled();
@@ -172,22 +191,20 @@ function LirikStep({ head }) {
     <div class="zones musik-zones musik-urut">
       <div class="zone-main musik-main">
         ${head}
-        ${lyrics.sections.length || lyrics.lockedAt
-          ? html`<${LirikPulau} project=${project} lyrics=${lyrics} />`
-          : html`<${LirikKosong} />`}
+        <${LirikPulau} project=${project} lyrics=${lyrics} utuh=${{ text, setText, lost, bars, saved: saved.sections }} />
       </div>
       <div class="zone-side musik-side">
-        <${LirikStatus} lyrics=${lyrics} tracks=${tracks} compiled=${compiled} models=${musicModels} />
-        ${lyrics.sections.length ? html`<${PerkiraanWaktu} music=${music.data} />` : null}
+        <${LirikStatus} lyrics=${lyrics} tracks=${tracks} compiled=${compiled} models=${musicModels} held=${lost.length > 0} />
+        ${lyrics.sections.length ? html`<${PerkiraanWaktu} music=${typed ? { ...music.data, lyrics } : music.data} />` : null}
         <${PenyanyiSuara} project=${project} sections=${lyrics.sections} />
       </div>
     </div>
   `;
 }
 
-// R5 butir 1: draf dari lirik scene dilihat dulu, baru disimpan bila Ay memakainya.
-function LirikKosong() {
-  const [draft, setDraft] = useState(null);
+// R5 butir 1: draf dari lirik scene dilihat dulu, baru disimpan bila Ay memakainya. Mengisi sisi per bagian selama
+// lirik kosong; `draft` dipegang LirikPulau karena tombol Claude disembunyikan selagi draf scene ditinjau.
+function LirikKosong({ draft, setDraft }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const take = async () => {
@@ -204,56 +221,130 @@ function LirikKosong() {
     setBusy(true);
     try {
       await saveLyrics(draft);
+      setDraft(null);
     } catch (err) {
       setError(err.message);
       setBusy(false);
     }
   };
   return html`
-    <section class="island urut-1" aria-labelledby="lirik-kosong">
-      <div class="island-head"><span class="slate">Langkah 01</span><h2 id="lirik-kosong" class="viewer-title">Lirik lagu</h2></div>
-      ${error ? html`<p class="message message-error" role="alert">${error}</p>` : null}
-      ${draft === null ? html`<${LirikClaude} locked=${false} sections=${[]} />` : null}
-      ${draft === null
+    ${error ? html`<p class="message message-error" role="alert">${error}</p>` : null}
+    ${draft === null
+      ? html`
+          <div class="empty">
+            <span class="slate">Lirik masih kosong</span>
+            <p class="prose">
+              Lirik lagu ditulis per bagian, satu bagian untuk satu scene, dan tiap baris punya penyanyi. Tempel atau ketik
+              lirik di kotak Lirik utuh, atau mulai dari lirik yang sudah ada di tab Scene: aplikasi menyusunnya jadi draf
+              yang kamu periksa dulu sebelum disimpan.
+            </p>
+            <button type="button" class="button" disabled=${busy} onClick=${take}>${busy ? 'Menyusun draf…' : 'Ambil dari lirik scene'}</button>
+          </div>
+        `
+      : draft.length
         ? html`
-            <div class="empty">
-              <span class="slate">Lirik masih kosong</span>
-              <p class="prose">
-                Lirik lagu ditulis per bagian, satu bagian untuk satu scene, dan tiap baris punya penyanyi. Mulailah dari lirik
-                yang sudah ada di tab Scene: aplikasi menyusunnya jadi draf yang kamu periksa dulu sebelum disimpan.
-              </p>
-              <button type="button" class="button" disabled=${busy} onClick=${take}>${busy ? 'Menyusun draf…' : 'Ambil dari lirik scene'}</button>
+            <p class="prose">
+              Draf dari ${draft.length} scene yang berlirik. Penyanyi tiap baris masih kosong dan diisi sesudah lirik disimpan.
+              Lirik scene di tab Scene tidak diubah.
+            </p>
+            <pre class="plan-prompt lirik-kirim" tabindex="0" aria-label="Draf lirik dari scene">${plainLyrics(draft)}</pre>
+            <div class="button-row">
+              <button type="button" class="button" disabled=${busy} onClick=${() => setDraft(null)}>Batal</button>
+              <button type="button" class="button" disabled=${busy} onClick=${use}>Simpan sebagai lirik lagu</button>
             </div>
           `
-        : draft.length
-          ? html`
-              <p class="prose">
-                Draf dari ${draft.length} scene yang berlirik. Penyanyi tiap baris masih kosong dan diisi sesudah lirik disimpan.
-                Lirik scene di tab Scene tidak diubah.
-              </p>
-              <pre class="plan-prompt lirik-kirim" tabindex="0" aria-label="Draf lirik dari scene">${plainLyrics(draft)}</pre>
-              <div class="button-row">
-                <button type="button" class="button" disabled=${busy} onClick=${() => setDraft(null)}>Batal</button>
-                <button type="button" class="button" disabled=${busy} onClick=${use}>Simpan sebagai lirik lagu</button>
-              </div>
-            `
-          : html`
-              <div class="empty">
-                <span class="slate">Belum ada lirik scene</span>
-                <p class="prose">Belum ada scene yang isian liriknya terisi. Tulis lirik bagian di tab Scene dulu, lalu kembali ke sini.</p>
-                <a class="button" href=${projectHref('scene')}>Buka tab Scene</a>
-              </div>
-            `}
-    </section>
+        : html`
+            <div class="empty">
+              <span class="slate">Belum ada lirik scene</span>
+              <p class="prose">Belum ada scene yang isian liriknya terisi. Tulis lirik bagian di tab Scene dulu, lalu kembali ke sini.</p>
+              <a class="button" href=${projectHref('scene')}>Buka tab Scene</a>
+            </div>
+          `}
   `;
 }
 
-function LirikPulau({ project, lyrics }) {
+// Kotak "Lirik utuh" (keputusan Ay no. 45, kontrak 4.7): seluruh lirik sebagai satu teks yang selalu sama dengan
+// isian per bagian, supaya mudah disalin keluar dan ditempel masuk. `lyrics` adalah yang tampil (ketikan yang sudah
+// diurai), `saved` bagian lirik di store.
+function LirikUtuh({ lyrics, text, setText, lost, bars, saved }) {
+  const locked = Boolean(lyrics.lockedAt);
+  const hold = lost.length > 0;
+  const box = useRef(null);
+  const problem = lyricsProblem(lyrics.sections);
+  // Lirik dikunci dari tempat lain selagi kotak dipakai: ketikan dilepas, kotak menampilkan lirik terkunci.
+  useEffect(() => {
+    if (locked) setText(null);
+  }, [locked]);
+
+  // Isi kotak selama dipakai adalah ketikan apa adanya, bukan turunan lirik: balasan simpan dan event server boleh
+  // mengganti lirik di store tanpa menulis ulang kotak dan memindahkan kursor.
+  const onInput = (value) => {
+    setText(value);
+    const next = readTyped(value, saved, bars);
+    if (!next.lost.length) editLyrics(next.sections, lyricsProblem(next.sections));
+  };
+  const release = () => {
+    setText(null);
+    box.current.focus();
+  };
+  const keep = () => {
+    editLyrics(lyrics.sections, problem);
+    release();
+  };
+
+  return html`
+    <div class="lirik-utuh">
+      <label class="field-label" for="lirik-utuh">Lirik utuh</label>
+      <textarea
+        ref=${box}
+        id="lirik-utuh"
+        class="textarea lirik-utuh-teks"
+        autocomplete="off"
+        spellcheck="false"
+        readonly=${locked}
+        value=${text ?? plainLyrics(saved)}
+        placeholder=${'[Verse 1]\nBaris pertama\nBaris kedua'}
+        aria-invalid=${problem ? 'true' : null}
+        aria-describedby=${problem ? 'lirik-utuh-galat lirik-utuh-ket' : 'lirik-utuh-ket'}
+        onInput=${(event) => onInput(event.target.value)}
+        onBlur=${() => hold || setText(null)}
+      ></textarea>
+      ${hold
+        ? html`
+            <div class="message" role="alert">
+              <p>${lostNotice(lost, bars)} Perubahan dari teks ini belum disimpan.</p>
+              <div class="button-row job-actions">
+                <button type="button" class="button" onClick=${release}>Urungkan</button>
+                <button type="button" class="button button-danger" onClick=${keep}>Simpan tanpa bagian itu</button>
+              </div>
+            </div>
+          `
+        : null}
+      ${problem
+        ? html`
+            <span id="lirik-utuh-galat" class="field-hint status-error">
+              ${problem.si === null ? '' : `Bagian ${problem.si + 1}${problem.li === null ? '' : `, baris ${problem.li + 1}`}: `}${problem.text}
+            </span>
+          `
+        : null}
+      <span id="lirik-utuh-ket" class="field-hint">
+        ${locked
+          ? 'Lirik terkunci, jadi teks ini hanya bisa dibaca dan disalin.'
+          : 'Seluruh lirik sebagai satu teks, untuk disalin atau ditempel. Judul bagian ditulis dalam kurung siku di baris sendiri, misalnya [Verse 1]. Penyanyi diatur di daftar per bagian.'}
+      </span>
+    </div>
+  `;
+}
+
+function LirikPulau({ project, lyrics, utuh }) {
   const { music } = useStore();
   const times = estimateTimes({ ...music.data, lyrics });
   const characters = charactersOf(project);
   const locked = Boolean(lyrics.lockedAt);
   const { sections } = lyrics;
+  const empty = !sections.length && !locked;
+  const held = utuh.lost.length > 0;
+  const [sceneDraft, setSceneDraft] = useState(null);
   const [openLine, setOpenLine] = useState(null); // "si-li"
   const [focusId, setFocusId] = useState(null);
   // Di HP hanya bagian pertama terbuka (mockup v2, uji alur 360); nilainya dipakai saat details pertama digambar saja.
@@ -264,6 +355,10 @@ function LirikPulau({ project, lyrics }) {
     if (focusId) document.getElementById(focusId)?.focus();
     setFocusId(null);
   }, [focusId]);
+  // Draf scene yang sedang ditinjau tidak berlaku lagi begitu lirik terisi dari jalan lain (kotak Lirik utuh, Claude).
+  useEffect(() => {
+    if (!empty) setSceneDraft(null);
+  }, [empty]);
 
   const change = (si, section) => {
     const next = sections.map((item, i) => (i === si ? section : item));
@@ -294,18 +389,13 @@ function LirikPulau({ project, lyrics }) {
     setFocusId(`lirik-${si}-${Math.max(0, li - 1)}`);
   };
 
-  return html`
-    <section class="island urut-1" aria-labelledby="lirik-judul">
-      <div class="island-head">
-        <span class="slate">Langkah 01</span>
-        <h2 id="lirik-judul" class="viewer-title">Lirik lagu</h2>
-        <span class="meta">${locked ? 'Terkunci, baca saja' : 'Draf, bisa disunting'}</span>
-      </div>
-      <${LirikClaude} locked=${locked} sections=${sections} />
+  const perBagian = () =>
+    html`
+      <h3 class="field-label">Per bagian dan penyanyi</h3>
       <p class="meta">
         ${locked
           ? 'Ini lirik yang dipakai membuat lagu dan menentukan siapa menyanyi di tiap scene. Buka kuncinya di Status lirik bila perlu menyunting.'
-          : 'Satu bagian lirik untuk satu scene. Tiap baris punya penyanyi: tekan nama di kiri baris untuk menggantinya, menambah baris, atau menghapusnya.'}
+          : 'Satu bagian lirik untuk satu scene. Tiap baris punya penyanyi: tekan nama penyanyi di barisnya untuk menggantinya, menambah baris, atau menghapusnya.'}
       </p>
       <div class="lirik-bagian-list">
         ${sections.map(
@@ -349,6 +439,22 @@ function LirikPulau({ project, lyrics }) {
             </details>
           `,
         )}
+      </div>
+    `;
+
+  return html`
+    <section class="island urut-1 lirik-pulau" aria-labelledby="lirik-judul">
+      <div class="island-head">
+        <span class="slate">Langkah 01</span>
+        <h2 id="lirik-judul" class="viewer-title">Lirik lagu</h2>
+        <span class="meta">${locked ? 'Terkunci, baca saja' : empty ? 'Masih kosong' : 'Draf, bisa disunting'}</span>
+      </div>
+      ${empty && sceneDraft !== null ? null : html`<${LirikClaude} locked=${locked} sections=${sections} held=${held} />`}
+      <div class="lirik-dua">
+        <${LirikUtuh} lyrics=${lyrics} text=${utuh.text} setText=${utuh.setText} lost=${utuh.lost} bars=${utuh.bars} saved=${utuh.saved} />
+        <div class="lirik-sisi" inert=${held}>
+          ${empty ? html`<${LirikKosong} draft=${sceneDraft} setDraft=${setSceneDraft} />` : perBagian()}
+        </div>
       </div>
     </section>
   `;
@@ -429,7 +535,7 @@ function BarisSunting({ section, line, si, li, characters, open, problem, onOpen
   `;
 }
 
-function LirikStatus({ lyrics, tracks, compiled, models }) {
+function LirikStatus({ lyrics, tracks, compiled, models, held }) {
   const [askUnlock, setAskUnlock] = useState(false);
   const [busy, setBusy] = useState(false);
   const [focusId, setFocusId] = useState(null);
@@ -471,7 +577,15 @@ function LirikStatus({ lyrics, tracks, compiled, models }) {
   } else if (locked) {
     actions = html`<div class="button-row"><button id="lirik-buka" type="button" class="button lebar-hp" disabled=${busy} onClick=${unlock}>Buka kunci untuk menyunting</button></div>`;
   } else {
-    const why = !counts.lines ? 'Isi lirik dulu.' : problem ? 'Perbaiki baris yang belum tersimpan dulu.' : overAll ? 'Lirik melebihi batas semua model.' : '';
+    const why = held
+      ? 'Putuskan dulu perubahan di kotak Lirik utuh.'
+      : !counts.lines
+        ? 'Isi lirik dulu.'
+        : problem
+          ? 'Perbaiki lirik yang belum tersimpan dulu.'
+          : overAll
+            ? 'Lirik melebihi batas semua model.'
+            : '';
     actions = html`
       <div class="button-row">
         <button id="lirik-kunci" type="button" class="button lebar-hp" disabled=${busy || Boolean(why)} onClick=${() => run(true)}>Kunci lirik</button>
@@ -579,7 +693,7 @@ function sectionText(section, characters) {
  * Tombol, status, dan tinjauan draf seluruh lirik. Draf hanya ada di job; lirik tersimpan berubah lewat
  * "Ganti dengan tulisan Claude" (PUT music/lyrics, yang menolak lirik terkunci dengan 409).
  */
-function LirikClaude({ locked, sections }) {
+function LirikClaude({ locked, sections, held }) {
   const { project, claudeSeen } = useStore();
   const job = musicLyricsJob(project.id);
   const characters = charactersOf(project);
@@ -667,14 +781,16 @@ function LirikClaude({ locked, sections }) {
         <p class="meta">
           ${locked
             ? 'Lirik sedang terkunci. Buka kunci di Status lirik dulu untuk memakai draf ini.'
-            : sections.length
+            : held
+              ? 'Putuskan dulu perubahan di kotak Lirik utuh untuk memakai draf ini.'
+              : sections.length
               ? 'Menerapkan mengganti seluruh lirik dan penyanyinya. Aplikasi tidak menyimpan teks lamanya.'
               : 'Lirik masih kosong sampai kamu memakai draf ini.'}
         </p>
         ${problemBlock}
         <div class="button-row">
           <button type="button" class="button" disabled=${busy} onClick=${close}>Buang draf</button>
-          <button type="button" class="button" disabled=${busy || locked} onClick=${use}>
+          <button type="button" class="button" disabled=${busy || locked || held} onClick=${use}>
             ${busy ? 'Menyimpan…' : 'Ganti dengan tulisan Claude'}
           </button>
         </div>

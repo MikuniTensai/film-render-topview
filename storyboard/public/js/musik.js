@@ -3,6 +3,10 @@
 
 export const SEMUA = 'semua';
 export const LINE_MAX = 300;
+// Batas server (LYRICS_LIMITS di store.mjs). Dari teks utuh ketiganya bisa terlampaui, jadi dicek sebelum dikirim.
+export const LABEL_MAX = 60;
+export const SECTIONS_MAX = 60;
+export const SECTION_LINES_MAX = 80;
 export const VOICE_DESCRIPTION_MAX = 300;
 
 export const STEPS = [
@@ -30,9 +34,103 @@ export function singerNames(ids, characters) {
   return characters.filter((asset) => ids.includes(asset.id)).map((asset) => asset.name).join(', ');
 }
 
-/** Lirik tanpa penanda penyanyi, bentuknya sama dengan kompilasi server saat penanda mati (kontrak 4.4). */
+/**
+ * Lirik tanpa penanda penyanyi, bentuknya sama dengan kompilasi server saat penanda mati (kontrak 4.4). Ini juga isi
+ * kotak "Lirik utuh" (kontrak 4.7); kebalikannya `sectionsFromText`.
+ */
 export const plainLyrics = (sections) =>
   sections.map((section) => [`[${section.label}]`, ...section.lines.map((line) => line.text)].join('\n')).join('\n\n');
+
+// ---------- Lirik utuh: seluruh lirik sebagai satu teks (kontrak 4.7, keputusan Ay no. 45) ----------
+
+const UNTITLED = 'Bagian 1';
+
+/** Teks utuh menjadi `{ label, lines: [teks] }` berurutan. Baris kosong dilewati, spasi di tepi baris dibuang. */
+function parseLyricsText(text) {
+  const parsed = [];
+  for (const raw of text.split(/\r\n?|\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    // Judul hanya bila seluruh baris berupa satu kurung siku: "Angkat [tangan] ke atas" tetap baris lirik.
+    const title = /^\[([^\[\]]+)\]$/.exec(line)?.[1].replace(/\s+/g, ' ').trim();
+    if (title) {
+      parsed.push({ label: title, lines: [] });
+      continue;
+    }
+    if (!parsed.length) parsed.push({ label: UNTITLED, lines: [] });
+    parsed.at(-1).lines.push(line);
+  }
+  return parsed;
+}
+
+const sharedLines = (texts, section) => {
+  const old = new Set(section.lines.map((line) => line.text.trim()));
+  return texts.filter((text) => old.has(text)).length;
+};
+
+/** Baris memakai id dan penyanyi baris lama: yang teksnya sama dulu, lalu sisanya berurutan (baris yang disunting). */
+function matchLines(texts, oldLines) {
+  const free = [...oldLines];
+  const same = texts.map((text) => {
+    const at = free.findIndex((line) => line.text.trim() === text);
+    return at < 0 ? null : free.splice(at, 1)[0];
+  });
+  return texts.map((text, i) => ({ ...(same[i] || free.shift() || { singers: null }), text }));
+}
+
+/**
+ * Bagian dari teks utuh. Yang tidak tertulis di teks (id, penyanyi, suara acuan, scene asal) diambil dari `previous`:
+ * bagian dicocokkan lewat judul, lalu lewat isi untuk bagian yang judulnya diganti. `removed`: bagian `previous` yang
+ * tidak ada lagi di teks, supaya layar bisa menyebut apa yang hilang sebelum menyimpan.
+ */
+export function sectionsFromText(text, previous = []) {
+  const parsed = parseLyricsText(text);
+  const free = new Set(previous);
+  // Dari bagian lama yang belum dipakai dan lolos `fits`: yang barisnya paling banyak sama, seri = yang paling atas.
+  const take = (lines, fits) => {
+    let best = null;
+    let most = -1;
+    for (const section of free) {
+      const shared = sharedLines(lines, section);
+      if (shared > most && fits(section, shared)) [best, most] = [section, shared];
+    }
+    if (best) free.delete(best);
+    return best;
+  };
+  const matched = parsed.map((item) => take(item.lines, (section) => section.label === item.label));
+  parsed.forEach((item, i) => {
+    // Ganti nama: paling sedikit separuh baris harus sama, supaya lirik baru yang kebetulan memuat satu baris lama
+    // ("Oh oh oh") tidak mewarisi penyanyi bagian lain.
+    matched[i] ??= take(item.lines, (section, shared) => shared > 0 && shared * 2 >= Math.max(item.lines.length, section.lines.length));
+  });
+  const sections = parsed.map((item, i) => ({
+    ...(matched[i] || { singers: [], voiceAssetId: null, fromSceneId: null }),
+    label: item.label,
+    lines: matchLines(item.lines, matched[i]?.lines || []),
+  }));
+  return { sections, removed: previous.filter((section) => free.has(section)) };
+}
+
+/**
+ * Yang ikut hilang bila bagian ini dihapus dan tidak tertulis di teks utuh. Kosong berarti seluruh isinya ada di teks,
+ * jadi menghapusnya dari teks tidak perlu ditahan.
+ */
+export function sectionExtras(section, bars = {}) {
+  return [
+    section.singers.length || section.lines.some((line) => line.singers) ? 'penyanyi' : '',
+    section.voiceAssetId ? 'suara acuan' : '',
+    section.fromSceneId ? 'kaitan dengan scene' : '',
+    section.id && bars[section.id] ? 'jumlah bar' : '',
+  ].filter(Boolean);
+}
+
+/** Kalimat peringatan untuk bagian ber-`sectionExtras` yang hilang dari teks utuh: bagian mana dan apa yang ikut terhapus. */
+export function lostNotice(lost, bars = {}) {
+  const extras = [...new Set(lost.flatMap((section) => sectionExtras(section, bars)))];
+  const labels = lost.map((section) => section.label).join(', ');
+  const which = lost.length === 1 ? `Bagian ${labels} tidak ada lagi di teks ini.` : `${lost.length} bagian tidak ada lagi di teks ini: ${labels}.`;
+  return `${which} Bila disimpan, ${new Intl.ListFormat('id', { type: 'conjunction' }).format(extras)} bagian itu ikut terhapus.`;
+}
 
 /** Hitungan untuk Status lirik. `noSinger`: label bagian yang punya baris tanpa penyanyi, tanpa duplikat. */
 export function lyricsCounts(sections) {
@@ -48,11 +146,15 @@ export function lyricsCounts(sections) {
 }
 
 /**
- * Baris pertama yang belum bisa disimpan server (teks 1 sampai 300 karakter, satu baris), atau null.
- * Lirik baru dikirim bila semua baris sah, supaya baris kosong yang baru ditambah tidak ditolak 400 saat diketik.
+ * Hal pertama yang belum bisa disimpan server, atau null: baris (teks 1 sampai 300 karakter, satu baris), judul bagian,
+ * jumlah baris per bagian, atau jumlah bagian. `si` dan `li` null bila masalahnya bukan di satu bagian atau satu baris.
+ * Lirik baru dikirim bila semuanya sah, supaya baris kosong yang baru ditambah tidak ditolak 400 saat diketik.
  */
 export function lyricsProblem(sections) {
+  if (sections.length > SECTIONS_MAX) return { si: null, li: null, text: `Lirik dengan lebih dari ${SECTIONS_MAX} bagian belum tersimpan.` };
   for (const [si, section] of sections.entries()) {
+    if (section.label.length > LABEL_MAX) return { si, li: null, text: `Judul bagian lebih dari ${LABEL_MAX} karakter belum tersimpan.` };
+    if (section.lines.length > SECTION_LINES_MAX) return { si, li: null, text: `Bagian dengan lebih dari ${SECTION_LINES_MAX} baris belum tersimpan.` };
     for (const [li, line] of section.lines.entries()) {
       const text = line.text.trim();
       if (!text) return { si, li, text: 'Baris kosong belum tersimpan. Isi atau hapus baris ini.' };
