@@ -1834,9 +1834,14 @@ export function GenerateAssets({ item, onChanged }) {
         const canMount = issue && ['not-mounted', 'no-primary', 'no-faces', 'outfit-not-mounted', 'outfit-no-primary'].includes(issue.code) && !item.withoutReferences;
         // Hanya detail wajah yang ikut dikirim; sisanya dibuang server karena batas acuan.
         const faces = sent.has(entry.id) && asset ? faceImagesOf(asset).slice(0, faceCount.get(entry.id)) : [];
+        // Yang dikirim adalah gambar setelan, bukan foto utama, jadi gambar kecilnya ikut setelan.
+        const outfitId = item.references?.find((ref) => ref.assetId === entry.id)?.outfitId;
+        const outfitImage = outfitId && asset ? activeOutfitImage(asset.outfits?.find((outfit) => outfit.id === outfitId)) : null;
         return html`
           <li key=${entry.id}>
-            ${asset ? html`<${AssetThumb} asset=${asset} />` : html`<span class="panel-asset-thumb"></span>`}
+            ${outfitImage
+              ? html`<span class="panel-asset-thumb"><span class="setelan-thumb"><img src=${assetImageUrl(outfitImage)} alt="" loading="lazy" /></span></span>`
+              : asset ? html`<${AssetThumb} asset=${asset} />` : html`<span class="panel-asset-thumb"></span>`}
             <span class="ref-send-text">
               <strong>${entry.name}</strong>
               ${issue && !item.withoutReferences
