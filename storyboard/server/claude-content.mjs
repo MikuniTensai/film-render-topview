@@ -441,9 +441,11 @@ export function musicLyricsSchema(project) {
   const section = {
     type: 'object',
     additionalProperties: false,
-    required: ['label', 'sceneId', 'singers', 'lines'],
+    required: ['label', 'sectionId', 'sceneId', 'singers', 'lines'],
     properties: {
       label: text(LYRICS_LIMITS.label, 1),
+      // Penunjuk bagian asal: bagian tanpa scene tetap bisa dipasangkan ke id lamanya (keputusan Ay no. 46).
+      sectionId: { type: 'string', enum: ['', ...project.music.lyrics.sections.map((item) => item.id)] },
       sceneId: { type: 'string', enum: ['', ...project.scenes.map((scene) => scene.id)] },
       singers,
       lines: { type: 'array', maxItems: LYRICS_LIMITS.lines, items: line },
@@ -468,14 +470,28 @@ export function musicLyricsPrompt(project, instruction) {
     `Lirik scene: ${orEmpty(scene.lyrics)}`,
   ]);
   const { sections } = project.music.lyrics;
+  const sceneOf = (section) => (project.scenes.some((scene) => scene.id === section.fromSceneId) ? section.fromSceneId : null);
   const current = sections.flatMap((section) => [
-    `[${section.label}] sceneId ${section.fromSceneId || '(tanpa scene)'}, penyanyi bagian: ${nameOf(section.singers)}`,
+    `[${section.label}] sectionId ${section.id}, sceneId ${sceneOf(section) || '"" (tanpa scene)'}, penyanyi bagian: ${nameOf(section.singers)}`,
     ...section.lines.map((line) => `${nameOf(line.singers ?? section.singers)}: ${line.text}`),
   ]);
+  // Lirik yang sudah ada direvisi per bagian, berapa pun jumlah scene-nya (keputusan Ay no. 46).
+  const structure = sections.length
+    ? [
+        `Tulis ulang lirik lagu MV ini sebagai revisi atas Lirik lagu sekarang (${sections.length} bagian), per bagian, dalam bentuk JSON sesuai schema.`,
+        `- Setiap bagian Lirik lagu sekarang wajib muncul tepat satu kali di jawaban, ditulis ulang menurut arahan tambahan. Urutan dan label tetap kecuali arahan tambahan meminta lain. Jangan membuang atau menggabung bagian, walau jumlah scene lebih sedikit dari jumlah bagian.`,
+        '- sectionId diisi sectionId bagian asal. sceneId diisi sceneId bagian itu seperti tertulis, atau "" bila bagian itu tanpa scene.',
+        '- Scene yang belum punya bagian di Lirik lagu sekarang boleh mendapat bagian baru: sectionId "", sceneId id scene itu, label dari judul scene, di urutan yang pas.',
+        '- Isi baris boleh berubah mengikuti arahan tambahan, termasuk tema dan makna lagu. Yang dipertahankan adalah bagiannya, bukan kata-katanya.',
+        '- Bagian yang diulang dalam lagu (misalnya Chorus, Chorus 2, Final Chorus; Pre-Chorus dan Pre-Chorus 2) tetap bagian terpisah.',
+      ]
+    : [
+        'Tulis seluruh lirik lagu MV ini, per bagian, dalam bentuk JSON sesuai schema.',
+        '- Satu bagian untuk satu scene, urut seperti daftar scene. sceneId diisi id scene bagian itu; label dari judul scene. Bagian yang tidak punya scene: sceneId "". sectionId selalu "".',
+        '- Bagian yang diulang dalam lagu (misalnya Chorus, Chorus 2, Final Chorus; Pre-Chorus dan Pre-Chorus 2) tetap bagian terpisah sesuai scene-nya.',
+      ];
   return [
-    'Tulis ulang seluruh lirik lagu MV ini, per bagian, dalam bentuk JSON sesuai schema.',
-    '- Satu bagian untuk satu scene, urut seperti daftar scene. sceneId diisi id scene bagian itu; label dari judul scene. Bagian yang tidak punya scene: sceneId "".',
-    '- Bagian yang diulang dalam lagu (misalnya Chorus, Chorus 2, Final Chorus; Pre-Chorus dan Pre-Chorus 2) tetap bagian terpisah sesuai scene-nya.',
+    ...structure,
     '  Jaga pengulangannya konsisten: hook dan chorus yang diulang memakai kata yang sama, kecuali perubahan yang memang ada di bahan atau diminta arahan tambahan.',
     `- Satu baris lirik per isian text, maksimal ${LYRICS_LIMITS.line} karakter. Tanpa penanda [ ], tanpa nama penyanyi, dan tanpa nomor baris di dalam text. label tanpa kurung siku.`,
     '- Bahasa lirik mengikuti lirik sekarang atau bahan. Kata yang tertulis di bahan dipakai sebagai kata biasa.',

@@ -80,6 +80,7 @@ test('draf lirik hanya di job.result: id dan suara acuan bagian dari scene yang 
     sections: [
       {
         label: 'Intro [baru]',
+        sectionId: '',
         sceneId: scenes[0].id,
         singers: ['semua', afris.id],
         lines: [
@@ -87,7 +88,7 @@ test('draf lirik hanya di job.result: id dan suara acuan bagian dari scene yang 
           { text: 'Level up, let us go', singers: [kay.id, kay.id] },
         ],
       },
-      { label: 'Jembatan', sceneId: '', singers: [], lines: [] },
+      { label: 'Jembatan', sectionId: '', sceneId: '', singers: [], lines: [] },
     ],
   };
   process.env.FAKE_CLAUDE_OUTPUT = JSON.stringify(output);
@@ -115,11 +116,12 @@ test('draf lirik hanya di job.result: id dan suara acuan bagian dari scene yang 
   const call = fakeCalls(logFile).at(-1);
   assert.match(call.stdin, new RegExp(`--- Scene 01 \\(sceneId ${scenes[0].id}\\) ---`));
   assert.match(call.stdin, new RegExp(`- ${afris.id}: Afris\\. Leader, main vocal\\. Suara: suara tinggi`));
-  assert.match(call.stdin, /\[Intro\] sceneId sc_[0-9a-f]{12}, penyanyi bagian: semua\nsemua: /);
-  assert.match(call.stdin, new RegExp(`\\[${saved.sections[1].label}\\] sceneId sc_[0-9a-f]{12}, penyanyi bagian: Kay\\nKay: `));
+  assert.match(call.stdin, new RegExp(`\\[Intro\\] sectionId ${saved.sections[0].id}, sceneId sc_[0-9a-f]{12}, penyanyi bagian: semua\\nsemua: `));
+  assert.match(call.stdin, new RegExp(`\\[${saved.sections[1].label}\\] sectionId ${saved.sections[1].id}, sceneId sc_[0-9a-f]{12}, penyanyi bagian: Kay\\nKay: `));
   assert.match(call.stdin, /Arahan tambahan:\nChorus lebih pendek/);
   assert.match(call.stdin, /Jaga pengulangannya konsisten/);
-  assert.match(call.stdin, /tetap bagian terpisah sesuai scene-nya/);
+  // Lirik sudah ada, jadi prompt meminta revisi semua bagian, bukan satu bagian per scene (keputusan Ay no. 46).
+  assert.match(call.stdin, /tetap bagian terpisah\./);
   const schema = JSON.parse(call.argv[call.argv.indexOf('--json-schema') + 1]);
   const section = schema.properties.sections.items;
   assert.deepEqual(section.properties.singers.items.enum, ['semua', afris.id, kay.id]);
@@ -147,7 +149,7 @@ test('lirik terkunci: Claude tidak dipanggil (409), PUT draf juga 409; buka kunc
 });
 
 test('jawaban di luar schema (penyanyi bukan Karakter proyek) gagal invalid-output, lirik tidak berubah; arahan terlalu panjang 400', async () => {
-  process.env.FAKE_CLAUDE_OUTPUT = JSON.stringify({ sections: [{ label: 'Intro', sceneId: '', singers: ['as_000000000000'], lines: [] }] });
+  process.env.FAKE_CLAUDE_OUTPUT = JSON.stringify({ sections: [{ label: 'Intro', sectionId: '', sceneId: '', singers: ['as_000000000000'], lines: [] }] });
   const job = await waitJob((await write()).data.job.id);
   assert.equal(job.status, 'failed');
   assert.equal(job.error.code, 'invalid-output');

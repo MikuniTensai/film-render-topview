@@ -191,20 +191,34 @@ Pagi datang, ikat sepatu
   `POST /api/claude/jobs/<id>/cancel`. Tidak memotong kredit Topview.
 - Lirik terkunci: **409** `lyrics-locked` sebelum Claude dipanggil. Proyek tidak ada: 404.
 - Bahan: nama proyek, jenis video, cerita dan lirik/naskah brief, style lagu (`draft.styles`), Karakter (id, nama,
-  deskripsi, deskripsi suara), tiap scene (id, judul, konsep, lirik scene), lirik lagu sekarang dengan penyanyi per baris,
-  dan arahan. Claude diminta satu bagian per scene, bagian yang diulang (Chorus, Chorus 2, Final Chorus, Pre-Chorus 2)
-  tetap terpisah dengan pengulangan yang konsisten, dan pembagian vokal dipertahankan kecuali arahan meminta lain.
-- Schema keluaran: `sections[]` (1 sampai 60) `{ label, sceneId, singers, lines[] }`, `lines[]` (maks 80)
-  `{ text (1 sampai 300), singers }`. `sceneId` dibatasi enum id scene proyek atau `""`; `singers` dibatasi enum id
-  Karakter proyek dan `"semua"`. Jawaban di luar schema: job gagal `invalid-output`.
+  deskripsi, deskripsi suara), tiap scene (id, judul, konsep, lirik scene), lirik lagu sekarang (tiap bagian dengan id,
+  `sceneId` bila scene-nya masih ada atau `""`, dan penyanyi per baris), dan arahan. Bagian yang diulang (Chorus,
+  Chorus 2, Final Chorus, Pre-Chorus 2) tetap terpisah dengan pengulangan yang konsisten, dan pembagian vokal dipertahankan
+  kecuali arahan meminta lain.
+- Struktur draf (keputusan Ay no. 46, 26 Nov, menggantikan aturan lama "satu bagian untuk satu scene" untuk lirik yang
+  sudah ada):
+  - Lirik sekarang tidak kosong: tulis lirik adalah revisi. Setiap bagian sekarang wajib muncul tepat sekali di draf,
+    ditulis ulang menurut arahan, urutan dan label tetap kecuali arahan meminta lain, berapa pun jumlah scene. Isi baris
+    boleh berubah mengikuti arahan (termasuk tema dan makna lagu). Bagian yang scene-nya masih ada tetap memakai
+    `sceneId` itu, yang lain `""`. Scene yang belum punya bagian boleh mendapat bagian baru (`sectionId ""`).
+  - Lirik sekarang kosong: satu bagian per scene, urut seperti daftar scene (aturan lama).
+  - Sebab perubahan: proyek Ay tinggal 2 scene dengan 12 bagian lirik; aturan lama membuat Claude menulis 2 bagian dan
+    10 bagian lain hilang dari draf.
+- Schema keluaran: `sections[]` (1 sampai 60) `{ label, sectionId, sceneId, singers, lines[] }`, `lines[]` (maks 80)
+  `{ text (1 sampai 300), singers }`. `sectionId` (penunjuk bagian asal) dibatasi enum id bagian lirik sekarang atau
+  `""`; `sceneId` dibatasi enum id scene proyek atau `""`; `singers` dibatasi enum id Karakter proyek dan `"semua"`.
+  Jawaban di luar schema: job gagal `invalid-output`.
 - Hasil hanya di `job.result.sections`, dalam bentuk badan `PUT /music/lyrics`. **Tidak ada yang tersimpan** sampai layar
   mengirimnya lewat `PUT /music/lyrics` (tombol "Ganti dengan tulisan Claude"), yang tetap menolak lirik terkunci (409) dan
   memvalidasi ulang semua aturan 4.1.
-- Perapian di server: bagian yang `sceneId`-nya sama dengan bagian tersimpan memakai `id` dan `voiceAssetId` bagian itu
-  (waktu bagian, rentang, dan bar tetap menempel); label tanpa kurung siku dan spasi ganda; baris baru di teks jadi spasi;
+- Perapian di server: bagian draf dipasangkan ke bagian tersimpan lewat `sectionId` (untuk seluruh draf lebih dulu),
+  lalu `sceneId`, lalu label yang sama; tiap bagian tersimpan dipasangkan paling banyak sekali, `sectionId` yang sudah
+  tidak ada di lirik tersimpan diabaikan. Pasangan memberi `id` dan `voiceAssetId` bagian itu (waktu bagian, rentang, dan
+  bar tetap menempel; penyanyi dan teks mengikuti draf); label tanpa kurung siku dan spasi ganda; baris baru di teks jadi spasi;
   `"semua"` yang digabung id lain menjadi `["semua"]` saja; id ganda dibuang; `singers` baris `[]` menjadi `null` (ikut
   bagian).
-- Layar: perbandingan per bagian ("sekarang" dan "tulisan Claude"), daftar bagian sekarang yang tidak ada di draf, lalu
+- Layar: perbandingan per bagian ("sekarang" dan "tulisan Claude", dipasangkan lewat `id`, jadi bagian tanpa scene ikut
+  berpasangan), daftar bagian sekarang yang tidak ada di draf (kosong bila semua bagian ada), lalu
   "Buang draf" atau "Ganti dengan tulisan Claude". Seluruh draf dipakai sekaligus; pilih per bagian (catatan mockup 2p)
   belum ada.
 

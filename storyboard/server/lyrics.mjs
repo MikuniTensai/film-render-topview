@@ -31,20 +31,35 @@ export function sectionsFromScenes(scenes) {
 }
 
 /**
- * Draf lirik dari Claude ke bentuk badan PUT music/lyrics (kontrak bagian 4.6). Bagian yang scene-nya sama dengan bagian
- * tersimpan memakai id dan suara acuan bagian itu, supaya waktu bagian, rentang, dan bar tetap menempel. Label dan
- * teks dirapikan seperti sectionsFromScenes; aturan lain tetap dicek PUT saat Ay memakai draf.
+ * Draf lirik dari Claude ke bentuk badan PUT music/lyrics (kontrak bagian 4.6). Bagian draf dipasangkan ke bagian
+ * tersimpan lewat `sectionId`, lalu `sceneId`, lalu label yang sama; pasangannya memberi id dan suara acuan, supaya waktu
+ * bagian, rentang, dan bar tetap menempel. Tiap bagian tersimpan dipasangkan paling banyak sekali, dan `sectionId` yang
+ * tidak ada di lirik tersimpan diabaikan. Label dan teks dirapikan seperti sectionsFromScenes; aturan lain tetap dicek
+ * PUT saat Ay memakai draf.
  */
 export function sectionsFromClaude(drafted, current) {
   const used = new Set();
   const singers = (ids) => (ids.includes(ALL_SINGERS) ? [ALL_SINGERS] : [...new Set(ids)]);
+  const cleanLabel = (label) => label.replace(/[\[\]\s]+/g, ' ').trim();
+  const free = (test) => current.find((section) => !used.has(section.id) && test(section));
+  // sectionId dipasangkan dulu untuk seluruh draf, supaya bagian baru di depan tidak merebut pasangan lewat scene.
+  const byId = drafted.map((item) => {
+    const match = item.sectionId ? free((section) => section.id === item.sectionId) : null;
+    if (match) used.add(match.id);
+    return match;
+  });
   return drafted.map((item, index) => {
     const fromSceneId = item.sceneId || null;
-    const match = fromSceneId ? current.find((section) => section.fromSceneId === fromSceneId && !used.has(section.id)) : null;
+    const label = cleanLabel(item.label);
+    const match =
+      byId[index] ||
+      (fromSceneId && free((section) => section.fromSceneId === fromSceneId)) ||
+      (label && free((section) => section.label === label)) ||
+      null;
     if (match) used.add(match.id);
     return {
       ...(match ? { id: match.id } : {}),
-      label: item.label.replace(/[\[\]\s]+/g, ' ').trim() || match?.label || `Bagian ${index + 1}`,
+      label: label || match?.label || `Bagian ${index + 1}`,
       singers: singers(item.singers),
       voiceAssetId: match?.voiceAssetId ?? null,
       fromSceneId,
