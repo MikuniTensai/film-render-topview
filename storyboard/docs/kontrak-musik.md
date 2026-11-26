@@ -20,6 +20,7 @@
 | MU11 | suara acuan Karakter: deskripsi, izin, rekaman | berlaku (bagian 8) |
 | MU6 | waktu bagian, rentang scene (potongan MU7 butir 1), lirik dan penyanyi turunan, centang lip sync | berlaku (bagian 9); waktu bagian dari scene memakai rentang scene (Ay no. 35) |
 | MU4, MU7, MU8, MU12 | generate musik, masalah rentang dan potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 11 masih usulan |
+| Lirik Claude dan perkiraan waktu | tulis ulang lirik dengan Claude (4.6), skema v9 dan perkiraan waktu per bagian (bagian 12). Permintaan Ay 26 Nov: "generate lyrik ulang dan rekomendasi detiknya sampai menitnya" | berlaku, jalur `jalur/musik-2` |
 
 ## Keputusan MQ6 sampai MQ10
 
@@ -178,6 +179,34 @@ Pagi datang, ikat sepatu
 - `problems` (tiap butir menahan kirim): lirik kosong; lirik belum dikunci; `chars` di atas `limit`; batas model tidak
   terbaca (Topview belum terhubung atau model tanpa `maxLyricsLength`). Teks tidak pernah dipotong.
 
+### 4.6 Tulis lirik dengan Claude
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `POST /claude/music-lyrics` | `{ instruction }` (boleh kosong, maks 1000) | `{ job }`, `kind: "music-lyrics"`; pantau lewat `GET /api/claude/jobs/<id>` seperti job Claude lain (`kontrak-claude.md`) |
+
+- Pola `claude -p` yang sama dengan isian aset dan busana: satu job pada satu waktu (409 `busy`), batas waktu
+  `CLAUDE_TIMEOUT_MS`, galat `not-installed`, `not-logged-in`, `usage-limit`, `timeout`, `invalid-output`, batal lewat
+  `POST /api/claude/jobs/<id>/cancel`. Tidak memotong kredit Topview.
+- Lirik terkunci: **409** `lyrics-locked` sebelum Claude dipanggil. Proyek tidak ada: 404.
+- Bahan: nama proyek, jenis video, cerita dan lirik/naskah brief, style lagu (`draft.styles`), Karakter (id, nama,
+  deskripsi, deskripsi suara), tiap scene (id, judul, konsep, lirik scene), lirik lagu sekarang dengan penyanyi per baris,
+  dan arahan. Claude diminta satu bagian per scene, bagian yang diulang (Chorus, Chorus 2, Final Chorus, Pre-Chorus 2)
+  tetap terpisah dengan pengulangan yang konsisten, dan pembagian vokal dipertahankan kecuali arahan meminta lain.
+- Schema keluaran: `sections[]` (1 sampai 60) `{ label, sceneId, singers, lines[] }`, `lines[]` (maks 80)
+  `{ text (1 sampai 300), singers }`. `sceneId` dibatasi enum id scene proyek atau `""`; `singers` dibatasi enum id
+  Karakter proyek dan `"semua"`. Jawaban di luar schema: job gagal `invalid-output`.
+- Hasil hanya di `job.result.sections`, dalam bentuk badan `PUT /music/lyrics`. **Tidak ada yang tersimpan** sampai layar
+  mengirimnya lewat `PUT /music/lyrics` (tombol "Ganti dengan tulisan Claude"), yang tetap menolak lirik terkunci (409) dan
+  memvalidasi ulang semua aturan 4.1.
+- Perapian di server: bagian yang `sceneId`-nya sama dengan bagian tersimpan memakai `id` dan `voiceAssetId` bagian itu
+  (waktu bagian, rentang, dan bar tetap menempel); label tanpa kurung siku dan spasi ganda; baris baru di teks jadi spasi;
+  `"semua"` yang digabung id lain menjadi `["semua"]` saja; id ganda dibuang; `singers` baris `[]` menjadi `null` (ikut
+  bagian).
+- Layar: perbandingan per bagian ("sekarang" dan "tulisan Claude"), daftar bagian sekarang yang tidak ada di draf, lalu
+  "Buang draf" atau "Ganti dengan tulisan Claude". Seluruh draf dipakai sekaligus; pilih per bagian (catatan mockup 2p)
+  belum ada.
+
 ### 4.5 Aset dihapus
 
 `DELETE assets/<aid>` melepas aset itu dari `singers` bagian dan baris (`singers` baris yang jadi kosong menjadi `null`),
@@ -329,12 +358,50 @@ Hanya aset `kind: "character"`; aset lain 400. `voice` bawaan `null` dan baru di
 - Belum: "samakan dengan bagian" (rentang menempel ke waktu bagian) dan isi cepat rentang dari `fromSceneId` (RENCANA
   R5 butir 3) adalah aksi UI di MU9 yang memakai rute di atas.
 
+## 12. Skema versi 9 dan perkiraan waktu per bagian
+
+Keputusan no. 37: paket musik berikutnya memakai v9. Proyek v8 naik ke 9 saat dimuat dengan salinan `project.v8.json`
+(pola bagian 1). Satu field baru, tidak ada yang dihapus atau diubah:
+
+| Lokasi | Field | Bawaan migrasi | Isi |
+|---|---|---|---|
+| `music` | `timing` | `{ tempo: null, bars: {} }` | `tempo`: BPM bilangan bulat 40 sampai 240 atau `null`; `bars`: `{ <sectionId>: 1..256 }`, hanya bagian yang barnya diubah Ay |
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `PATCH /music/timing` | sebagian dari `{ tempo, bars }` | `{ timing }` |
+
+- `bars` digabung per bagian; `null` mengembalikan bagian itu ke bawaan. Id bagian yang tidak ada di lirik dilewati (bagian
+  bisa terhapus selagi angka menunggu tersimpan). Satu isian tidak sah: 400 dan tidak ada yang berubah. Kunci tak dikenal: 400.
+- Tidak terhalang kunci lirik (bukan isi lirik, tidak ikut `sha`). Tidak memancarkan event (isian yang diketik).
+- `PUT /music/lyrics` membuang `bars` bagian yang tidak ada lagi di lirik.
+
+Perhitungan ada di klien (`public/js/musik.js`, `estimateTimes`), tetap dan bisa diuji, bukan tebakan Claude:
+
+- Tempo: `timing.tempo`, lalu angka "<n> BPM" di `draft.styles`, lalu bawaan 124 (tempo Konsep Great To Grow).
+- Birama 4/4: satu bar = 240 / BPM detik.
+- Bar baris = `ceil(suku kata / 8)`, paling sedikit 1. Suku kata = kelompok huruf vokal per kata, paling sedikit 1 per kata
+  (huruf yang dieja seperti "B! P! A!" terhitung). Alasan: satu suku kata per setengah ketukan, delapan per bar; chant dan
+  hook pendek jadi 1 bar, baris verse 9 sampai 16 suku kata jadi 2 bar.
+- Label berisi kata `intro`: tambah 4 bar musik pembuka. `outro` atau `ending`: tambah 4 bar penutup. `break`,
+  `instrumental`, atau `interlude`: paling sedikit 16 bar (rangkaian gerak dance break diulang dua kali). Bagian tanpa
+  baris dan tanpa tambahan: 8 bar. Hasil dibulatkan ke atas ke kelipatan 4 (frasa pop 4 bar).
+- Bagian berurutan; bagian yang diulang dihitung masing-masing sampai bagian terakhir. Bar ubahan Ay menggantikan bawaan.
+- Contoh: lirik Great To Grow 12 bagian 67 baris di 124 BPM = 108 bar, 3:29 (tes `musik-waktu.test.mjs`).
+- Sesudah lagu ada, waktu bagian mengikuti rentang scene di lagu aktif (keputusan no. 35); layar menampilkan rentang itu di
+  samping perkiraan. Mengisi rentang scene dari perkiraan **belum ada**: langkah Waktu (MU7/MU9) belum punya layar untuk
+  melihat dan mengoreksi rentang, jadi isian otomatis akan tersimpan tanpa bisa diperiksa. Dikerjakan bersama layar itu,
+  hanya untuk scene yang belum punya rentang.
+
 ## 10. Belum terverifikasi
 
 - Semua yang butuh Topview asli: bentuk jawaban konfigurasi di akun Ay, arti `maxPromptLength`, cara Topview menghitung
   panjang lirik, apakah penanda `[label: deskripsi]` dituruti atau ikut dinyanyikan (S1).
 - Jalur `fileId` audio (`ta_upload_*`): belum dipanggil.
 - Tes memakai Topview tiruan dan berkas audio buatan sendiri; tidak ada generate musik asli.
+- Tulis lirik dengan Claude hanya diuji dengan `claude` tiruan: mutu lirik dan kepatuhan Claude asli pada schema enum belum
+  dilihat.
+- Perkiraan waktu belum dibandingkan dengan lagu jadi (Suno atau Topview); aturan bar adalah perkiraan.
 
 ## 11. Rute paket berikutnya (usulan, belum ada)
 

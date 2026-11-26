@@ -181,6 +181,7 @@ export async function handleMusicApi({ method, parts, body, req, url, send }) {
       return ok({ music: project.music, songDurationSec: store.songDurationSec(project) });
     }
     if (route === 'PATCH /music/draft') return ok({ draft: store.updateMusicDraft(projectId, body) });
+    if (route === 'PATCH /music/timing') return ok({ timing: store.updateMusicTiming(projectId, body) });
     if (route === 'POST /music/lyrics-from-scenes') return ok({ sections: sectionsFromScenes(store.getProject(projectId).scenes) });
     if (route === 'PUT /music/lyrics') return ok({ lyrics: store.setLyrics(projectId, body.sections) });
     if (route === 'POST /music/lyrics/lock') return ok(store.lockLyrics(projectId, true));

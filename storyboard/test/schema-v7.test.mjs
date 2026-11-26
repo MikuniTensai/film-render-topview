@@ -12,7 +12,7 @@ let store;
 const GTG_ID = 'pr_676767676767';
 const V7_ID = 'pr_777777777770';
 const OLD = { 1: 'pr_171717171717', 2: 'pr_272727272727', 3: 'pr_373737373737', 4: 'pr_474747474747', 5: 'pr_575757575757' };
-const EMPTY_MUSIC = {
+const EMPTY_MUSIC_V7 = {
   lyrics: { sections: [], lockedAt: null, sha: null },
   draft: { model: null, styles: '', instrumental: false, enhancePrompt: false, singerMarkers: true, reference: null },
   references: [],
@@ -20,6 +20,8 @@ const EMPTY_MUSIC = {
   activeTrackId: null,
   job: null,
 };
+// Versi 9 menambah perkiraan waktu (schema-v9.test.mjs).
+const EMPTY_MUSIC = { ...EMPTY_MUSIC_V7, timing: { tempo: null, bars: {} } };
 
 const settings = { canvasId: null, canvasName: null, model: 'm', aspectRatio: '16:9', resolution: '1K', quality: null, stylePrompt: '' };
 const panel = { id: 'pn_aaaaaaaaaaaa', title: 'P', prompt: 'p', aspectRatio: null, images: [], activeImageId: null, job: null };
@@ -63,7 +65,7 @@ before(async () => {
     fs.mkdirSync(dir(id), { recursive: true });
     fs.writeFileSync(dir(id, 'project.json'), JSON.stringify(oldProject(Number(version), id), null, 2));
   }
-  const v7 = { ...structuredClone(original), id: V7_ID, version: 7, music: { ...structuredClone(EMPTY_MUSIC), draft: { ...EMPTY_MUSIC.draft, styles: 'k-pop 124 BPM', singerMarkers: false } } };
+  const v7 = { ...structuredClone(original), id: V7_ID, version: 7, music: { ...structuredClone(EMPTY_MUSIC_V7), draft: { ...EMPTY_MUSIC_V7.draft, styles: 'k-pop 124 BPM', singerMarkers: false } } };
   fs.mkdirSync(dir(V7_ID), { recursive: true });
   fs.writeFileSync(dir(V7_ID, 'project.json'), JSON.stringify(v7, null, 2));
   process.env.STORYBOARD_DATA_DIR = dataDir;

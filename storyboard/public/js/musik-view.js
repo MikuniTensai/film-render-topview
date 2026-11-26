@@ -4,33 +4,45 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.j
 import {
   activateTrack,
   attempt,
+  cancelJob,
   deleteTrack,
   editLyrics,
   editMusicDraft,
+  editMusicTiming,
   loadMusic,
   loadMusicModels,
   lockLyrics,
   lyricsFromScenes,
+  markJobSeen,
   musicFileUrl,
+  musicLyricsJob,
   notify,
   openDialog,
   projectHref,
   referenceOptions,
   refreshCompiled,
   saveLyrics,
+  startMusicLyricsJob,
   uploadTrack,
   useStore,
 } from './store.js';
 import { Icon } from './icons.js';
 import { ModelPicker } from './komponen.js';
 import { AssetThumb } from './aset-view.js';
+import { ClaudeError, RunBox } from './claude-view.js';
 import { pad2 } from './ui.js';
 import {
+  BARS_MAX,
   LINE_MAX,
   SEMUA,
   STEPS,
+  TEMPO_MAX,
+  TEMPO_MIN,
+  activeRange,
   characterLines,
+  estimateTimes,
   formatMs,
+  formatSec,
   isStale,
   lineSingers,
   lyricsCounts,
@@ -166,6 +178,7 @@ function LirikStep({ head }) {
       </div>
       <div class="zone-side musik-side">
         <${LirikStatus} lyrics=${lyrics} tracks=${tracks} compiled=${compiled} models=${musicModels} />
+        ${lyrics.sections.length ? html`<${PerkiraanWaktu} music=${music.data} />` : null}
         <${PenyanyiSuara} project=${project} sections=${lyrics.sections} />
       </div>
     </div>
@@ -200,6 +213,7 @@ function LirikKosong() {
     <section class="island urut-1" aria-labelledby="lirik-kosong">
       <div class="island-head"><span class="slate">Langkah 01</span><h2 id="lirik-kosong" class="viewer-title">Lirik lagu</h2></div>
       ${error ? html`<p class="message message-error" role="alert">${error}</p>` : null}
+      ${draft === null ? html`<${LirikClaude} locked=${false} sections=${[]} />` : null}
       ${draft === null
         ? html`
             <div class="empty">
@@ -235,6 +249,8 @@ function LirikKosong() {
 }
 
 function LirikPulau({ project, lyrics }) {
+  const { music } = useStore();
+  const times = estimateTimes({ ...music.data, lyrics });
   const characters = charactersOf(project);
   const locked = Boolean(lyrics.lockedAt);
   const { sections } = lyrics;
@@ -285,6 +301,7 @@ function LirikPulau({ project, lyrics }) {
         <h2 id="lirik-judul" class="viewer-title">Lirik lagu</h2>
         <span class="meta">${locked ? 'Terkunci, baca saja' : 'Draf, bisa disunting'}</span>
       </div>
+      <${LirikClaude} locked=${locked} sections=${sections} />
       <p class="meta">
         ${locked
           ? 'Ini lirik yang dipakai membuat lagu dan menentukan siapa menyanyi di tiap scene. Buka kuncinya di Status lirik bila perlu menyunting.'
@@ -299,6 +316,9 @@ function LirikPulau({ project, lyrics }) {
                 <span class="visually-hidden">Bagian ${si + 1}: </span>
                 <span class="lirik-bagian-judul">${section.label}</span>
                 <span class="meta numeric">${sectionMeta(section, characters)}</span>
+                <span class="meta numeric lirik-waktu-kepala">
+                  ${times.rows[si] ? `perkiraan ${formatSec(times.rows[si].startSec)}–${formatSec(times.rows[si].endSec)}` : null}
+                </span>
               </summary>
               ${section.lines.length
                 ? html`
@@ -517,7 +537,7 @@ function LirikStatus({ lyrics, tracks, compiled, models }) {
 function PenyanyiSuara({ project, sections }) {
   const characters = charactersOf(project);
   return html`
-    <section class="island urut-3" aria-labelledby="lirik-penyanyi">
+    <section class="island urut-4" aria-labelledby="lirik-penyanyi">
       <h2 id="lirik-penyanyi" class="label-caps">Penyanyi dan suara acuan</h2>
       ${characters.length
         ? html`
@@ -543,6 +563,267 @@ function PenyanyiSuara({ project, sections }) {
         yang ikut sebagai penanda di lirik yang dikirim.
       </p>
       <a class="link-target" href=${projectHref('aset')}>Buka tab Aset</a>
+    </section>
+  `;
+}
+
+// ---------- Tulis lirik dengan Claude (mockup v2 layar 1, keadaan 2n sampai 2p) ----------
+
+/** Teks satu bagian untuk perbandingan: "Penyanyi: baris" per baris. */
+function sectionText(section, characters) {
+  if (!section.lines.length) return '(tanpa baris, instrumental)';
+  return section.lines.map((line) => `${singerNames(lineSingers(section, line), characters) || 'Belum dipilih'}: ${line.text}`).join('\n');
+}
+
+/**
+ * Tombol, status, dan tinjauan draf seluruh lirik. Draf hanya ada di job; lirik tersimpan berubah lewat
+ * "Ganti dengan tulisan Claude" (PUT music/lyrics, yang menolak lirik terkunci dengan 409).
+ */
+function LirikClaude({ locked, sections }) {
+  const { project, claudeSeen } = useStore();
+  const job = musicLyricsJob(project.id);
+  const characters = charactersOf(project);
+  const [instruction, setInstruction] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+  const act = async (work) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await work();
+    } catch (err) {
+      setProblem(err);
+    }
+    setBusy(false);
+  };
+  const start = () =>
+    act(async () => {
+      if (job) markJobSeen(job.id);
+      await startMusicLyricsJob(instruction.trim());
+    });
+  const close = () => markJobSeen(job.id);
+  const use = () =>
+    act(async () => {
+      await saveLyrics(job.result.sections);
+      markJobSeen(job.id);
+      notify('info', 'Lirik diganti tulisan Claude. Periksa penyanyinya, lalu kunci lirik bila sudah pas.');
+    });
+
+  const problemBlock = !problem
+    ? null
+    : problem.code === 'busy'
+      ? html`
+          <div class="message" role="alert">
+            <p>Claude masih mengerjakan permintaan lain. Tunggu sampai selesai, atau batalkan permintaan itu.</p>
+            <div class="button-row job-actions">
+              <button type="button" class="button" onClick=${() => act(() => cancelJob(problem.data?.jobId))}>Batalkan permintaan itu</button>
+            </div>
+          </div>
+        `
+      : html`<p class="message message-error" role="alert">${problem.message}</p>`;
+
+  if (job?.status === 'running') {
+    return html`
+      <div class="lirik-claude">
+        <${RunBox} title="Claude sedang menulis lirik" since=${job.startedAt}>
+          <p class="meta">Lirik yang sekarang tidak berubah selama Claude menulis. Batas waktu ${Math.round(job.timeoutMs / 60000)} menit.</p>
+        <//>
+        <div class="button-row">
+          <button type="button" class="button" disabled=${busy} onClick=${() => act(() => cancelJob(job.id))}>
+            ${busy ? 'Membatalkan…' : 'Batalkan penulisan'}
+          </button>
+        </div>
+        ${problemBlock}
+      </div>
+    `;
+  }
+
+  if (job && !claudeSeen[job.id] && job.status === 'done') {
+    const drafted = job.result.sections;
+    const unpaired = sections.filter((section) => !drafted.some((item) => item.id && item.id === section.id));
+    const lineCount = drafted.reduce((sum, section) => sum + section.lines.length, 0);
+    return html`
+      <section class="lirik-claude" aria-labelledby="lirik-claude-judul">
+        <h3 id="lirik-claude-judul" class="field-label">Tulisan Claude, periksa dulu</h3>
+        <p class="meta numeric">${drafted.length} bagian, ${lineCount} baris. Penyanyi adalah usulan Claude.</p>
+        ${drafted.map((item, i) => {
+          const now = item.id ? sections.find((section) => section.id === item.id) : null;
+          return html`
+            <div class="diff-cols" key=${item.id || `baru-${i}`}>
+              <div class="diff-box">
+                <span class="diff-box-label">${now ? `${now.label}, sekarang` : `${item.label}, belum ada di lirik sekarang`}</span>
+                <p class="diff-text">${now ? sectionText(now, characters) : '(bagian baru)'}</p>
+              </div>
+              <div class="diff-box">
+                <span class="diff-box-label">${item.label}, tulisan Claude</span>
+                <p class="diff-text">${sectionText(item, characters)}</p>
+              </div>
+            </div>
+          `;
+        })}
+        ${unpaired.length
+          ? html`<p class="ref-state"><${Icon} name="warning" /><span>Tidak ada di tulisan Claude: ${unpaired.map((section) => section.label).join(', ')}. Bagian ini hilang bila draf dipakai.</span></p>`
+          : null}
+        <p class="meta">
+          ${locked
+            ? 'Lirik sedang terkunci. Buka kunci di Status lirik dulu untuk memakai draf ini.'
+            : sections.length
+              ? 'Menerapkan mengganti seluruh lirik dan penyanyinya. Aplikasi tidak menyimpan teks lamanya.'
+              : 'Lirik masih kosong sampai kamu memakai draf ini.'}
+        </p>
+        ${problemBlock}
+        <div class="button-row">
+          <button type="button" class="button" disabled=${busy} onClick=${close}>Buang draf</button>
+          <button type="button" class="button" disabled=${busy || locked} onClick=${use}>
+            ${busy ? 'Menyimpan…' : 'Ganti dengan tulisan Claude'}
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  const finished =
+    job && !claudeSeen[job.id] && (job.status === 'failed' || job.status === 'cancelled')
+      ? job.status === 'cancelled'
+        ? html`<p class="message" role="status">Penulisan dibatalkan. Lirik tidak berubah.</p>`
+        : html`<${ClaudeError} error=${job.error} context="lirik" timeoutMs=${job.timeoutMs} onRetry=${locked ? null : start}>
+            <button type="button" class="button" onClick=${close}>Tutup</button>
+          <//>`
+      : null;
+
+  return html`
+    <div class="lirik-claude">
+      ${finished}
+      <label class="field">
+        <span class="field-label">Arahan untuk Claude (boleh kosong)</span>
+        <textarea
+          class="textarea"
+          rows="2"
+          maxlength="1000"
+          disabled=${locked}
+          value=${instruction}
+          placeholder="Misalnya: chorus lebih pendek, Kay dapat baris di Verse 2"
+          onInput=${(event) => setInstruction(event.target.value)}
+        ></textarea>
+      </label>
+      <div class="button-row">
+        <button type="button" class="button" disabled=${busy || locked} onClick=${start}>${busy ? 'Memulai…' : 'Tulis lirik dengan Claude'}</button>
+      </div>
+      <p class="meta">
+        ${locked
+          ? 'Lirik terkunci, jadi Claude tidak bisa menulis ulang. Buka kunci di Status lirik dulu.'
+          : 'Claude menulis dari brief proyek, isian tiap scene, dan lirik sekarang, lengkap dengan usulan penyanyi per baris. Hasilnya draf yang kamu tinjau dulu, dan tidak memotong kredit Topview.'}
+      </p>
+      ${problemBlock}
+    </div>
+  `;
+}
+
+// ---------- Perkiraan waktu per bagian (kontrak bagian 12) ----------
+
+const wholeIn = (text, min, max) => /^\d+$/.test(text) && Number(text) >= min && Number(text) <= max;
+const decimal = (value) => value.toFixed(2).replace('.', ',');
+
+function PerkiraanWaktu({ music }) {
+  const times = estimateTimes(music);
+  const [tempoText, setTempoText] = useState(music.timing?.tempo ? String(music.timing.tempo) : '');
+  const [barText, setBarText] = useState({}); // id bagian -> teks yang belum sah, supaya tetap tampil
+  const tempoBad = tempoText.trim() !== '' && !wholeIn(tempoText.trim(), TEMPO_MIN, TEMPO_MAX);
+  const hasTrack = Boolean(music.activeTrackId);
+
+  const onTempo = (value) => {
+    setTempoText(value);
+    const text = value.trim();
+    if (!text) editMusicTiming({ tempo: null });
+    else if (wholeIn(text, TEMPO_MIN, TEMPO_MAX)) editMusicTiming({ tempo: Number(text) });
+  };
+  const onBars = (id, value) => {
+    const text = value.trim();
+    if (text && !wholeIn(text, 1, BARS_MAX)) return setBarText((prev) => ({ ...prev, [id]: value }));
+    setBarText(({ [id]: _, ...rest }) => rest);
+    editMusicTiming({ bars: { [id]: text ? Number(text) : null } });
+  };
+  const tempoHint = tempoBad
+    ? `Tempo bilangan bulat ${TEMPO_MIN} sampai ${TEMPO_MAX}. Sampai isiannya benar, perkiraan memakai ${times.bpm} BPM.`
+    : {
+        isian: `Perkiraan memakai ${times.bpm} BPM dari isian ini.`,
+        style: `Kosong, jadi dipakai ${times.bpm} BPM yang tertulis di style lagu (langkah Lagu).`,
+        bawaan: `Kosong dan style lagu tidak menyebut BPM, jadi dipakai bawaan ${times.bpm} BPM (tempo konsep lagu).`,
+      }[times.source];
+
+  return html`
+    <section class="island urut-3" aria-labelledby="lirik-waktu">
+      <div class="island-head">
+        <h2 id="lirik-waktu" class="label-caps">Perkiraan waktu</h2>
+        <span class="meta numeric">Total ${formatSec(times.totalSec)}</span>
+      </div>
+      <p class="meta">
+        Perkiraan dari tempo dan jumlah bar, untuk acuan saat membuat lagu (misalnya di Suno). Bukan waktu lagu sebenarnya.
+        ${hasTrack ? ' Waktu di lagu aktif mengikuti rentang scene.' : ''}
+      </p>
+      <label class="field">
+        <span class="field-label">Tempo (BPM)</span>
+        <input
+          class="input waktu-tempo"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          maxlength="3"
+          value=${tempoText}
+          placeholder=${String(times.bpm)}
+          aria-invalid=${tempoBad ? 'true' : null}
+          aria-describedby="waktu-tempo-hint"
+          onInput=${(event) => onTempo(event.target.value)}
+        />
+        <span id="waktu-tempo-hint" class=${tempoBad ? 'field-hint status-error' : 'field-hint'}>${tempoHint}</span>
+      </label>
+      <ol class="waktu-list">
+        ${times.rows.map((row, i) => {
+          const section = music.lyrics.sections[i];
+          const range = activeRange(music, section);
+          const id = `waktu-bar-${i}`;
+          const bad = row.id ? barText[row.id] !== undefined : false;
+          return html`
+            <li class="waktu-baris" key=${row.id || `baru-${i}`}>
+              <span class="waktu-label">
+                ${row.label}
+                <span class="meta">${row.custom ? `diubah, bawaan ${row.defaultBars} bar` : 'bar bawaan'}</span>
+              </span>
+              <input
+                id=${id}
+                class="input waktu-bar numeric"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                maxlength="3"
+                disabled=${!row.id}
+                value=${row.id ? barText[row.id] ?? (row.custom ? String(row.bars) : '') : ''}
+                placeholder=${String(row.defaultBars)}
+                aria-label=${`Jumlah bar ${row.label}`}
+                aria-invalid=${bad ? 'true' : null}
+                aria-describedby=${bad ? `${id}-galat` : null}
+                onInput=${(event) => onBars(row.id, event.target.value)}
+              />
+              <span class="numeric waktu-rentang">${formatSec(row.startSec)}–${formatSec(row.endSec)}</span>
+              ${range ? html`<span class="meta numeric waktu-catatan">Lagu aktif: ${formatMs(range.startMs)}–${formatMs(range.endMs)} (rentang scene)</span>` : null}
+              ${bad ? html`<span id=${`${id}-galat`} class="field-hint status-error waktu-catatan">Bar bilangan bulat 1 sampai ${BARS_MAX}. Kosongkan untuk bawaan.</span>` : null}
+              ${row.id ? null : html`<span class="meta waktu-catatan">Bagian baru, bar bisa diubah sesudah tersimpan.</span>`}
+            </li>
+          `;
+        })}
+      </ol>
+      <p class="numeric waktu-total">${times.totalBars} bar, ${formatSec(times.totalSec)} di ${times.bpm} BPM</p>
+      <details class="prompt-details">
+        <summary>Cara menghitung</summary>
+        <ul class="meta waktu-aturan">
+          <li>Birama 4/4: satu bar 4 ketukan, jadi di ${times.bpm} BPM satu bar ${decimal(times.barSec)} detik.</li>
+          <li>Tiap baris paling sedikit 1 bar, dan tiap 8 suku kata menambah 1 bar (satu suku kata per setengah ketukan). Chant pendek 1 bar, baris panjang 2 bar.</li>
+          <li>Intro ditambah 4 bar musik pembuka, Outro ditambah 4 bar penutup. Dance Break, Break, Instrumental, dan Interlude paling sedikit 16 bar. Bagian tanpa baris 8 bar.</li>
+          <li>Tiap bagian dibulatkan ke atas ke kelipatan 4 bar, karena frasa lagu pop berkelompok 4 bar.</li>
+          <li>Bagian yang diulang (Chorus 2, Final Chorus) dihitung sendiri-sendiri, berurutan sampai bagian terakhir.</li>
+          <li>Isi kotak bar untuk mengganti angka bawaan, kosongkan untuk kembali ke bawaan.</li>
+        </ul>
+      </details>
     </section>
   `;
 }

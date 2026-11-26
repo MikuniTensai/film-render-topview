@@ -90,6 +90,24 @@
   .lirik-siapa-teks.is-ulang { display: block; }
 }
 .lirik-kirim { max-height: 16rem; margin: 0; overflow-y: auto; }
+/* Perkiraan mulai dan selesai di kepala bagian; baris sendiri supaya kepala tidak melebar di HP. */
+.lirik-waktu-kepala { display: block; padding-inline-start: calc(var(--space-1) + 1.25rem); }
+
+/* Tulis lirik dengan Claude: pola .asset-claude, tapi perbandingan tetap dua kolom di layar lebar. */
+.lirik-claude { display: grid; gap: var(--space-2); min-width: 0; }
+
+/* ---------- Perkiraan waktu per bagian ---------- */
+
+.waktu-tempo { max-width: 8rem; }
+.waktu-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.waktu-baris { display: grid; grid-template-columns: minmax(0, 1fr) 4.5rem auto; gap: var(--space-1) var(--space-2); align-items: center; padding-block: var(--space-1); border-bottom: 1px solid var(--color-border); }
+.waktu-baris:last-child { border-bottom: 0; }
+.waktu-label { display: grid; min-width: 0; font-size: var(--text-md); overflow-wrap: anywhere; }
+.waktu-bar { text-align: end; }
+.waktu-rentang { font-family: var(--font-mono); font-size: var(--text-xs); white-space: nowrap; }
+.waktu-catatan { grid-column: 1 / -1; }
+.waktu-total { margin: 0; font-size: var(--text-md); font-weight: 700; }
+.waktu-aturan { display: grid; gap: var(--space-1); margin: var(--space-1) 0 0; padding-inline-start: var(--space-4); }
 
 /* ---------- Penyanyi dan suara acuan ---------- */
 

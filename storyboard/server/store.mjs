@@ -59,9 +59,12 @@ export class UploadError extends Error {
   }
 }
 
-export const PROJECT_VERSION = 8;
+export const PROJECT_VERSION = 9;
 
-/** Bagian Musik proyek yang masih kosong (skema versi 7, docs/kontrak-musik.md bagian 1). */
+/** Tempo dan bar per bagian untuk perkiraan waktu lirik (skema versi 9). null dan {} = bawaan dihitung di layar. */
+const emptyTiming = () => ({ tempo: null, bars: {} });
+
+/** Bagian Musik proyek yang masih kosong (skema versi 7 dan 9, docs/kontrak-musik.md bagian 1). */
 const emptyMusic = () => ({
   lyrics: { sections: [], lockedAt: null, sha: null },
   // singerMarkers bawaan nyala: MQ6, diputus Ay no. 33.
@@ -70,6 +73,7 @@ const emptyMusic = () => ({
   tracks: [],
   activeTrackId: null,
   job: null,
+  timing: emptyTiming(),
 });
 
 // Isian teks scene yang bisa ditulis Claude, dengan batas panjangnya.
@@ -170,6 +174,8 @@ function upgradeProject(project, id, file) {
     asset.outfits ??= [];
     asset.mainOutfitId ??= null;
   }
+  // Versi 9 (kontrak-musik.md bagian 12): perkiraan waktu lirik.
+  project.music.timing ??= emptyTiming();
   for (const scene of project.scenes) normalizeScene(scene);
   return true;
 }
@@ -1575,8 +1581,41 @@ export function setLyrics(projectId, input) {
   });
   lyrics.sections = sections;
   lyrics.sha = lyricsFingerprint(sections);
+  const { bars } = project.music.timing;
+  for (const id of Object.keys(bars)) if (!sections.some((section) => section.id === id)) delete bars[id];
   save(project);
   return lyrics;
+}
+
+export const TIMING_LIMITS = { tempoMin: 40, tempoMax: 240, bars: 256 };
+
+/**
+ * Tempo dan jumlah bar per bagian untuk perkiraan waktu (kontrak bagian 12). `bars` digabung per bagian, `null` kembali
+ * ke bawaan. Tidak terhalang kunci lirik karena bukan isi lirik, dan tidak memancarkan event (isian yang diketik).
+ */
+export function updateMusicTiming(projectId, patch) {
+  const project = getProject(projectId);
+  checkObject(patch, 'perkiraan waktu');
+  const extra = Object.keys(patch).filter((key) => !['tempo', 'bars'].includes(key));
+  if (extra.length) throw new InputError(`Isian perkiraan waktu tidak dikenal: ${extra.join(', ')}.`);
+  const whole = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+  const { tempoMin, tempoMax, bars: maxBars } = TIMING_LIMITS;
+  if ('tempo' in patch && patch.tempo !== null && !whole(patch.tempo, tempoMin, tempoMax)) {
+    throw new InputError(`Tempo harus bilangan bulat ${tempoMin} sampai ${tempoMax} BPM, atau kosong.`);
+  }
+  const bars = 'bars' in patch ? Object.entries(checkObject(patch.bars, 'bars')) : [];
+  for (const [, value] of bars) {
+    if (value !== null && !whole(value, 1, maxBars)) throw new InputError(`Jumlah bar harus bilangan bulat 1 sampai ${maxBars}, atau kosong.`);
+  }
+  const { timing } = project.music;
+  if ('tempo' in patch) timing.tempo = patch.tempo;
+  for (const [id, value] of bars) {
+    // Bagian bisa terhapus selagi angkanya menunggu tersimpan; id yang tidak ada di lirik dilewati.
+    if (value === null || !project.music.lyrics.sections.some((section) => section.id === id)) delete timing.bars[id];
+    else timing.bars[id] = value;
+  }
+  save(project);
+  return timing;
 }
 
 /** Versi lagu yang dibuat dari lirik yang isinya sudah berbeda ("dari lirik versi lama"). */

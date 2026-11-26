@@ -1094,6 +1094,40 @@ export function editMusicDraft(patch) {
   changed();
 }
 
+/**
+ * Tempo dan bar per bagian untuk perkiraan waktu (PATCH music/timing, kontrak bagian 12). Bar dari beberapa bagian
+ * yang diketik sebelum terkirim digabung, karena antrean simpan hanya menggabung kunci teratas.
+ */
+export function editMusicTiming(patch) {
+  const music = state.music.data;
+  if (!music) return;
+  const projectId = state.project.id;
+  const key = `music-timing:${projectId}`;
+  const merge = (timing, p) => ({ tempo: null, ...timing, ...p, bars: { ...timing?.bars, ...p.bars } });
+  music.timing = merge(music.timing, patch);
+  for (const [id, value] of Object.entries(patch.bars || {})) if (value === null) delete music.timing.bars[id];
+  const queued = pending.get(key)?.patch.bars;
+  queueSave(key, `${base()}/music/timing`, patch.bars && queued ? { ...patch, bars: { ...queued, ...patch.bars } } : patch, (p) => {
+    if (state.project?.id !== projectId || !state.music.data) return;
+    state.music.data.timing = merge(state.music.data.timing, p);
+    for (const [id, value] of Object.entries(p.bars || {})) if (value === null) delete state.music.data.timing.bars[id];
+  });
+  changed();
+}
+
+/** Draf lirik dari Claude (kontrak 4.6). Lirik yang belum terkirim disimpan dulu supaya Claude membaca teks yang tampil. */
+export async function startMusicLyricsJob(instruction) {
+  await flushSaves();
+  const { job } = await api.post(`${base()}/claude/music-lyrics`, { instruction });
+  trackJob(job);
+  return job;
+}
+
+/** Job tulis lirik terakhir untuk proyek ini, atau null. */
+export function musicLyricsJob(projectId) {
+  return Object.values(state.claudeJobs).filter((job) => job.kind === 'music-lyrics' && job.projectId === projectId).at(-1) || null;
+}
+
 export const referenceOptions = () => api.get(`${base()}/music/reference-options`);
 
 export async function uploadTrack(file, signal) {

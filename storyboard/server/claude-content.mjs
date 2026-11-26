@@ -1,9 +1,11 @@
 // Schema keluaran, validasi jawaban survei, dan teks prompt untuk Claude.
 // Kontrak: docs/kontrak-claude.md bagian 4.2, 4.4, dan 6.
+import { ALL_SINGERS } from './lyrics.mjs';
 import {
   ASSET_KINDS,
   ASSET_LIMITS,
   InputError,
+  LYRICS_LIMITS,
   MAX_CLAUDE_SCENES,
   OUTFIT_LIMITS,
   SCENE_FIELDS,
@@ -378,6 +380,86 @@ export function outfitTextPrompt(project, asset, outfit, { field, draft }) {
       ...(others.length ? others : ['(tidak ada)']),
       'Konsep scene:',
       ...(scenes.length ? scenes : ['(belum ada)']),
+    ]),
+  ].join('\n');
+}
+
+// ---------- Lirik lagu (tab Musik, langkah 01) ----------
+// Draf seluruh lirik. Tidak disimpan di server: layar membandingkannya dengan lirik sekarang, lalu Ay yang menyimpan
+// lewat PUT music/lyrics. Penyanyi ditulis sebagai id karakter supaya schema bisa membatasinya.
+
+const charactersOf = (project) => project.assets.filter((asset) => asset.kind === 'character');
+
+export function musicLyricsSchema(project) {
+  const ids = charactersOf(project).map((asset) => asset.id);
+  const singers = { type: 'array', maxItems: ids.length + 1, items: { type: 'string', enum: [ALL_SINGERS, ...ids] } };
+  const line = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['text', 'singers'],
+    properties: { text: text(LYRICS_LIMITS.line, 1), singers },
+  };
+  const section = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['label', 'sceneId', 'singers', 'lines'],
+    properties: {
+      label: text(LYRICS_LIMITS.label, 1),
+      sceneId: { type: 'string', enum: ['', ...project.scenes.map((scene) => scene.id)] },
+      singers,
+      lines: { type: 'array', maxItems: LYRICS_LIMITS.lines, items: line },
+    },
+  };
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['sections'],
+    properties: { sections: { type: 'array', minItems: 1, maxItems: LYRICS_LIMITS.sections, items: section } },
+  };
+}
+
+export function musicLyricsPrompt(project, instruction) {
+  const characters = charactersOf(project);
+  const nameOf = (ids) =>
+    ids.includes(ALL_SINGERS) ? 'semua' : characters.filter((asset) => ids.includes(asset.id)).map((asset) => asset.name).join(', ') || '(belum ada)';
+  const scenes = project.scenes.flatMap((scene, i) => [
+    `--- Scene ${String(i + 1).padStart(2, '0')} (sceneId ${scene.id}) ---`,
+    `Judul: ${orEmpty(scene.title)}`,
+    `Konsep: ${orEmpty(scene.concept)}`,
+    `Lirik scene: ${orEmpty(scene.lyrics)}`,
+  ]);
+  const { sections } = project.music.lyrics;
+  const current = sections.flatMap((section) => [
+    `[${section.label}] sceneId ${section.fromSceneId || '(tanpa scene)'}, penyanyi bagian: ${nameOf(section.singers)}`,
+    ...section.lines.map((line) => `${nameOf(line.singers ?? section.singers)}: ${line.text}`),
+  ]);
+  return [
+    'Tulis ulang seluruh lirik lagu MV ini, per bagian, dalam bentuk JSON sesuai schema.',
+    '- Satu bagian untuk satu scene, urut seperti daftar scene. sceneId diisi id scene bagian itu; label dari judul scene. Bagian yang tidak punya scene: sceneId "".',
+    '- Bagian yang diulang dalam lagu (misalnya Chorus, Chorus 2, Final Chorus; Pre-Chorus dan Pre-Chorus 2) tetap bagian terpisah sesuai scene-nya.',
+    '  Jaga pengulangannya konsisten: hook dan chorus yang diulang memakai kata yang sama, kecuali perubahan yang memang ada di bahan atau diminta arahan tambahan.',
+    `- Satu baris lirik per isian text, maksimal ${LYRICS_LIMITS.line} karakter. Tanpa penanda [ ], tanpa nama penyanyi, dan tanpa nomor baris di dalam text. label tanpa kurung siku.`,
+    '- Bahasa lirik mengikuti lirik sekarang atau bahan. Kata yang tertulis di bahan dipakai sebagai kata biasa.',
+    `- singers berisi id karakter dari daftar Karakter (bukan nama), atau "${ALL_SINGERS}" saja bila semua bernyanyi bersama. Jangan menggabung "${ALL_SINGERS}" dengan id lain.`,
+    '  singers bagian: penyanyi sebagian besar baris bagian itu. singers baris: [] bila sama dengan bagian; diisi bila baris itu dinyanyikan karakter lain.',
+    '- Pertahankan pembagian vokal di lirik sekarang dan bahan, kecuali arahan tambahan meminta lain. Usahakan tiap karakter kebagian baris.',
+    '- Bagian instrumental boleh tanpa baris (lines []). Bila arahan tambahan ada, ikuti selama tidak bertentangan dengan aturan ini.',
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      `Jenis video: ${videoTypeText(project.brief)}`,
+      ...(project.brief ? ['Cerita dan suasana:', orEmpty(project.brief.story), 'Lirik atau naskah lengkap:', orEmpty(project.brief.source)] : []),
+      'Style lagu:',
+      orEmpty(project.music.draft.styles),
+      'Karakter (id: nama, deskripsi, suara):',
+      ...(characters.length
+        ? characters.map((asset) => `- ${asset.id}: ${asset.name}. ${orEmpty(asset.description)} Suara: ${orEmpty(asset.voice?.description)}`)
+        : ['(belum ada karakter; isi singers dengan [] atau "semua")']),
+      ...scenes,
+      'Lirik lagu sekarang (penyanyi: baris):',
+      ...(current.length ? current : ['(kosong)']),
+      'Arahan tambahan:',
+      orEmpty(instruction),
     ]),
   ].join('\n');
 }

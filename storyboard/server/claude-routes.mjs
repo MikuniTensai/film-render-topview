@@ -21,6 +21,7 @@ export async function handleClaudeApi({ method, parts, body, send }) {
     if (route === 'POST /projects') return send(200, { projectId: store.createProject(body, topview.newProjectImageSettings()).id });
     if (parts[0] === 'projects' && parts[1] && parts.length === 4 && method === 'POST') {
       if (parts[2] === 'claude' && parts[3] === 'scenes') return send(200, { job: jobs.startScenes(parts[1], body) });
+      if (parts[2] === 'claude' && parts[3] === 'music-lyrics') return send(200, { job: jobs.startMusicLyrics(parts[1], body) });
       if (parts[2] === 'drafts' && parts[3] === 'apply') return send(200, { scenes: store.applyDrafts(parts[1], body.items) });
     }
   } catch (err) {

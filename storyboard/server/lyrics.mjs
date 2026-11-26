@@ -31,6 +31,32 @@ export function sectionsFromScenes(scenes) {
 }
 
 /**
+ * Draf lirik dari Claude ke bentuk badan PUT music/lyrics (kontrak bagian 4.6). Bagian yang scene-nya sama dengan bagian
+ * tersimpan memakai id dan suara acuan bagian itu, supaya waktu bagian, rentang, dan bar tetap menempel. Label dan
+ * teks dirapikan seperti sectionsFromScenes; aturan lain tetap dicek PUT saat Ay memakai draf.
+ */
+export function sectionsFromClaude(drafted, current) {
+  const used = new Set();
+  const singers = (ids) => (ids.includes(ALL_SINGERS) ? [ALL_SINGERS] : [...new Set(ids)]);
+  return drafted.map((item, index) => {
+    const fromSceneId = item.sceneId || null;
+    const match = fromSceneId ? current.find((section) => section.fromSceneId === fromSceneId && !used.has(section.id)) : null;
+    if (match) used.add(match.id);
+    return {
+      ...(match ? { id: match.id } : {}),
+      label: item.label.replace(/[\[\]\s]+/g, ' ').trim() || match?.label || `Bagian ${index + 1}`,
+      singers: singers(item.singers),
+      voiceAssetId: match?.voiceAssetId ?? null,
+      fromSceneId,
+      lines: item.lines.map((line) => ({
+        text: line.text.replace(/\s*[\r\n]+\s*/g, ' ').trim(),
+        singers: line.singers.length ? singers(line.singers) : null,
+      })),
+    };
+  });
+}
+
+/**
  * Teks lirik yang dikirim ke model musik (kontrak 4.4). Penanda bagian selalu ada; deskripsi suara hanya
  * bila `singerMarkers`. Nama karakter tidak pernah ditulis, karena bisa ikut dinyanyikan.
  */

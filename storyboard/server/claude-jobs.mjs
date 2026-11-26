@@ -9,6 +9,8 @@ import { claudeError, getStatus, runClaude } from './claude-runner.mjs';
 import { SURVEY_KINDS, SURVEY_SCHEMAS, SYSTEM_PROMPT, checkAnswers, checkSceneRequest, checkSurveyKind, sceneSchema, scenePrompt, surveyPrompt } from './claude-content.mjs';
 import { ASSET_DESCRIPTION_SCHEMA, ASSET_PROPOSAL_SCHEMA, assetDescriptionPrompt, assetProposalPrompt, checkAssetInstruction } from './claude-content.mjs';
 import { checkOutfitTextRequest, outfitTextPrompt, outfitTextSchema } from './claude-content.mjs';
+import { musicLyricsPrompt, musicLyricsSchema } from './claude-content.mjs';
+import { sectionsFromClaude } from './lyrics.mjs';
 
 const KEEP_FINISHED = 20;
 // Galat yang menghentikan sisa antrean "tulis semua". invalid-output hanya menggagalkan scene itu.
@@ -284,6 +286,42 @@ export function startOutfitText(projectId, body) {
     });
     if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
     job.result = { text: result.output.text.trim() };
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+// ---------- Lirik lagu (docs/kontrak-musik.md bagian 4.6) ----------
+
+/**
+ * Draf seluruh lirik lagu. Hasil hanya di `job.result.sections` (bentuk badan PUT music/lyrics); lirik tersimpan baru
+ * berubah saat Ay memakai draf. Lirik terkunci ditolak sejak awal, sama dengan PUT (409).
+ */
+export function startMusicLyrics(projectId, body) {
+  const project = store.getProject(projectId);
+  if (project.music.lyrics.lockedAt) throw new store.ConflictError('lyrics-locked', 'Lirik sudah dikunci. Buka kunci dulu supaya Claude bisa menulis ulang.');
+  const instruction = checkAssetInstruction(body);
+  const schema = musicLyricsSchema(project);
+  const prompt = musicLyricsPrompt(project, instruction);
+  const job = createJob('music-lyrics', { projectId, instruction });
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema,
+      systemPrompt: SYSTEM_PROMPT,
+      prompt,
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    let current;
+    try {
+      current = store.getProject(projectId).music.lyrics.sections;
+    } catch {
+      return finish(job, 'failed', claudeError('failed', { detail: 'Proyeknya dihapus selagi Claude menulis.' }));
+    }
+    job.result = { sections: sectionsFromClaude(result.output.sections, current) };
     finish(job, 'done');
   });
   return snapshot(job);

@@ -64,6 +64,7 @@ const TAIL = {
   scene: 'Isian scene tidak berubah.',
   asset: 'Deskripsi aset tidak berubah.',
   busana: 'Isian busana tidak berubah.',
+  lirik: 'Lirik tidak berubah.',
 };
 
 export function errorTitle(error, timeoutMs = 180000) {

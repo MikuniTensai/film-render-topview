@@ -144,6 +144,87 @@ export function songSeconds(music, settings) {
   return settings.songDurationSec ?? null;
 }
 
+// ---------- Perkiraan waktu per bagian (kontrak bagian 12) ----------
+// Hitungan tetap dari tempo dan jumlah bar, bukan tebakan Claude. Asumsi birama 4/4: satu bar = 4 ketukan = 240/BPM detik.
+
+export const TEMPO_DEFAULT = 124; // tempo di Konsep Great To Grow
+export const TEMPO_MIN = 40;
+export const TEMPO_MAX = 240;
+export const BARS_MAX = 256;
+// Satu suku kata per ketukan setengah: delapan suku kata mengisi satu bar 4/4 tanpa jeda.
+const SYLLABLES_PER_BAR = 8;
+const PHRASE_BARS = 4; // frasa lagu pop berkelompok 4 bar
+const INTRO_LEAD_BARS = 4; // musik pembuka sebelum vokal pertama
+const OUTRO_TAIL_BARS = 4; // musik penutup sesudah vokal terakhir
+const BREAK_MIN_BARS = 16; // dance break: rangkaian gerak diulang dua kali
+const EMPTY_BARS = 8; // bagian instrumental tanpa baris: satu frasa 8 bar
+
+/**
+ * Perkiraan suku kata: kelompok huruf vokal per kata (diftong ai, au, oi dihitung satu), paling sedikit satu per kata,
+ * jadi huruf yang dieja seperti "B! P! A!" tetap terhitung tiga.
+ */
+export function syllables(text) {
+  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).reduce((sum, word) => sum + Math.max(1, (word.match(/[aiueoéèê]+/g) || []).length), 0);
+}
+
+/** Bar satu baris: baris pendek (chant, hook) satu bar; tiap delapan suku kata menambah satu bar. */
+export const lineBars = (text) => Math.max(1, Math.ceil(syllables(text) / SYLLABLES_PER_BAR));
+
+/** Bar bawaan satu bagian dari barisnya dan jenis bagiannya (dibaca dari label), dibulatkan ke atas ke kelipatan 4. */
+export function defaultBars(section) {
+  const label = section.label.toLowerCase();
+  let bars = section.lines.reduce((sum, line) => sum + lineBars(line.text), 0);
+  if (/\bintro\b/.test(label)) bars += INTRO_LEAD_BARS;
+  if (/\b(outro|ending)\b/.test(label)) bars += OUTRO_TAIL_BARS;
+  if (/break|instrumental|interlude/.test(label)) bars = Math.max(bars, BREAK_MIN_BARS);
+  if (!bars) bars = EMPTY_BARS;
+  return Math.ceil(bars / PHRASE_BARS) * PHRASE_BARS;
+}
+
+/** Tempo dari style lagu bila tertulis ("tempo 124 BPM"), atau null. */
+export function tempoFromStyles(styles) {
+  const match = /(\d{2,3})\s*bpm/i.exec(styles || '');
+  const bpm = match ? Number(match[1]) : null;
+  return bpm >= TEMPO_MIN && bpm <= TEMPO_MAX ? bpm : null;
+}
+
+/** Tempo yang dipakai perkiraan dan asalnya: isian tempo, style lagu, atau bawaan. */
+export function tempoInUse(music) {
+  if (music.timing?.tempo) return { bpm: music.timing.tempo, source: 'isian' };
+  const fromStyles = tempoFromStyles(music.draft.styles);
+  return fromStyles ? { bpm: fromStyles, source: 'style' } : { bpm: TEMPO_DEFAULT, source: 'bawaan' };
+}
+
+/** "3:05" dari detik, dibulatkan ke detik terdekat. */
+export function formatSec(sec) {
+  const whole = Math.round(sec);
+  return `${Math.floor(whole / 60)}:${pad2(whole % 60)}`;
+}
+
+/**
+ * Mulai dan selesai tiap bagian berurutan, dari bar (ubahan Ay di `timing.bars`, atau bawaan) dan tempo.
+ * Bagian yang diulang (Chorus 2, Final Chorus) dihitung masing-masing karena tiap bagian lirik berdiri sendiri.
+ */
+export function estimateTimes(music) {
+  const { bpm, source } = tempoInUse(music);
+  const barSec = 240 / bpm;
+  let at = 0;
+  const rows = music.lyrics.sections.map((section) => {
+    const custom = section.id ? music.timing?.bars?.[section.id] ?? null : null;
+    const bars = custom ?? defaultBars(section);
+    const row = { id: section.id, label: section.label, bars, defaultBars: defaultBars(section), custom: custom !== null, startSec: at, endSec: at + bars * barSec };
+    at = row.endSec;
+    return row;
+  });
+  return { bpm, source, barSec, rows, totalSec: at, totalBars: rows.reduce((sum, row) => sum + row.bars, 0) };
+}
+
+/** Rentang scene asal bagian ini di lagu aktif (keputusan no. 35), atau null. */
+export function activeRange(music, section) {
+  const track = music.tracks.find((item) => item.id === music.activeTrackId);
+  return (track && section.fromSceneId && track.ranges?.[section.fromSceneId]) || null;
+}
+
 /** Puncak gelombang dari sampel audio: `count` nilai 0..1, puncak absolut per potongan, kanal pertama saja. */
 export function peaks(samples, count) {
   const out = new Array(count).fill(0);

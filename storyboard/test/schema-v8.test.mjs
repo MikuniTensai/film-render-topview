@@ -27,12 +27,14 @@ before(async () => {
 
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
+/** Tanpa field versi 8, dan tanpa `music.timing` versi 9 (schema-v9.test.mjs). */
 function withoutV8(project) {
   const copy = structuredClone(project);
   for (const asset of copy.assets) {
     delete asset.outfits;
     delete asset.mainOutfitId;
   }
+  delete copy.music.timing;
   return copy;
 }
 
@@ -47,19 +49,18 @@ test('fixture berbentuk data Ay: 12 scene, 12 panel, 6 aset, Intro 5 sebutan dan
   assert.equal(original.music.lyrics.sections.flatMap((section) => section.lines).length, 67);
 });
 
-test('versi 7 naik ke 8: isi selain outfits dan mainOutfitId sama persis', () => {
-  assert.equal(store.PROJECT_VERSION, 8);
+test('versi 7 naik ke terbaru: isi selain outfits, mainOutfitId, dan music.timing sama persis', () => {
   const project = store.getProject(GTG_ID);
-  assert.deepEqual(withoutV8(project), { ...original, version: 8 });
+  assert.deepEqual(withoutV8(project), { ...original, version: store.PROJECT_VERSION });
   for (const asset of project.assets) {
     assert.deepEqual(asset.outfits, []);
     assert.equal(asset.mainOutfitId, null);
   }
 });
 
-test('di disk: project.json versi 8, salinan project.v7.json sama persis, berkas media tidak tersentuh, trash kosong', () => {
+test('di disk: project.json versi terbaru, salinan project.v7.json sama persis, berkas media tidak tersentuh, trash kosong', () => {
   const onDisk = JSON.parse(fs.readFileSync(dir('project.json'), 'utf8'));
-  assert.equal(onDisk.version, 8);
+  assert.equal(onDisk.version, store.PROJECT_VERSION);
   assert.deepEqual(onDisk, store.getProject(GTG_ID));
   assert.equal(fs.readFileSync(dir('project.v7.json'), 'utf8'), originalText);
   const files = greatToGrowFiles(original);
@@ -68,7 +69,7 @@ test('di disk: project.json versi 8, salinan project.v7.json sama persis, berkas
   assert.deepEqual(fs.readdirSync(dir('trash')), []);
 });
 
-test('muat ulang proyek v8 tidak menulis project.json lagi', async () => {
+test('muat ulang proyek versi terbaru tidak menulis project.json lagi', async () => {
   const before = fs.statSync(dir('project.json')).mtimeMs;
   const text = fs.readFileSync(dir('project.json'), 'utf8');
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -83,7 +84,7 @@ test('salinan project.v7.json dibuat sekali: berkas v7 lain yang dimuat kemudian
   store.loadProjects();
   await store.flushWrites();
   assert.equal(store.getProject(GTG_ID).title, 'Dipulihkan dari salinan lain');
-  assert.equal(store.getProject(GTG_ID).version, 8);
+  assert.equal(store.getProject(GTG_ID).version, store.PROJECT_VERSION);
   assert.equal(fs.readFileSync(dir('project.v7.json'), 'utf8'), originalText);
 });
 
