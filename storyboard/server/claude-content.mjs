@@ -1,13 +1,16 @@
 // Schema keluaran, validasi jawaban survei, dan teks prompt untuk Claude.
 // Kontrak: docs/kontrak-claude.md bagian 4.2, 4.4, dan 6.
-import { ALL_SINGERS } from './lyrics.mjs';
+import { ALL_SINGERS, nameIn } from './lyrics.mjs';
 import { MARK_LIMITS } from './mark-image.mjs';
+import { stylesToSend } from './music-topview.mjs';
 import {
   ASSET_KINDS,
   ASSET_LIMITS,
   InputError,
   LYRICS_LIMITS,
   MAX_CLAUDE_SCENES,
+  MUSIC_LIMITS,
+  cleanTags,
   OUTFIT_LIMITS,
   SCENE_FIELDS,
   SCENE_LIMITS,
@@ -459,10 +462,12 @@ export function musicLyricsSchema(project) {
   };
 }
 
+const singerNames = (characters, ids) =>
+  ids.includes(ALL_SINGERS) ? 'semua' : characters.filter((asset) => ids.includes(asset.id)).map((asset) => asset.name).join(', ') || '(belum ada)';
+
 export function musicLyricsPrompt(project, instruction) {
   const characters = charactersOf(project);
-  const nameOf = (ids) =>
-    ids.includes(ALL_SINGERS) ? 'semua' : characters.filter((asset) => ids.includes(asset.id)).map((asset) => asset.name).join(', ') || '(belum ada)';
+  const nameOf = (ids) => singerNames(characters, ids);
   const scenes = project.scenes.flatMap((scene, i) => [
     `--- Scene ${String(i + 1).padStart(2, '0')} (sceneId ${scene.id}) ---`,
     `Judul: ${orEmpty(scene.title)}`,
@@ -517,4 +522,90 @@ export function musicLyricsPrompt(project, instruction) {
       orEmpty(instruction),
     ]),
   ].join('\n');
+}
+
+// ---------- Style, Tema, dan Tag lagu (Draf lagu, docs/kontrak-musik.md bagian 4.9) ----------
+// Draf tidak disimpan di server: layar menampilkan sebelum dan sesudah, lalu Ay yang menyimpan lewat PATCH music/draft.
+
+/** `limit`: batas teks style gabungan model terpilih, atau batas simpan bila model belum terbaca. */
+export function musicStyleSchema(limit) {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['styles', 'theme', 'tags'],
+    properties: {
+      styles: text(Math.min(limit, MUSIC_LIMITS.styles), 1),
+      theme: text(MUSIC_LIMITS.theme),
+      tags: { type: 'array', maxItems: MUSIC_LIMITS.tagCount, items: text(MUSIC_LIMITS.tag, 1) },
+    },
+  };
+}
+
+/** `limit` dan `modelName` dari konfigurasi musik Topview (`modelName` null bila batasnya batas simpan). */
+export function musicStylePrompt(project, { instruction, limit, modelName }) {
+  const characters = charactersOf(project);
+  const { draft, lyrics } = project.music;
+  const sung = lyrics.sections.flatMap((section) => [
+    `[${section.label}] penyanyi bagian: ${singerNames(characters, section.singers)}`,
+    ...section.lines.map((line) => `${singerNames(characters, line.singers ?? section.singers)}: ${line.text}`),
+  ]);
+  const where = modelName ? `batas model ${modelName}` : 'batas model belum terbaca, jadi ini batas simpan aplikasi';
+  return [
+    'Tulis isian Style, Tema, dan Tag untuk generator lagu AI, dalam bentuk JSON sesuai schema.',
+    'Ketiganya dikirim ke model musik sebagai satu teks style dengan bentuk:',
+    '  <styles>',
+    '  Theme: <theme>',
+    '  Tags: <tag1>, <tag2>, <tag3>',
+    `Teks gabungan itu paling banyak ${limit} karakter (${where}), termasuk awalan "Theme: " dan "Tags: ", koma, spasi, dan baris baru. Sisakan ruang, jangan sampai mepet.`,
+    '- styles: genre, tempo dalam BPM, instrumen, susunan vokal grup, dan suasana, ringkas dan padat. Susunan vokal diambil dari deskripsi suara Karakter dan pembagian penyanyi di lirik.',
+    `- theme: pesan lagu dalam satu atau dua kalimat, maksimal ${MUSIC_LIMITS.theme} karakter.`,
+    `- tags: 3 sampai 12 kata kunci pendek, tiap tag maksimal ${MUSIC_LIMITS.tag} karakter, tanpa koma, tanpa tag kembar, paling banyak ${MUSIC_LIMITS.tagCount}.`,
+    '- Bahasa Inggris untuk ketiganya, kecuali arahan tambahan meminta bahasa lain.',
+    '- Jangan menulis nama karakter atau nama orang di isian mana pun: teksnya dikirim ke model musik dan nama bisa ikut dinyanyikan. Jangan menyebut nama artis, grup, atau judul lagu yang sudah ada.',
+    '- Bila Style, Tema, atau Tag sekarang terisi, anggap ini revisi: pertahankan yang cocok dengan lirik dan bahan, perbaiki yang kurang.',
+    '- Bila arahan tambahan ada, ikuti selama tidak bertentangan dengan aturan ini.',
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      `Jenis video: ${videoTypeText(project.brief)}`,
+      ...(project.brief ? ['Cerita dan suasana:', orEmpty(project.brief.story), 'Konsep atau naskah lengkap:', orEmpty(project.brief.source)] : []),
+      'Karakter penyanyi (nama: deskripsi suara):',
+      ...(characters.length ? characters.map((asset) => `- ${asset.name}: ${orEmpty(asset.voice?.description)}`) : ['(belum ada karakter)']),
+      'Lirik terkunci (penyanyi: baris):',
+      ...(sung.length ? sung : ['(kosong)']),
+      'Style sekarang:',
+      orEmpty(draft.styles),
+      `Tema sekarang: ${orEmpty(draft.theme)}`,
+      `Tag sekarang: ${draft.tags?.length ? draft.tags.join(', ') : '(kosong)'}`,
+      'Arahan tambahan:',
+      orEmpty(instruction),
+    ]),
+  ].join('\n');
+}
+
+/**
+ * Jawaban Claude yang sudah lolos schema menjadi draf Style, Tema, dan Tag, dengan aturan yang sama dengan PATCH
+ * music/draft. Teks gabungan di atas `limit` dipangkas dengan membuang tag dari belakang (disebut di `notes`); bila
+ * tetap tidak muat, atau ada nama Karakter, hasilnya `{ problem }` dan tidak ada yang dipakai.
+ */
+export function musicStyleFromClaude(output, { limit, modelName, characters }) {
+  const styles = output.styles.trim();
+  const theme = output.theme.replace(/\s+/g, ' ').trim();
+  if (!styles) return { problem: 'Claude mengirim Style kosong.' };
+  let tags;
+  try {
+    tags = cleanTags(output.tags);
+  } catch (err) {
+    if (!(err instanceof InputError)) throw err;
+    return { problem: `Tag dari Claude tidak memenuhi aturan: ${err.message}` };
+  }
+  const named = characters.filter((asset) => nameIn([styles, theme, ...tags].join('\n'), asset.name)).map((asset) => asset.name);
+  if (named.length) return { problem: `Claude menulis nama karakter (${named.join(', ')}). Nama tidak boleh masuk teks style karena bisa ikut dinyanyikan.` };
+  const dropped = [];
+  while (tags.length && stylesToSend({ styles, theme, tags }).length > limit) dropped.unshift(tags.pop());
+  const chars = stylesToSend({ styles, theme, tags }).length;
+  const of = `${limit.toLocaleString('id-ID')} karakter${modelName ? ` (${modelName})` : ''}`;
+  if (chars > limit) return { problem: `Teks style gabungan dari Claude ${chars.toLocaleString('id-ID')} karakter, tetap lebih dari batas ${of} walau semua tag dibuang.` };
+  const notes = dropped.length ? [`${dropped.length} tag terakhir dari Claude dibuang supaya teks gabungan muat batas ${of}: ${dropped.join(', ')}.`] : [];
+  return { draft: { styles, theme, tags, chars, limit, modelName, notes } };
 }

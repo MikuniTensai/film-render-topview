@@ -22,6 +22,7 @@
 | MU6 | waktu bagian, rentang scene (potongan MU7 butir 1), lirik dan penyanyi turunan, centang lip sync | berlaku (bagian 9); waktu bagian dari scene memakai rentang scene (Ay no. 35) |
 | MU7, MU8, MU12 | masalah rentang dan potongan, ekspor, klip lip sync | belum ada. Field skemanya sudah ada (bagian 1); rute di bagian 11 masih usulan |
 | Lirik Claude dan perkiraan waktu | tulis ulang lirik dengan Claude (4.6), skema v9 dan perkiraan waktu per bagian (bagian 12). Permintaan Ay 26 Nov: "generate lyrik ulang dan rekomendasi detiknya sampai menitnya" | berlaku, jalur `jalur/musik-2` |
+| Style, Tema, Tag dengan Claude | draf ketiga isian dari Claude, ditinjau sebelum dipakai (4.9). Permintaan Ay 26 Nov | belum di-commit, jalur `jalur/perbaikan-aset`; belum dicoba dengan Claude asli |
 | Lirik utuh | langkah Lirik dua sisi: satu kotak teks seluruh lirik dan isian per bagian, sinkron dua arah (4.7). Keputusan Ay no. 45 | berlaku di klien, jalur `jalur/lirik-utuh`; server dan skema tidak berubah |
 
 ## Keputusan MQ6 sampai MQ10
@@ -305,7 +306,7 @@ costEstimate, balance, problems, notes, planSha }`.
 
 - `fields` = isi `req` `topview_generate_music` persis, tanpa `referenceAudio`: `model` (= `draft.model`, wajib dipilih
   Ay; tidak ada model bawaan untuk pesanan berbayar), `lyrics` (teks 4.4; tidak dikirim bila `instrumental`), `styles`
-  (bila tidak kosong, spasi tepi dibuang), `instrumental` dan `enhancePrompt` (hanya bila `true`). `boardId` tidak dikirim
+  (bila tidak kosong; susunannya di bagian 5), `instrumental` dan `enhancePrompt` (hanya bila `true`). `boardId` tidak dikirim
   (Board bawaan).
 - `reference`: `{ assetId, name, file, mime, bytes, durationSec }` atau `null`. `voiceOptions`: Karakter dengan rekaman
   berizin `{ assetId, name, durationSec, problems }` (masalah terhadap batas model terpilih). `voiceMissing`: nama Karakter
@@ -362,6 +363,40 @@ Suara acuan (menggantikan `REFERENCE_SENDABLE = false`; batas API: satu `referen
 - Audio acuan unggahan (`kind: "unggah"`) belum dikirim: butir `problems` di pratinjau.
 - Rekaman tidak pernah dikirim ke `topview_clone_voice`.
 
+### 4.9 Isi Style, Tema, dan Tag dengan Claude
+
+Permintaan Ay 26 Nov: "buatkan generate by claude juga stye tema tag".
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `POST /claude/music-style` | `{ instruction }` (boleh kosong, maks 1000) | `{ job }`, `kind: "music-style"`; pantau lewat `GET /api/claude/jobs/<id>` |
+
+- Pola `claude -p` dan galat sama dengan 4.6 (`busy`, `not-installed`, `not-logged-in`, `usage-limit`, `timeout`,
+  `invalid-output`, batal). Tidak memotong kredit dan tidak memesan apa pun di Topview.
+- Lirik belum terkunci: **409** `lyrics-unlocked` sebelum Claude dipanggil (bahannya lirik terkunci, dan Draf lagu baru
+  tampil sesudah lirik dikunci). Proyek tidak ada: 404.
+- Batas: `limits.styles` model `draft.model` (atau model pertama, seperti 4.4) dari konfigurasi musik Topview yang
+  ter-cache. Topview belum terhubung, model tidak ada, atau batas tidak terbaca: batas simpan 4000 dipakai dan alasannya
+  menjadi butir pertama `notes`. Pratinjau generate (4.8) tetap mengecek ulang batas model.
+- Bahan: nama proyek, jenis video, cerita dan konsep/naskah brief, Karakter (nama dan deskripsi suara), lirik terkunci per
+  bagian dengan penyanyi per baris, Style/Tema/Tag sekarang, batas teks gabungan, dan arahan. Nama dikirim ke Claude
+  seperti 4.6; prompt melarang nama karakter, nama orang, artis, grup, dan judul lagu di keluaran. Bahasa Inggris kecuali
+  arahan meminta lain.
+- Schema keluaran: `{ styles (1 sampai min(batas, 4000)), theme (maks 300), tags[] (maks 20, tiap tag 1 sampai 40) }`.
+  Di luar schema: `invalid-output`.
+- Perapian di server dengan aturan bagian 5: `styles` tanpa spasi tepi, `theme` spasi dipadatkan, tag lewat `cleanTags`
+  (spasi dipadatkan, kosong dan kembar tanpa beda huruf besar dibuang). Ditolak sebagai `invalid-output` dengan `detail`
+  yang menyebut sebabnya: Style kosong, tag berkoma, nama Karakter proyek (kata utuh, tanpa beda huruf besar) di isian mana
+  pun, atau teks gabungan (`stylesToSend`) tetap di atas batas walau semua tag dibuang. Teks gabungan di atas batas
+  dipangkas dengan membuang tag dari belakang; tag yang dibuang disebut di `notes`.
+- Hasil hanya di `job.result`: `{ styles, theme, tags, chars, limit, modelName, notes }`. `chars` = panjang teks gabungan,
+  `modelName` `null` bila `limit` adalah batas simpan. **Tidak ada yang tersimpan** sampai layar mengirim `styles`,
+  `theme`, dan `tags` lewat `PATCH /music/draft` (tombol "Pakai tulisan Claude").
+- Layar (Draf lagu, di bawah Tag): kotak arahan dan tombol "Isi Style, Tema, Tag dengan Claude"; saat berjalan tombol
+  diganti status dan "Batalkan penulisan"; hasil tampil sebagai sebelum dan sesudah per isian, catatan, peringatan bila
+  model yang dipilih sekarang menerima lebih sedikit dari `chars`, lalu "Buang draf" atau "Pakai tulisan Claude". Arahan
+  tetap bisa diubah dan "Tulis ulang dengan Claude" membuat draf baru.
+
 ## 5. Draf musik (`PATCH /api/projects/<id>/music/draft`)
 
 Badan: sebagian dari field di bawah. Jawaban `{ draft }`. Field tak dikenal: 400.
@@ -369,9 +404,16 @@ Badan: sebagian dari field di bawah. Jawaban `{ draft }`. Field tak dikenal: 400
 | Field | Aturan |
 |---|---|
 | `model` | `submitModel`, teks maks 160, atau `null` (= model pertama dari konfigurasi). Keberadaannya dicek saat kompilasi dan pratinjau, bukan saat simpan |
-| `styles` | teks maks 4000 (batas simpan). Batas model (`limits.styles`) dicek di pratinjau MU4, teks tidak dipotong |
+| `styles` | teks maks 4000 (batas simpan). Batas model (`limits.styles`) dicek di pratinjau MU4 terhadap teks style gabungan (di bawah), teks tidak dipotong |
+| `theme` | teks maks 300, tema atau pesan lagu. Bawaan `""` |
+| `tags` | daftar teks, tiap tag maks 40 tanpa koma, paling banyak 20. Spasi dipadatkan dan dibuang di tepi; tag kosong dan duplikat (tanpa beda huruf besar) dibuang. Bawaan `[]` |
 | `instrumental`, `enhancePrompt`, `singerMarkers` | boolean |
 | `reference` | `null`, `{ kind: "unggah", referenceId }`, atau `{ kind: "karakter", assetId }` (bagian 6) |
+
+Topview hanya punya satu isian `styles`, jadi yang dikirim adalah teks gabungan (`stylesToSend` di
+`server/music-topview.mjs`, salinannya `styleText` di `public/js/musik.js`): `styles` tanpa spasi tepi, lalu baris
+`Theme: <theme>` (spasi dipadatkan) dan baris `Tags: <tag1>, <tag2>`, masing-masing hanya bila diisi, dipisah baris baru.
+Draf baru dan draf tersimpan sebelum 26 Nov tidak punya `theme` dan `tags` sampai diisi; tanpa isian keduanya dibaca kosong, tanpa menaikkan versi skema.
 
 Style bawaan kosong. Tombol "Pakai deskripsi dari brief" adalah aksi UI yang mengirim `styles`; server tidak mengisi
 sendiri.

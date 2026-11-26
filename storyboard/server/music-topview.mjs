@@ -148,6 +148,16 @@ export function lyricsToSend(project) {
 
 // ---------- Pratinjau dan konfirmasi ----------
 
+/**
+ * Teks style yang dikirim: Style, lalu baris "Theme:" dan "Tags:" bila diisi (Topview hanya punya satu isian style).
+ * Draf sebelum tema dan tag ada tidak punya kedua isian itu. Sama persis dengan styleText di public/js/musik.js.
+ */
+export function stylesToSend(draft) {
+  const theme = (draft.theme ?? '').replace(/\s+/g, ' ').trim();
+  const tags = draft.tags ?? [];
+  return [draft.styles.trim(), theme && `Theme: ${theme}`, tags.length && `Tags: ${tags.join(', ')}`].filter(Boolean).join('\n');
+}
+
 /** Rencana generate lagu dari lirik terkunci dan draf musik. Tidak mengirim, mengunggah, atau memesan apa pun. */
 export async function previewMusic(projectId) {
   const project = store.getProject(projectId);
@@ -165,7 +175,8 @@ export async function previewMusic(projectId) {
   const fields = { model: draft.model };
   if (draft.instrumental) notes.push('Instrumental: lirik tidak dikirim.');
   else fields.lyrics = sent.text;
-  if (draft.styles.trim()) fields.styles = draft.styles.trim();
+  const styles = stylesToSend(draft);
+  if (styles) fields.styles = styles;
   if (draft.instrumental) fields.instrumental = true;
   if (draft.enhancePrompt) fields.enhancePrompt = true;
   const lyricsLimit = model?.limits.lyrics ?? null;
@@ -177,7 +188,7 @@ export async function previewMusic(projectId) {
     }
   }
   if (model && fields.styles && stylesLimit !== null && fields.styles.length > stylesLimit) {
-    problems.push(`Style ${angka(fields.styles.length)} karakter, ${model.displayName} menerima paling banyak ${angka(stylesLimit)}.`);
+    problems.push(`Style beserta tema dan tag ${angka(fields.styles.length)} karakter, ${model.displayName} menerima paling banyak ${angka(stylesLimit)}.`);
   }
   if (draft.instrumental && !fields.styles) problems.push('Instrumental tanpa style: isi style supaya model tahu musik apa yang dibuat.');
 

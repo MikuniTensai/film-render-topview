@@ -306,3 +306,67 @@ test('readMusicTask: status dan tautan audio dibaca longgar, gambar dilewati', a
   assert.equal(readMusicTask({ status: 'processing' }).status, 'running');
   assert.deepEqual(readMusicTask({ status: 'failed', errorMsg: 'x' }), { status: 'fail', errorMessage: 'x', urls: [] });
 });
+
+test('tema dan tag: draf lama terbaca kosong, tag dirapikan, isian buruk ditolak', async () => {
+  const old = (await music(STUCK_ID)).draft;
+  assert.equal('theme' in old || 'tags' in old, false, 'draf lama tidak ditulis ulang saat dimuat');
+  const { stylesToSend } = await import('../server/music-topview.mjs');
+  assert.equal(stylesToSend(old), '');
+  assert.equal(stylesToSend({ ...old, styles: '  K-pop  ' }), 'K-pop');
+
+  const cleaned = await api('PATCH', inProject('/music/draft', STUCK_ID), { tags: ['  k-pop ', 'K-POP', '', 'senam   pagi', 'upbeat'] });
+  assert.equal(cleaned.status, 200);
+  assert.deepEqual(cleaned.data.draft.tags, ['k-pop', 'senam pagi', 'upbeat']);
+  assert.equal(cleaned.data.draft.theme, undefined, 'isian yang tidak dikirim tidak ditambahkan');
+
+  for (const [patch, pesan] of [
+    [{ tags: 'k-pop' }, /Tag harus daftar teks/],
+    [{ tags: ['a', 3] }, /Tag harus daftar teks/],
+    [{ tags: ['pop, rock'] }, /memuat koma/],
+    [{ tags: ['x'.repeat(41)] }, /maksimal 40/],
+    [{ tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }, /Maksimal 20 tag/],
+    [{ theme: 'x'.repeat(301) }, /maksimal 300/],
+    [{ theme: 5 }, /harus berupa teks/],
+  ]) {
+    const refused = await api('PATCH', inProject('/music/draft', STUCK_ID), patch);
+    assert.equal(refused.status, 400, JSON.stringify(patch).slice(0, 60));
+    assert.match(refused.data.error, pesan);
+  }
+  assert.deepEqual((await music(STUCK_ID)).draft.tags, ['k-pop', 'senam pagi', 'upbeat'], 'penolakan tidak mengubah draf');
+});
+
+test('tema dan tag ikut teks style: dialog, planSha, batas model, dan generate ulang jadi versi baru', async () => {
+  const before = await preview();
+  assert.equal(before.fields.styles, 'K-pop, 124 BPM');
+
+  await draft({ theme: ' Great To Grow:\n goal setting, terus berkembang ' });
+  const withTheme = await preview();
+  assert.equal(withTheme.fields.styles, 'K-pop, 124 BPM\nTheme: Great To Grow: goal setting, terus berkembang');
+  assert.notEqual(withTheme.planSha, before.planSha);
+
+  await draft({ tags: ['k-pop', 'senam', 'upbeat'] });
+  const plan = await preview();
+  const expected = 'K-pop, 124 BPM\nTheme: Great To Grow: goal setting, terus berkembang\nTags: k-pop, senam, upbeat';
+  assert.equal(plan.fields.styles, expected);
+  assert.notEqual(plan.planSha, withTheme.planSha);
+  assert.deepEqual(plan.problems, []);
+  const { styleText } = await import('../public/js/musik.js');
+  assert.equal(styleText((await music()).draft), expected, 'penghitung di layar memakai teks yang sama');
+
+  // Batas model menghitung teks gabungan: Style sendiri muat, gabungannya tidak.
+  const limit = plan.stylesLimit;
+  await draft({ styles: 'p'.repeat(limit - 10) });
+  const over = await preview();
+  assert.ok(over.problems.some((problem) => problem.startsWith(`Style beserta tema dan tag ${(over.fields.styles.length).toLocaleString('id-ID')} karakter`)), over.problems.join(' | '));
+  assert.equal((await generate({ confirm: true, planSha: over.planSha })).status, 400);
+
+  await draft({ styles: 'K-pop, 124 BPM' });
+  const ready = await preview();
+  const count = (await music()).tracks.length;
+  const orders = calls('topview_generate_music');
+  assert.equal((await generate({ confirm: true, planSha: ready.planSha })).status, 200);
+  const done = await waitFor(music, (item) => item.tracks.length === count + 1 && !item.job, 'versi baru dengan tema dan tag');
+  assert.equal(calls('topview_generate_music'), orders + 1);
+  assert.equal(fake.callsTo('topview_generate_music').at(-1).args.req.styles, expected);
+  assert.equal(done.tracks.at(-1).request.styles, expected);
+});

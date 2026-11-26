@@ -1187,7 +1187,20 @@ export function musicLyricsJob(projectId) {
   return Object.values(state.claudeJobs).filter((job) => job.kind === 'music-lyrics' && job.projectId === projectId).at(-1) || null;
 }
 
-export const referenceOptions = () => api.get(`${base()}/music/reference-options`);
+/** Draf Style, Tema, dan Tag dari Claude (kontrak 4.9). Isian yang belum terkirim disimpan dulu supaya Claude membaca teks yang tampil. */
+export async function startMusicStyleJob(instruction) {
+  await flushSaves();
+  const { job } = await api.post(`${base()}/claude/music-style`, { instruction });
+  trackJob(job);
+  return job;
+}
+
+/** Job style lagu terakhir untuk proyek ini, atau null. */
+export function musicStyleJob(projectId) {
+  return Object.values(state.claudeJobs).filter((job) => job.kind === 'music-style' && job.projectId === projectId).at(-1) || null;
+}
+
+export const referenceOptions = () =>api.get(`${base()}/music/reference-options`);
 
 /** Rencana generate lagu (kontrak 4.8). Isian draf yang masih menunggu disimpan dulu, supaya rencananya sama dengan layar. */
 export async function previewMusicGeneration() {

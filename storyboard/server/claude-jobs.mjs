@@ -11,6 +11,8 @@ import { ASSET_DESCRIPTION_SCHEMA, ASSET_PROPOSAL_SCHEMA, assetDescriptionPrompt
 import { checkOutfitTextRequest, outfitTextPrompt, outfitTextSchema } from './claude-content.mjs';
 import { MARK_TEXT_SCHEMA, markTextPrompt } from './claude-content.mjs';
 import { musicLyricsPrompt, musicLyricsSchema } from './claude-content.mjs';
+import { musicStyleFromClaude, musicStylePrompt, musicStyleSchema } from './claude-content.mjs';
+import * as topview from './topview.mjs';
 import { markTextRequest } from './mark.mjs';
 import { sectionsFromClaude } from './lyrics.mjs';
 
@@ -341,6 +343,56 @@ export function startMusicLyrics(projectId, body) {
       return finish(job, 'failed', claudeError('failed', { detail: 'Proyeknya dihapus selagi Claude menulis.' }));
     }
     job.result = { sections: sectionsFromClaude(result.output.sections, current) };
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+/**
+ * Batas teks style gabungan untuk model terpilih (atau model pertama, seperti kompilasi lirik). Membaca konfigurasi
+ * musik Topview yang ter-cache, tanpa memesan apa pun. Bila tidak terbaca, batas simpan dipakai dan disebut di `note`.
+ */
+async function musicStyleLimit(project) {
+  const fallback = (why) => ({ limit: store.MUSIC_LIMITS.styles, modelName: null, note: `${why} Batas simpan ${store.MUSIC_LIMITS.styles.toLocaleString('id-ID')} karakter yang dipakai; pratinjau generate mengecek ulang batas model.` });
+  if (!topview.isConnected()) return fallback('Topview belum terhubung, batas style model belum terbaca.');
+  let models;
+  try {
+    ({ models } = await topview.getMusicModels());
+  } catch (err) {
+    log('warn', `Batas style model musik tidak terbaca: ${err.message}`, { projectId: project.id });
+    return fallback(`Batas style model tidak terbaca (${err.message}).`);
+  }
+  const { model: wanted } = project.music.draft;
+  const model = wanted ? models.find((item) => item.submitModel === wanted) : models[0];
+  if (!model) return fallback(wanted ? `Model musik "${wanted}" tidak ada lagi di daftar Topview.` : 'Topview tidak mengirim model musik.');
+  if (model.limits.styles === null) return fallback(`Batas style ${model.displayName} tidak terbaca dari Topview.`);
+  return { limit: model.limits.styles, modelName: model.displayName, note: null };
+}
+
+/**
+ * Draf Style, Tema, dan Tag (docs/kontrak-musik.md bagian 4.9). Hasil hanya di `job.result`; draf musik berubah saat Ay
+ * memakainya lewat PATCH music/draft. Lirik belum terkunci ditolak sejak awal, karena bahannya lirik terkunci.
+ */
+export function startMusicStyle(projectId, body) {
+  const project = store.getProject(projectId);
+  if (!project.music.lyrics.lockedAt) throw new store.ConflictError('lyrics-unlocked', 'Kunci lirik dulu. Claude menyusun style dari lirik terkunci.');
+  const instruction = checkAssetInstruction(body);
+  const job = createJob('music-style', { projectId, instruction });
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const { limit, modelName, note } = await musicStyleLimit(project);
+    const result = await runClaude({
+      schema: musicStyleSchema(limit),
+      systemPrompt: SYSTEM_PROMPT,
+      prompt: musicStylePrompt(project, { instruction, limit, modelName }),
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    const made = musicStyleFromClaude(result.output, { limit, modelName, characters: project.assets.filter((asset) => asset.kind === 'character') });
+    if (made.problem) return finish(job, 'failed', claudeError('invalid-output', { detail: made.problem, raw: JSON.stringify(result.output) }));
+    job.result = { ...made.draft, notes: [...(note ? [note] : []), ...made.draft.notes] };
     finish(job, 'done');
   });
   return snapshot(job);

@@ -65,6 +65,7 @@ export const TAIL = {
   asset: 'Deskripsi aset tidak berubah.',
   busana: 'Isian busana tidak berubah.',
   lirik: 'Lirik tidak berubah.',
+  style: 'Style, Tema, dan Tag tidak berubah.',
   tandai: 'Instruksi tidak berubah.',
 };
 

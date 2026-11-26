@@ -1527,7 +1527,7 @@ export function addClipVideo(clipId, video) {
 // ---------- Musik proyek (skema versi 7, docs/kontrak-musik.md) ----------
 
 export const LYRICS_LIMITS = { sections: 60, lines: 80, label: 60, line: 300 };
-export const MUSIC_LIMITS = { styles: 4000, model: 160, title: 120, references: 10, tracks: 50 };
+export const MUSIC_LIMITS = { styles: 4000, theme: 300, tag: 40, tagCount: 20, model: 160, title: 120, references: 10, tracks: 50 };
 const DRAFT_FLAGS = ['instrumental', 'enhancePrompt', 'singerMarkers'];
 
 // Simpan teks yang diketik (lirik, draf) tidak lewat sini, supaya teks di klien tidak tertimpa (pola updateScene).
@@ -1699,15 +1699,32 @@ function checkReference(project, value) {
   return { kind: 'karakter', assetId: asset.id };
 }
 
+/** Tag dirapikan: spasi dipadatkan, kosong dan duplikat (tanpa beda huruf besar) dibuang. Koma memisah tag di teks style. */
+export function cleanTags(value) {
+  if (!Array.isArray(value) || value.some((tag) => typeof tag !== 'string')) throw new InputError('Tag harus daftar teks.');
+  const tags = [];
+  for (const raw of value) {
+    const tag = raw.replace(/\s+/g, ' ').trim();
+    if (!tag || tags.some((item) => item.toLowerCase() === tag.toLowerCase())) continue;
+    if (tag.includes(',')) throw new InputError(`Tag "${tag}" memuat koma. Pisahkan jadi dua tag.`);
+    if (tag.length > MUSIC_LIMITS.tag) throw new InputError(`Tag "${tag}" terlalu panjang (maksimal ${MUSIC_LIMITS.tag} karakter).`);
+    tags.push(tag);
+  }
+  if (tags.length > MUSIC_LIMITS.tagCount) throw new InputError(`Maksimal ${MUSIC_LIMITS.tagCount} tag.`);
+  return tags;
+}
+
 /** Isian generate musik (kontrak bagian 5). Keberadaan model di Topview dicek saat kompilasi dan pratinjau. */
 export function updateMusicDraft(projectId, patch) {
   const project = getProject(projectId);
   checkObject(patch, 'draf musik');
-  const extra = Object.keys(patch).filter((key) => !['model', 'styles', 'reference', ...DRAFT_FLAGS].includes(key));
+  const extra = Object.keys(patch).filter((key) => !['model', 'styles', 'theme', 'tags', 'reference', ...DRAFT_FLAGS].includes(key));
   if (extra.length) throw new InputError(`Isian draf musik tidak dikenal: ${extra.join(', ')}.`);
-  const next = pickStrings(patch, ['model', 'styles'], MUSIC_LIMITS);
+  const next = pickStrings(patch, ['model', 'styles', 'theme'], MUSIC_LIMITS);
   if ('model' in next) next.model = next.model?.trim() || null;
   if ('styles' in next) next.styles ??= '';
+  if ('theme' in next) next.theme ??= '';
+  if ('tags' in patch) next.tags = cleanTags(patch.tags);
   for (const key of DRAFT_FLAGS) {
     if (!(key in patch)) continue;
     if (typeof patch[key] !== 'boolean') throw new InputError(`Isian "${key}" harus benar atau salah.`);

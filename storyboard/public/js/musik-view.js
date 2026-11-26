@@ -28,6 +28,8 @@ import {
   saveLyrics,
   startMusicGeneration,
   startMusicLyricsJob,
+  startMusicStyleJob,
+  musicStyleJob,
   uploadTrack,
   useStore,
 } from './store.js';
@@ -76,6 +78,11 @@ import {
   singerNames,
   singersForSection,
   stepNotes,
+  styleText,
+  addTags,
+  TAG_MAX,
+  TAGS_MAX,
+  THEME_MAX,
   withLineSingers,
 } from './musik.js';
 
@@ -1469,7 +1476,8 @@ function DrafLagu({ project, music }) {
   const sent = compiled.data?.chars ?? null;
   const lyricMax = model?.limits.lyrics ?? null;
   const styleMax = model?.limits.styles ?? null;
-  const list = musicModels.list.map((item) => ({ ...item, model: item.submitModel }));
+  const styleSent = styleText(draft).length;
+  const list =musicModels.list.map((item) => ({ ...item, model: item.submitModel }));
   return html`
     <section class="island scene-fields urut-3" aria-labelledby="lagu-draf">
       <h2 id="lagu-draf" class="label-caps">Draf lagu</h2>
@@ -1503,8 +1511,8 @@ function DrafLagu({ project, music }) {
       <div class="field">
         <div class="field-head">
           <label class="field-label" for="lagu-style">Style</label>
-          <span class=${styleMax !== null && draft.styles.length > styleMax ? 'field-hint numeric status-error' : 'field-hint numeric'}>
-            ${styleMax !== null ? `${ribu(draft.styles.length)} dari ${ribu(styleMax)}` : `${ribu(draft.styles.length)} karakter`}
+          <span class=${styleMax !== null && styleSent > styleMax ? 'field-hint numeric status-error' : 'field-hint numeric'}>
+            ${styleMax !== null ? `${ribu(styleSent)} dari ${ribu(styleMax)}` : `${ribu(styleSent)} karakter`}
           </span>
         </div>
         <textarea
@@ -1520,9 +1528,25 @@ function DrafLagu({ project, music }) {
         <span id="lagu-style-hint" class="field-hint">
           Genre, tempo, jenis vokal, suasana.${musicModels.status === 'ready' && musicModels.list.some((item) => item.limits.styles)
             ? ` Batasnya mengikuti model: ${musicModels.list.filter((item) => item.limits.styles).map((item) => `${item.displayName} ${ribu(item.limits.styles)}`).join(', ')} karakter.`
-            : ''}
+            : ''} Angka di atas menghitung Style beserta Tema dan Tag, karena ketiganya dikirim sebagai satu teks style.
         </span>
       </div>
+      <div class="field">
+        <label class="field-label" for="lagu-tema">Tema</label>
+        <input
+          id="lagu-tema"
+          class="input"
+          type="text"
+          maxlength=${THEME_MAX}
+          autocomplete="off"
+          aria-describedby="lagu-tema-hint"
+          value=${draft.theme ?? ''}
+          onInput=${(event) => editMusicDraft({ theme: event.target.value })}
+        />
+        <span id="lagu-tema-hint" class="field-hint">Pesan lagu dalam satu atau dua kalimat. Dikirim sebagai baris "Theme:" di bawah Style.</span>
+      </div>
+      <${TagField} tags=${draft.tags ?? []} />
+      <${StyleClaude} draft=${draft} styleMax=${styleMax} />
       <fieldset class="choice-group">
         <legend class="field-label">Pilihan</legend>
         <label class="choice">
@@ -1539,6 +1563,209 @@ function DrafLagu({ project, music }) {
       <${AudioAcuan} project=${project} draft=${draft} models=${musicModels} />
       <${LaguGenerate} job=${music.job} />
     </section>
+  `;
+}
+
+/** Tag lagu: Enter atau koma menambah, ketikan yang belum ditambah ikut masuk saat fokus pindah. */
+function TagField({ tags }) {
+  const [typed, setTyped] = useState('');
+  const input = useRef(null);
+  const full = tags.length >= TAGS_MAX;
+  const commit = () => {
+    const next = addTags(tags, typed).slice(0, TAGS_MAX);
+    setTyped('');
+    if (next.length !== tags.length) editMusicDraft({ tags: next });
+  };
+  const remove = (tag) => {
+    editMusicDraft({ tags: tags.filter((item) => item !== tag) });
+    // Tombol hapus hilang bersama tagnya; fokus dipindah supaya tidak jatuh ke body.
+    input.current?.focus();
+  };
+  return html`
+    <div class="field">
+      <div class="field-head">
+        <label class="field-label" for="lagu-tag">Tag</label>
+        <span class="field-hint numeric">${tags.length} dari ${TAGS_MAX}</span>
+      </div>
+      ${tags.length
+        ? html`<ul class="lagu-tag-list" aria-label="Tag terpasang">
+            ${tags.map(
+              (tag) => html`
+                <li class="lagu-tag" key=${tag}>
+                  <span class="lagu-tag-teks">${tag}</span>
+                  <button type="button" class="icon-button" aria-label=${`Hapus tag ${tag}`} title="Hapus tag" onClick=${() => remove(tag)}>
+                    <${Icon} name="x-circle" />
+                  </button>
+                </li>
+              `,
+            )}
+          </ul>`
+        : null}
+      <input
+        id="lagu-tag"
+        ref=${input}
+        class="input"
+        type="text"
+        maxlength=${TAG_MAX}
+        autocomplete="off"
+        disabled=${full}
+        aria-describedby="lagu-tag-hint"
+        value=${typed}
+        onInput=${(event) => setTyped(event.target.value)}
+        onKeyDown=${(event) => {
+          if ((event.key !== 'Enter' && event.key !== ',') || event.isComposing) return;
+          event.preventDefault();
+          commit();
+        }}
+        onBlur=${commit}
+      />
+      <span id="lagu-tag-hint" class="field-hint">
+        ${full ? `Sudah ${TAGS_MAX} tag. Hapus satu untuk menambah.` : 'Kata kunci pendek, tekan Enter atau koma untuk menambah.'} Dikirim sebagai baris "Tags:" di bawah Tema.
+      </span>
+    </div>
+  `;
+}
+
+const orDash = (text) => (text && text.trim() ? text : '(kosong)');
+
+/**
+ * Isi Style, Tema, dan Tag dengan Claude (kontrak 4.9), pola LirikClaude: draf hanya di job, Ay melihat sebelum dan
+ * sesudah, lalu "Pakai" menyimpan lewat PATCH music/draft. Arahan tetap bisa diubah untuk menulis ulang.
+ */
+function StyleClaude({ draft, styleMax }) {
+  const { project, claudeSeen } = useStore();
+  const job = musicStyleJob(project.id);
+  const [instruction, setInstruction] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+  const act = async (work) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await work();
+    } catch (err) {
+      setProblem(err);
+    }
+    setBusy(false);
+  };
+  const start = () =>
+    act(async () => {
+      if (job) markJobSeen(job.id);
+      await startMusicStyleJob(instruction.trim());
+    });
+  const close = () => markJobSeen(job.id);
+  const use = () => {
+    const { styles, theme, tags } = job.result;
+    editMusicDraft({ styles, theme, tags });
+    markJobSeen(job.id);
+    notify('info', 'Style, Tema, dan Tag diganti tulisan Claude.');
+  };
+
+  const problemBlock = !problem
+    ? null
+    : problem.code === 'busy'
+      ? html`
+          <div class="message" role="alert">
+            <p>Claude masih mengerjakan permintaan lain. Tunggu sampai selesai, atau batalkan permintaan itu.</p>
+            <div class="button-row job-actions">
+              <button type="button" class="button" onClick=${() => act(() => cancelJob(problem.data?.jobId))}>Batalkan permintaan itu</button>
+            </div>
+          </div>
+        `
+      : html`<p class="message message-error" role="alert">${problem.message}</p>`;
+
+  if (job?.status === 'running') {
+    return html`
+      <div class="lirik-claude">
+        <${RunBox} title="Claude sedang menulis Style, Tema, dan Tag" since=${job.startedAt}>
+          <p class="meta">Isian sekarang tidak berubah selama Claude menulis. Batas waktu ${Math.round(job.timeoutMs / 60000)} menit.</p>
+        <//>
+        <div class="button-row">
+          <button type="button" class="button" disabled=${busy} onClick=${() => act(() => cancelJob(job.id))}>
+            ${busy ? 'Membatalkan…' : 'Batalkan penulisan'}
+          </button>
+        </div>
+        ${problemBlock}
+      </div>
+    `;
+  }
+
+  const fresh = job && !claudeSeen[job.id] ? job : null;
+  const drafted = fresh?.status === 'done' ? fresh.result : null;
+  const over = drafted && styleMax !== null && drafted.chars > styleMax;
+  const review = drafted
+    ? html`
+        <section class="lirik-claude" aria-labelledby="style-claude-judul">
+          <h3 id="style-claude-judul" class="field-label">Tulisan Claude, periksa dulu</h3>
+          <p class="meta numeric">
+            Teks style gabungan ${ribu(drafted.chars)} karakter, batas ${ribu(drafted.limit)}${drafted.modelName ? ` (${drafted.modelName})` : ''}.
+          </p>
+          ${[
+            ['Style', draft.styles, drafted.styles],
+            ['Tema', draft.theme ?? '', drafted.theme],
+            ['Tag', (draft.tags ?? []).join(', '), drafted.tags.join(', ')],
+          ].map(
+            ([label, now, next]) => html`
+              <div class="diff-cols" key=${label}>
+                <div class="diff-box">
+                  <span class="diff-box-label">${label}, sekarang</span>
+                  <p class="diff-text">${orDash(now)}</p>
+                </div>
+                <div class="diff-box">
+                  <span class="diff-box-label">${label}, tulisan Claude</span>
+                  <p class="diff-text">${orDash(next)}</p>
+                </div>
+              </div>
+            `,
+          )}
+          ${drafted.notes.map((note) => html`<p class="ref-state" key=${note}><${Icon} name="warning" /><span>${note}</span></p>`)}
+          ${over
+            ? html`<p class="ref-state is-error"><${Icon} name="x-circle" /><span>Model yang dipilih sekarang menerima ${ribu(styleMax)} karakter, jadi draf ini lebih ${ribu(drafted.chars - styleMax)}. Tulis ulang supaya muat, atau pendekkan sesudah dipakai.</span></p>`
+            : null}
+          <p class="meta">Memakai draf mengganti ketiga isian sekaligus. Aplikasi tidak menyimpan teks lamanya.</p>
+          <div class="button-row">
+            <button type="button" class="button" disabled=${busy} onClick=${close}>Buang draf</button>
+            <button type="button" class="button" disabled=${busy} onClick=${use}>Pakai tulisan Claude</button>
+          </div>
+        </section>
+      `
+    : null;
+
+  const finished =
+    fresh && (fresh.status === 'failed' || fresh.status === 'cancelled')
+      ? fresh.status === 'cancelled'
+        ? html`<p class="message" role="status">Penulisan dibatalkan. Style, Tema, dan Tag tidak berubah.</p>`
+        : html`<${ClaudeError} error=${fresh.error} context="style" timeoutMs=${fresh.timeoutMs} onRetry=${start}>
+            <button type="button" class="button" onClick=${close}>Tutup</button>
+          <//>`
+      : null;
+
+  return html`
+    <div class="lirik-claude">
+      ${review}
+      ${finished}
+      <label class="field">
+        <span class="field-label">Arahan untuk Claude (boleh kosong)</span>
+        <textarea
+          class="textarea"
+          rows="2"
+          maxlength="1000"
+          value=${instruction}
+          placeholder="Misalnya: tempo lebih cepat untuk senam pagi, chorus lebih megah"
+          onInput=${(event) => setInstruction(event.target.value)}
+        ></textarea>
+      </label>
+      <div class="button-row">
+        <button type="button" class="button" disabled=${busy} onClick=${start}>
+          ${busy ? 'Memulai…' : drafted ? 'Tulis ulang dengan Claude' : 'Isi Style, Tema, Tag dengan Claude'}
+        </button>
+      </div>
+      <p class="meta">
+        Claude menulis dari lirik terkunci, deskripsi suara Karakter, brief proyek, dan isian sekarang, dengan batas style model
+        terpilih. Hasilnya draf yang kamu tinjau dulu, dan tidak memotong kredit Topview.
+      </p>
+      ${problemBlock}
+    </div>
   `;
 }
 
@@ -1666,7 +1893,10 @@ export function MusicGenerateDialog() {
             <p class="prose">Lagu dibuat di Topview lalu disalin ke Versi lagu. Kredit terpotong begitu lagu dipesan dan tidak bisa dibatalkan.</p>
             <dl class="facts">
               <div class="fact"><dt>Model</dt><dd>${plan.modelName || 'Belum dipilih'}</dd></div>
-              <div class="fact"><dt>Style</dt><dd>${plan.fields.styles || 'Kosong'}</dd></div>
+              <div class="fact">
+                <dt>Style</dt>
+                <dd>${plan.fields.styles ? html`<pre class="plan-prompt" data-testid="dialog-style">${plan.fields.styles}</pre>` : 'Kosong'}</dd>
+              </div>
               <div class="fact">
                 <dt>Pilihan</dt>
                 <dd>${[plan.fields.instrumental ? 'Instrumental' : 'Dengan vokal', plan.fields.enhancePrompt ? 'Topview memperbaiki prompt' : null].filter(Boolean).join(', ')}</dd>

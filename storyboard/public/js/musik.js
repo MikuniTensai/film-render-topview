@@ -287,6 +287,28 @@ export function defaultBars(section) {
   return Math.ceil(bars / PHRASE_BARS) * PHRASE_BARS;
 }
 
+// Sama dengan MUSIC_LIMITS.theme, .tag, dan .tagCount di server/store.mjs.
+export const THEME_MAX = 300;
+export const TAG_MAX = 40;
+export const TAGS_MAX = 20;
+
+/** Teks style yang dikirim ke Topview. Sama persis dengan stylesToSend di server/music-topview.mjs. */
+export function styleText(draft) {
+  const theme = (draft.theme ?? '').replace(/\s+/g, ' ').trim();
+  const tags = draft.tags ?? [];
+  return [draft.styles.trim(), theme && `Theme: ${theme}`, tags.length && `Tags: ${tags.join(', ')}`].filter(Boolean).join('\n');
+}
+
+/** Tag baru dari ketikan: dipisah koma, dirapikan seperti cleanTags di server/store.mjs. */
+export function addTags(tags, typed) {
+  const next = [...tags];
+  for (const raw of typed.split(',')) {
+    const tag = raw.replace(/\s+/g, ' ').trim();
+    if (tag && !next.some((item) => item.toLowerCase() === tag.toLowerCase())) next.push(tag);
+  }
+  return next;
+}
+
 /** Tempo dari style lagu bila tertulis ("tempo 124 BPM"), atau null. */
 export function tempoFromStyles(styles) {
   const match = /(\d{2,3})\s*bpm/i.exec(styles || '');

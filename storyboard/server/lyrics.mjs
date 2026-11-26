@@ -92,7 +92,7 @@ function capMarker(parts) {
   return { text, cut: text !== parts.join('; ') };
 }
 
-const nameIn = (text, name) => name && new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu').test(text);
+export const nameIn = (text, name) => name && new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu').test(text);
 
 /**
  * Teks lirik yang dikirim ke model musik dan catatannya (kontrak 4.4). Penanda bagian selalu ada. Bila `singerMarkers`:
