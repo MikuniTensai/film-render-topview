@@ -26,6 +26,11 @@ const LEGACY_DATA: &str = ".copilot/jalur/film-render-topview/integrasi/storyboa
 struct Server(Mutex<Option<Child>>);
 
 fn main() {
+    // Sebelum Tauri jalan: proses web WebKit mewarisi lingkungan ini, dan set_var hanya aman selagi satu thread.
+    let appdir = env::var_os("APPIMAGE").and(env::var_os("APPDIR"));
+    for (key, value) in system_gstreamer_env(appdir.as_deref().map(Path::new), Path::new(SYSTEM_GST_PLUGINS)) {
+        env::set_var(key, value);
+    }
     tauri::Builder::default()
         // Harus plugin pertama: instans kedua berhenti sebelum sempat menjalankan server.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -145,6 +150,29 @@ fn clean_appimage_env(cmd: &mut Command) {
             }
         }
     }
+}
+
+// AppImage dibangun tanpa plugin GStreamer (bundleMediaFramework false), tetapi AppRun tetap
+// mengarahkan GStreamer ke $APPDIR/usr/lib/gstreamer-1.0 yang tidak ada, dan path bawaan libgstreamer
+// di paket ikut diubah relatif. Tanpa appsink/autoaudiosink WebKitWebProcess abort begitu halaman
+// memuat <audio> atau <video> (rekaman suara di layar Aset), jadi GStreamer diarahkan ke plugin sistem.
+// shortcut: hanya path Arch, NiteMovie dipasang di PC Ay saja; ganti ke bundleMediaFramework bila dibagikan ke distro lain.
+const SYSTEM_GST_PLUGINS: &str = "/usr/lib/gstreamer-1.0";
+
+fn system_gstreamer_env(appdir: Option<&Path>, system: &Path) -> Vec<(&'static str, PathBuf)> {
+    let Some(appdir) = appdir else {
+        return Vec::new();
+    };
+    if appdir.join("usr/lib/gstreamer-1.0").is_dir() || !system.is_dir() {
+        return Vec::new();
+    }
+    let mut vars = vec![("GST_PLUGIN_SYSTEM_PATH_1_0", system.to_path_buf())];
+    // Tanpa pemindai terpisah plugin dipindai di dalam proses web; plugin yang crash saat dipindai ikut mematikannya.
+    let scanner = system.join("gst-plugin-scanner");
+    if scanner.is_file() {
+        vars.push(("GST_PLUGIN_SCANNER_1_0", scanner));
+    }
+    vars
 }
 
 fn without_appdir(value: &OsString, appdir: &Path) -> OsString {
@@ -405,6 +433,30 @@ mod tests {
         fs::write(app_dir.join("node/bin/node"), "").unwrap();
         assert_eq!(node_bin(&app_dir), app_dir.join("node/bin/node"));
         fs::remove_dir_all(&app_dir).unwrap();
+    }
+
+    #[test]
+    fn system_gstreamer_env_only_when_bundle_has_no_plugins() {
+        let root = scratch("gst");
+        let appdir = root.join("appdir");
+        let system = root.join("sistem/gstreamer-1.0");
+        fs::create_dir_all(&appdir).unwrap();
+        fs::create_dir_all(&system).unwrap();
+        fs::write(system.join("gst-plugin-scanner"), "").unwrap();
+
+        assert!(system_gstreamer_env(None, &system).is_empty());
+        assert_eq!(
+            system_gstreamer_env(Some(&appdir), &system),
+            vec![
+                ("GST_PLUGIN_SYSTEM_PATH_1_0", system.clone()),
+                ("GST_PLUGIN_SCANNER_1_0", system.join("gst-plugin-scanner")),
+            ]
+        );
+        assert!(system_gstreamer_env(Some(&appdir), &root.join("tidak-ada")).is_empty());
+
+        fs::create_dir_all(appdir.join("usr/lib/gstreamer-1.0")).unwrap(); // plugin ikut di paket
+        assert!(system_gstreamer_env(Some(&appdir), &system).is_empty());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
