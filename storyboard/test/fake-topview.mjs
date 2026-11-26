@@ -190,6 +190,8 @@ export async function startFakeTopview() {
     putKeys: new Set(), // objectKey yang PUT-nya berhasil
     putFailuresLeft: 0,
     musicConfig: structuredClone(MUSIC_CONFIG), // tes boleh mengganti model dan batasnya
+    failWriteAt: null, // nomor panggilan tulis (mulai 1) yang ditolak tanpa efek, untuk uji Rapikan gagal di tengah
+    writeCount: 0,
   };
 
   const findNode = (nodeId) => state.nodes.find((node) => node.id === nodeId);
@@ -230,6 +232,8 @@ export async function startFakeTopview() {
 
   function handleTool(name, args) {
     state.calls.push({ name, args });
+    const canvasAnswer = handleCanvasTool(name, args);
+    if (canvasAnswer) return canvasAnswer;
     switch (name) {
       case 'topview_get_credit':
         return jsonText({ code: '200', message: 'Success', result: { remainCredit: state.credit, expiredTime: null } });
@@ -279,9 +283,9 @@ export async function startFakeTopview() {
           parentId: null,
           x: args.x,
           y: args.y,
-          // Tinggi dihitung server dan berbeda per jenis kartu.
-          width: 320,
-          height: args.assetKind === 'character' ? 460 : 380,
+          // Tinggi dihitung server. Karakter 480 x 688 dari server hidup (KN1); jenis lain belum dicek.
+          width: 480,
+          height: args.assetKind === 'character' ? 688 : 380,
           assetKind: args.assetKind,
           title: args.title,
           description: args.description,
@@ -324,7 +328,12 @@ export async function startFakeTopview() {
               title: node.title,
               shortCode: node.shortCode,
               consistencyStatus: node.consistencyStatus,
-              ...(node.durationMs !== undefined ? { data: { mediaRef: { storage: 's3', objectKey: `media/${nodeId}`, durationMs: node.durationMs } } } : {}),
+              // KN1: hidden (dan locked) hanya terbaca di sini, di dalam `data`.
+              data: {
+                hidden: Boolean(node.hidden),
+                locked: Boolean(node.locked),
+                ...(node.durationMs !== undefined ? { mediaRef: { storage: 's3', objectKey: `media/${nodeId}`, durationMs: node.durationMs } } : {}),
+              },
             };
           }),
         });
@@ -341,9 +350,11 @@ export async function startFakeTopview() {
       }
       case 'create_topview_canvas_media_node': {
         if (!state.putKeys.has(args.url)) return failure('errorCode=MEDIA_NOT_FOUND message="Berkas belum diunggah" retryable=false');
-        const node = { id: `node_media_${state.nodes.length + 1}`, type: 'image', parentId: null, x: args.x, y: args.y, width: 480, height: 270 };
+        // KN1: tanpa width/height server memberi 480 x 270, bukan rasio berkas.
+        const number = state.nodes.length + 1;
+        const node = { id: `node_media_${number}`, type: 'image', parentId: null, x: args.x, y: args.y, width: args.width ?? 480, height: args.height ?? 270, title: args.title, shortCode: `img_${number}` };
         state.nodes.push(node);
-        return structured({ status: 'created', nodeId: node.id, revision: state.nodes.length });
+        return structured({ status: 'created', nodeId: node.id, shortCode: node.shortCode, consistencyStatus: 'projected', revision: state.nodes.length });
       }
       case 'set_topview_canvas_node_parent': {
         const node = findNode(args.nodeId);
@@ -371,20 +382,26 @@ export async function startFakeTopview() {
         return structured({ canvasId: args.canvasId, capabilityVersion: state.capabilityVersion, capabilities });
       }
       case 'get_topview_canvas_state':
+        // Kunci mengikuti server hidup (KN1): judul sebagai `label`, tanpa hidden/locked.
         return structured({
           canvasId: args.canvasId,
           revision: state.nodes.length,
           nodes: state.nodes
             .filter((node) => !args.types || args.types.includes(node.type || 'image'))
-            .map(({ id, x, y, width, height, type, parentId, title }) => ({
+            .filter((node) => !args.nodeIds || args.nodeIds.includes(node.id))
+            .map(({ id, x, y, width, height, type, parentId, title, shortCode, assetKind }, zIndex) => ({
               id,
+              type: type || 'image',
+              label: title ?? null,
               x,
               y,
               width,
               height,
-              type: type || 'image',
+              rotation: 0,
               parentId: parentId ?? null,
-              title,
+              zIndex,
+              shortCode,
+              ...(assetKind ? { assetKind } : {}),
             })),
         });
       case 'submit_topview_canvas_generation_task': {
@@ -466,6 +483,76 @@ export async function startFakeTopview() {
     }
   }
 
+  // --- Rapikan canvas (KN3): tool pindah dan label, bentuk argumen dari skema tool plugin 1.0.6 ---
+  // (test/fixtures/topview/kanvas-tool-schemas.json), ukuran bawaan dari server hidup KN1.
+  const WRITE_TOOLS = new Set([
+    'prepare_topview_canvas_media_upload',
+    'create_topview_canvas_media_node',
+    'create_topview_canvas_asset_node',
+    'update_topview_canvas_asset_node',
+    'set_topview_canvas_node_parent',
+    'create_topview_canvas_text_node',
+    'update_topview_canvas_node',
+    'transform_topview_canvas_nodes',
+    'move_topview_canvas_node',
+    'set_topview_canvas_nodes_state',
+    'delete_topview_canvas_nodes',
+    'delete_topview_canvas',
+  ]);
+
+  function handleCanvasTool(name, args) {
+    if (WRITE_TOOLS.has(name)) {
+      state.writeCount += 1;
+      if (state.failWriteAt === state.writeCount) return failure('errorCode=INTERNAL_ERROR message="Gangguan tiruan pada panggilan tulis" retryable=true');
+    }
+    switch (name) {
+      case 'create_topview_canvas_text_node': {
+        if (!args.title || !args.content || !Number.isFinite(args.x) || !Number.isFinite(args.y)) {
+          return failure('errorCode=PARAMETER_VALIDATION_FAILED message="title/content/x/y" retryable=false');
+        }
+        const node = { id: `node_text_${state.nodes.length + 1}`, type: 'text', parentId: null, x: args.x, y: args.y, width: args.width ?? 360, height: args.height ?? 180, title: args.title, content: args.content };
+        state.nodes.push(node);
+        return structured({ status: 'created', nodeId: node.id, consistencyStatus: 'committed', x: node.x, y: node.y, width: node.width, height: node.height });
+      }
+      case 'update_topview_canvas_node': {
+        const node = findNode(args.nodeId);
+        if (!node || !args.patch || !Object.keys(args.patch).length) return failure('errorCode=NODE_NOT_FOUND message="Node tidak ditemukan" retryable=false');
+        if (args.patch.title !== undefined) node.title = args.patch.title;
+        if (args.patch.content !== undefined) node.content = args.patch.content;
+        return structured({ status: 'updated', nodeId: node.id, consistencyStatus: 'committed' });
+      }
+      case 'transform_topview_canvas_nodes': {
+        const list = args.transforms || [];
+        if (!list.length || list.length > 50 || list.some((item) => !findNode(item.nodeId))) {
+          return failure('errorCode=PARAMETER_VALIDATION_FAILED message="transforms 1..50 dengan nodeId yang ada" retryable=false');
+        }
+        for (const item of list) {
+          const node = findNode(item.nodeId);
+          if (item.x !== undefined) node.x = item.x;
+          if (item.y !== undefined) node.y = item.y;
+          if (item.width !== undefined && node.type !== 'asset') node.width = item.width;
+          if (item.height !== undefined && node.type !== 'asset') node.height = item.height;
+        }
+        return structured({ status: 'updated', consistencyStatus: 'committed', nodes: list.map((item) => ({ nodeId: item.nodeId })) });
+      }
+      case 'move_topview_canvas_node': {
+        const node = findNode(args.nodeId);
+        if (!node) return failure('errorCode=NODE_NOT_FOUND message="Node tidak ditemukan" retryable=false');
+        Object.assign(node, { x: args.x, y: args.y });
+        return structured({ status: 'updated', nodeId: node.id, consistencyStatus: 'committed' });
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** Menanam node yang tidak dikenal NiteMovie (buatan Ay di situs, sisa lama), lengkap dengan ukuran. */
+  function plant(node) {
+    const planted = { type: 'image', parentId: null, width: 480, height: 270, ...node };
+    state.nodes.push(planted);
+    return planted;
+  }
+
   const origin = () => `http://127.0.0.1:${httpServer.address().port}`;
   const sendJson = (res, status, data) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
 
@@ -528,6 +615,7 @@ export async function startFakeTopview() {
     state,
     url: `http://127.0.0.1:${httpServer.address().port}/mcp`,
     handlePut,
+    plant,
     callsTo: (name) => state.calls.filter((call) => call.name === name),
     close: () =>
       new Promise((resolve) => {

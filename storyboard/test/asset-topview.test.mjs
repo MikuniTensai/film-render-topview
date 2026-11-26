@@ -149,7 +149,7 @@ test('B1: pasang aset Character: kartu dibuat di baris aset, gambar utama diungg
   assert.equal(mapping.nodeId, 'node_asset_1');
   assert.equal(mapping.shortCode, 'chr_1');
   assert.equal(mapping.consistencyStatus, 'projected');
-  assert.equal(mapping.height, 460, 'tinggi kartu dibaca dari jawaban, bukan ditebak');
+  assert.equal(mapping.height, 688,'tinggi kartu dibaca dari jawaban, bukan ditebak');
   assert.equal(mapping.primaryImageId, m1.activeImageId);
   assert.equal(mapping.error, null);
 

@@ -7,6 +7,7 @@ import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.j
 import { AUTH_FILE, DATA_DIR, FALLBACK_IMAGE_SETTINGS, MCP_URL, MCP_SCOPE, REDIRECT_URL, ROOT } from './config.mjs';
 import { emit, log } from './bus.mjs';
 import { withReferenceLimits } from './reference-limits.mjs';
+import { recordNode } from './canvas-ledger.mjs';
 
 export class TopviewError extends Error {
   constructor(message, { code, retryable = false, status = 502, fieldErrors } = {}) {
@@ -588,6 +589,7 @@ export async function submitVideo({ canvasId, capabilityVersion, taskType, model
   if (!data.nodeId || !data.taskId) {
     throw new TopviewError('Topview menerima permintaan tapi tidak mengembalikan nodeId dan taskId.');
   }
+  recordNode(canvasId, data.nodeId, { kind: 'video' });
   return { nodeId: data.nodeId, taskId: String(data.taskId), status: data.status };
 }
 
@@ -656,6 +658,7 @@ export async function createAssetNode({ canvasId, assetKind, title, description,
   if (description) args.description = description;
   const identity = nodeIdentity(await callTool('create_topview_canvas_asset_node', args));
   if (!identity.nodeId) throw new TopviewError('Topview tidak mengembalikan nodeId untuk kartu aset.');
+  recordNode(canvasId, identity.nodeId, { kind: 'asset', title });
   return identity;
 }
 
@@ -702,6 +705,7 @@ export async function uploadImage({ canvasId, fileName, bytes, mime }) {
 export async function createMediaNode({ canvasId, url, mimeType, title, x, y }) {
   const identity = nodeIdentity(await callTool('create_topview_canvas_media_node', { canvasId, mediaType: 'image', url, mimeType, title, x, y }));
   if (!identity.nodeId) throw new TopviewError('Topview tidak mengembalikan nodeId untuk gambar unggahan.');
+  recordNode(canvasId, identity.nodeId, { kind: 'image', title });
   return identity;
 }
 
@@ -729,6 +733,7 @@ export async function submitImage({ canvasId, capabilityVersion, taskType = 'tex
   if (!data.nodeId || !data.taskId) {
     throw new TopviewError('Topview menerima permintaan tapi tidak mengembalikan nodeId dan taskId.');
   }
+  recordNode(canvasId, data.nodeId, { kind: 'image' });
   return { nodeId: data.nodeId, taskId: String(data.taskId), status: data.status };
 }
 
@@ -833,4 +838,70 @@ export async function callToolOnce(name, args = {}, { timeout = 120_000 } = {}) 
       throw unsureOrder(retryErr);
     }
   }
+}
+
+// --- Rapikan canvas (RENCANA-KANVAS KN3, docs/kontrak-kanvas.md bagian 6) ---
+// Hanya baca state, pindah, dan label teks. Tidak ada tool hapus di sini (keputusan 19).
+
+const DETAILS_BATCH = 50;
+const TRANSFORM_BATCH = 50;
+const finite = (value) => (value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
+
+/**
+ * Seluruh node canvas dengan semua proyeksi (KN1: kunci `id`, `type`, `label`, `x`, `y`, `width`, `height`,
+ * `parentId`, `shortCode`, `assetKind`). Ukuran yang tidak dikirim tetap null, tidak ditebak di sini.
+ */
+export async function getCanvasState(canvasId) {
+  const data = await callTool('get_topview_canvas_state', { canvasId });
+  const nodes = (Array.isArray(data.nodes) ? data.nodes : [])
+    .map((node) => ({
+      id: node.id || node.nodeId || null,
+      type: node.type || null,
+      label: node.label ?? node.title ?? null,
+      x: finite(node.x) ?? 0,
+      y: finite(node.y) ?? 0,
+      width: finite(node.width),
+      height: finite(node.height),
+      parentId: node.parentId || null,
+      shortCode: node.shortCode || null,
+      assetKind: node.assetKind || null,
+      generationStatus: node.generationStatus || node.status || null,
+    }))
+    .filter((node) => node.id);
+  return { revision: data.revision ?? null, nodes };
+}
+
+/** `hidden` dan `locked` hanya ada di node details (KN1), dibaca per 50 node. */
+export async function getNodeFlags(canvasId, nodeIds) {
+  const flags = new Map();
+  for (let start = 0; start < nodeIds.length; start += DETAILS_BATCH) {
+    const data = await callTool('get_topview_canvas_node_details', { canvasId, nodeIds: nodeIds.slice(start, start + DETAILS_BATCH) });
+    for (const item of Array.isArray(data.nodeDetails) ? data.nodeDetails : []) {
+      const inner = item.data || {};
+      const flag = (key) => inner[key] === true || item[key] === true;
+      if (item.nodeId) flags.set(item.nodeId, { hidden: flag('hidden'), locked: flag('locked') });
+    }
+  }
+  return flags;
+}
+
+/** Pindah banyak node dengan `transform_topview_canvas_nodes`, 50 per panggilan (skema tool). Ukuran tidak dikirim. */
+export async function moveNodes(canvasId, moves, onBatch = () => {}) {
+  for (let start = 0; start < moves.length; start += TRANSFORM_BATCH) {
+    const batch = moves.slice(start, start + TRANSFORM_BATCH);
+    await callTool('transform_topview_canvas_nodes', { canvasId, transforms: batch.map(({ nodeId, x, y }) => ({ nodeId, x, y })) });
+    onBatch(batch);
+  }
+}
+
+/** Label teks dengan ukuran bawaan server (360 x 180, KN1). `key` mengikat label ke scene di buku node. */
+export async function createTextNode({ canvasId, title, content, x, y, key }) {
+  const identity = nodeIdentity(await callTool('create_topview_canvas_text_node', { canvasId, title, content, x, y }));
+  if (!identity.nodeId) throw new TopviewError('Topview tidak mengembalikan nodeId untuk label teks.');
+  recordNode(canvasId, identity.nodeId, { kind: 'label', title, key });
+  return identity;
+}
+
+export async function updateTextNode({ canvasId, nodeId, title, content }) {
+  await callTool('update_topview_canvas_node', { canvasId, nodeId, patch: { title, content } });
 }
