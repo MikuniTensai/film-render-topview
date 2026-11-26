@@ -71,23 +71,82 @@ export function sectionsFromClaude(drafted, current) {
   });
 }
 
+// Batas isi satu penanda penyanyi (kontrak 4.4). 120 memuat tiga sampai empat deskripsi pendek ("suara perempuan hangat,
+// alto" = 28) dan tidak lebih panjang dari dua baris lirik, supaya penanda tidak terdengar seperti bait untuk dinyanyikan
+// dan bagian lima penyanyi tidak menghabiskan sampai 1.500 karakter kuota lirik (celah C6 audit Vinka 26 Nov).
+export const MARKER_MAX = 120;
+// Penanda bagian atau baris yang penyanyinya "semua" (C5). Bahasa Indonesia seperti deskripsi suara yang ditulis Ay.
+export const ALL_TOGETHER = 'semua bernyanyi bersama';
+
+const markerClean = (text) => (text || '').replace(/[\[\]\r\n]+/g, ' ').trim();
+
+/** Bagian-bagian penanda digabung `; ` sampai MARKER_MAX; yang tidak muat dibuang utuh, satu bagian kepanjangan dipotong di spasi. */
+function capMarker(parts) {
+  let text = '';
+  for (const part of parts) {
+    const next = text ? `${text}; ${part}` : part;
+    if (next.length <= MARKER_MAX) text = next;
+    else if (!text) text = part.slice(0, part.lastIndexOf(' ', MARKER_MAX) > 0 ? part.lastIndexOf(' ', MARKER_MAX) : MARKER_MAX).trim();
+    else return { text, cut: true };
+  }
+  return { text, cut: text !== parts.join('; ') };
+}
+
+const nameIn = (text, name) => name && new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu').test(text);
+
 /**
- * Teks lirik yang dikirim ke model musik (kontrak 4.4). Penanda bagian selalu ada; deskripsi suara hanya
- * bila `singerMarkers`. Nama karakter tidak pernah ditulis, karena bisa ikut dinyanyikan.
+ * Teks lirik yang dikirim ke model musik dan catatannya (kontrak 4.4). Penanda bagian selalu ada. Bila `singerMarkers`:
+ * penanda bagian memuat "semua bernyanyi bersama" dan atau deskripsi suara, dan baris yang penyanyinya berbeda dari baris
+ * sebelumnya (atau dari bagiannya, untuk baris pertama) mendapat penanda sendiri di baris di atasnya. Nama karakter tidak
+ * pernah ditulis penyusun ini; `names` melaporkan deskripsi suara yang memuat nama karakter supaya pemanggil menahan kirim.
+ * Hasil: `{ text, shortened, names, missing }`; `shortened` = tempat penanda dipotong ke MARKER_MAX, `missing` = id
+ * Karakter penyanyi tanpa deskripsi suara.
  */
-export function compileLyrics(sections, assets, { singerMarkers = false } = {}) {
+export function compileLyricsDetail(sections, assets, { singerMarkers = false } = {}) {
+  const characters = assets.filter((asset) => asset.kind === 'character');
+  const shortened = [];
+  const names = [];
+  const missing = new Set();
   const voiceOf = (assetId) => {
-    const asset = assets.find((item) => item.id === assetId && item.kind === 'character');
-    return (asset?.voice?.description || '').replace(/[\[\]\r\n]+/g, ' ').trim();
+    const asset = characters.find((item) => item.id === assetId);
+    const text = markerClean(asset?.voice?.description);
+    if (asset && !text) missing.add(asset.id);
+    return text;
   };
-  return sections
+  const marker = (singers, voiceAssetId, where) => {
+    const voices = (voiceAssetId ? [voiceAssetId] : singers.filter((id) => id !== ALL_SINGERS)).map(voiceOf).filter(Boolean);
+    const parts = [...(singers.includes(ALL_SINGERS) ? [ALL_TOGETHER] : []), ...new Set(voices)];
+    const { text, cut } = capMarker(parts);
+    if (cut) shortened.push(where);
+    for (const asset of characters) if (nameIn(text, asset.name)) names.push({ where, name: asset.name });
+    return text;
+  };
+  const key = (singers) => [...singers].sort().join(',');
+  const text = sections
     .map((section) => {
-      const sources = section.voiceAssetId ? [section.voiceAssetId] : section.singers;
-      const voices = singerMarkers ? [...new Set(sources.map(voiceOf).filter(Boolean))] : [];
-      const tag = voices.length ? `[${section.label}: ${voices.join('; ')}]` : `[${section.label}]`;
-      return [tag, ...section.lines.map((line) => line.text)].join('\n');
+      if (!singerMarkers) return [`[${section.label}]`, ...section.lines.map((line) => line.text)].join('\n');
+      const own = marker(section.singers, section.voiceAssetId, section.label);
+      const out = [own ? `[${section.label}: ${own}]` : `[${section.label}]`];
+      const sectionKey = key(section.singers);
+      let previous = sectionKey;
+      section.lines.forEach((line, index) => {
+        const singers = line.singers ?? section.singers;
+        if (key(singers) !== previous) {
+          const tag = key(singers) === sectionKey ? own : marker(singers, null, `${section.label}, baris ${index + 1}`);
+          if (tag) out.push(`[${tag}]`);
+          previous = key(singers);
+        }
+        out.push(line.text);
+      });
+      return out.join('\n');
     })
     .join('\n\n');
+  return { text, shortened, names, missing: [...missing] };
+}
+
+/** Teks lirik yang dikirim ke model musik (kontrak 4.4), lihat compileLyricsDetail. */
+export function compileLyrics(sections, assets, options) {
+  return compileLyricsDetail(sections, assets, options).text;
 }
 
 /**

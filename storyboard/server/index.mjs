@@ -11,6 +11,7 @@ import { assetImageFile, handleAssetApi, isUploadRequest } from './asset-routes.
 import { handleVideoApi, serveVideo } from './video-routes.mjs';
 import { resumeRunningClips } from './video.mjs';
 import { handleMusicApi, isMusicUpload, serveMusicFile } from './music-routes.mjs';
+import { resumeMusicJobs } from './music-topview.mjs';
 import { handleMarkApi, markFile } from './mark-routes.mjs';
 import { handleSceneSongApi } from './scene-lagu-routes.mjs';
 
@@ -398,6 +399,7 @@ async function handleRequest(req, res) {
 store.loadProjects();
 generate.resumeRunningJobs();
 resumeRunningClips();
+resumeMusicJobs();
 
 const server = http.createServer(handleRequest);
 server.on('error', (err) => {

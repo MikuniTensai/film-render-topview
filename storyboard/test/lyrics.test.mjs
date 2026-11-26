@@ -61,11 +61,13 @@ test('kompilasi dengan penanda penyanyi: deskripsi suara di penanda bagian, nama
   assert.equal(
     compileLyrics(sections, assets, { singerMarkers: true }),
     [
-      '[Verse 1: suara perempuan hangat, alto]\nPagi datang\nAngka kemarin',
+      // Baris yang penyanyinya beda dari bagiannya mendapat penanda sendiri (C4).
+      '[Verse 1: suara perempuan hangat, alto]\nPagi datang\n[sopran terang  lead]\nAngka kemarin',
       '[Chorus: suara perempuan hangat, alto; sopran terang  lead]\nGreat to grow',
-      '[Bridge: sopran terang  lead]\nKalau hari terasa berat',
+      // Bagian "semua" menyebut bahwa semua bernyanyi bersama, di depan suara acuan bagian (C5).
+      '[Bridge: semua bernyanyi bersama; sopran terang  lead]\nKalau hari terasa berat',
       '[Rap]\nHero itu bukan soal jubah',
-      '[Dance Break]',
+      '[Dance Break: semua bernyanyi bersama]',
     ].join('\n\n'),
   );
   const plain = compileLyrics(sections, assets, { singerMarkers: false });

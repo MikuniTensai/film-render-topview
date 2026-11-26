@@ -802,3 +802,35 @@ export async function getMusicModels({ refresh = false } = {}) {
   musicConfigCache = { at: Date.now(), value };
   return value;
 }
+
+// --- Musik: pesanan berbayar tanpa commandId (docs/kontrak-musik.md 4.8). Blok ini dipakai server/music-topview.mjs ---
+
+const unsureOrder = (err) =>
+  err instanceof TopviewError
+    ? err
+    : new TopviewError(`Sambungan ke Topview putus saat memesan (${err.message}). Pesanan mungkin sudah diterima; cek Board Topview sebelum generate lagi.`, {
+        code: 'TRANSPORT_UNSURE',
+      });
+
+/**
+ * Satu panggilan tool tanpa coba ulang saat sambungan putus: `topview_generate_music` tidak membawa commandId, jadi
+ * mengulang sesudah putus bisa memesan dua kali. Penolakan login dicoba sekali lagi sesudah token disegarkan, karena
+ * permintaan yang ditolak gerbang belum diproses.
+ */
+export async function callToolOnce(name, args = {}, { timeout = 120_000 } = {}) {
+  if (isConnected() && tokenExpiring() && !(await refreshTokens()) && !isConnected()) throw await expireSession();
+  try {
+    return (await callOnce(name, args, timeout)).data;
+  } catch (err) {
+    if (err instanceof UnauthorizedError) throw await expireSession();
+    if (!isAuthRejection(err)) throw unsureOrder(err);
+    if (!(await refreshTokens())) throw await expireSession();
+    await dropClient();
+    try {
+      return (await callOnce(name, args, timeout)).data;
+    } catch (retryErr) {
+      if (retryErr instanceof UnauthorizedError || isAuthRejection(retryErr)) throw await expireSession();
+      throw unsureOrder(retryErr);
+    }
+  }
+}

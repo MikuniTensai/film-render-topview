@@ -7,7 +7,10 @@ import { PROJECT_ID_PATTERN, assetsDir, musicDir } from './config.mjs';
 import * as store from './store.mjs';
 import * as topview from './topview.mjs';
 import * as music from './music.mjs';
-import { audioFit, compileLyrics, deriveRange, sectionSpans, sectionsFromScenes, untimedLabels } from './lyrics.mjs';
+import { audioFit, deriveRange, sectionSpans, sectionsFromScenes, untimedLabels } from './lyrics.mjs';
+import * as musicTopview from './music-topview.mjs';
+
+const { lyricsToSend } = musicTopview;
 import { sendRanged } from './video-routes.mjs';
 
 const AUDIO_TYPES = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4' };
@@ -41,14 +44,11 @@ async function musicModels() {
   }
 }
 
-/** Teks lirik terkirim dan masalah yang menahan kirim (kontrak 4.4). Teks tidak pernah dipotong. */
+/** Teks lirik terkirim dan masalah yang menahan kirim (kontrak 4.4). Teks lirik tidak pernah dipotong. */
 async function compiled(projectId, wanted) {
   const project = store.getProject(projectId);
-  const { lyrics, draft } = project.music;
-  const text = compileLyrics(lyrics.sections, project.assets, draft);
-  const problems = [];
-  if (!lyrics.sections.length) problems.push('Lirik masih kosong.');
-  else if (!lyrics.lockedAt) problems.push('Lirik belum dikunci. Kunci lirik sebelum membuat musik.');
+  const { draft } = project.music;
+  const { text, problems, notes } = lyricsToSend(project);
 
   const models = await musicModels();
   const name = wanted || draft.model;
@@ -71,6 +71,7 @@ async function compiled(projectId, wanted) {
     limit,
     singerMarkers: draft.singerMarkers,
     problems,
+    notes,
   };
 }
 
@@ -87,11 +88,13 @@ async function referenceOptions(projectId) {
     bytes: audio.bytes,
     durationSec: audio.durationSec,
     selected: draft.reference?.kind === kind && (draft.reference.referenceId ?? draft.reference.assetId) === id,
+    // Hanya rekaman Karakter berizin yang dikirim (diunggah saat Generate ditekan); unggahan belum (kontrak 6).
+    sendable: kind === 'karakter',
     fits: fitsFor(audio, models),
   });
   return {
-    sendable: music.REFERENCE_SENDABLE,
-    note: `Audio acuan belum bisa dikirim ke Topview lewat aplikasi.${models ? '' : ' Topview belum terhubung, kecocokan per model belum terbaca.'}`,
+    sendable: true,
+    note: `Yang bisa dikirim ke Topview hanya suara acuan Karakter berizin, diunggah saat Generate lagu ditekan. Audio acuan unggahan belum dikirim dari aplikasi.${models ? '' : ' Topview belum terhubung, kecocokan per model belum terbaca.'}`,
     items: [
       ...references.map((reference) => item('unggah', reference.id, reference.originalName, reference)),
       ...project.assets.filter(store.hasUsableVoice).map((asset) => item('karakter', asset.id, asset.name, asset.voice.audio)),
@@ -132,7 +135,10 @@ function derived(projectId, sceneId, wantedTrackId) {
 const fitsFor = (audio, models) =>
   (models || []).map((model) => ({ submitModel: model.submitModel, displayName: model.displayName, problems: audioFit(audio, model) }));
 
-/** Suara acuan aset Karakter (kontrak bagian 8). Rekaman tidak pernah dikirim ke Topview, termasuk klon suara. */
+/**
+ * Suara acuan aset Karakter (kontrak bagian 8). Rekaman hanya dikirim ke Topview sebagai suara acuan generate lagu, saat
+ * Generate ditekan (music-topview.mjs); tidak pernah ke klon suara.
+ */
 async function handleVoice(projectId, assetId, tail, { body, req, url, ok }) {
   if (tail === 'GET /') {
     const { asset } = store.findAsset(projectId, assetId);
@@ -188,6 +194,12 @@ export async function handleMusicApi({ method, parts, body, req, url, send }) {
     if (route === 'POST /music/lyrics/unlock') return ok(store.lockLyrics(projectId, false));
     if (route === 'GET /music/lyrics/compiled') return ok(await compiled(projectId, url.searchParams.get('model')));
     if (route === 'GET /music/reference-options') return ok(await referenceOptions(projectId));
+    if (route === 'POST /music/preview') return ok(await musicTopview.previewMusic(projectId));
+    if (route === 'POST /music/generate') return ok(await musicTopview.generateMusic(projectId, body));
+    if (route === 'POST /music/resume') {
+      musicTopview.resumeMusic(projectId);
+      return ok();
+    }
     if (route === 'POST /music/references') {
       store.checkMusicRoom(projectId, 'references');
       const saved = await music.saveAudioUpload(req, musicDir(projectId), 'mr', music.REFERENCE_MAX_BYTES);

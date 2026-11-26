@@ -176,9 +176,10 @@ test('lirik tidak sah ditolak 400 dengan letak salahnya, dan tidak ada yang ters
 test('kompilasi lirik: teks utuh, jumlah karakter, batas dari model yang diminta, lirik belum dikunci menahan kirim', async () => {
   const minimax = (await compiled('Minimax Music 2.6')).data;
   assert.deepEqual([minimax.model, minimax.modelSource, minimax.limit, minimax.singerMarkers], ['Minimax Music 2.6', 'query', 3500, true]);
-  assert.ok(minimax.text.startsWith('[Intro]\nB! P! A! (hey!)\n'));
+  // Intro dinyanyikan "semua": penanda penyanyi menyebutnya (C5, kontrak 4.4). Karakter tanpa deskripsi tidak menambah teks.
+  assert.ok(minimax.text.startsWith('[Intro: semua bernyanyi bersama]\nB! P! A! (hey!)\n'));
   assert.equal(minimax.chars, minimax.text.length);
-  assert.equal(minimax.chars, 1838);
+  assert.equal(minimax.chars, 1863);
   assert.deepEqual(minimax.problems, ['Lirik belum dikunci. Kunci lirik sebelum membuat musik.']);
 
   const first = (await compiled()).data;
@@ -202,8 +203,8 @@ test('lirik di atas batas model menahan kirim dan tidak dipotong; batas yang tid
     delete models[1].raw.parameters.maxLyricsLength;
   });
   const over = (await compiled()).data;
-  assert.equal(over.chars, 1838);
-  assert.ok(over.problems.includes('Lirik 1.838 karakter, Topview Music menerima paling banyak 1.000.'));
+  assert.equal(over.chars, 1863);
+  assert.ok(over.problems.includes('Lirik 1.863 karakter, Topview Music menerima paling banyak 1.000.'));
   const blind = (await compiled('Minimax Music 2.6')).data;
   assert.equal(blind.limit, null);
   assert.ok(blind.problems.includes('Batas lirik Minimax Music 2.6 tidak terbaca dari Topview.'));
@@ -262,7 +263,7 @@ test('draf musik: style, pilihan, dan model tersimpan; isian tidak sah dan acuan
   await api('PATCH', inProject('/music/draft'), { model: null, styles: '', instrumental: false, enhancePrompt: false, singerMarkers: true });
 });
 
-test('audio acuan: unggah WAV, pilih di draf, kecocokan per model dari konfigurasi, belum bisa dikirim, hapus ke trash', async () => {
+test('audio acuan: unggah WAV, pilih di draf, kecocokan per model dari konfigurasi, unggahan belum dikirim, hapus ke trash', async () => {
   events.length = 0;
   const { status, data } = await upload('/music/references?name=..%2Fsuara%20grup.wav', WAV);
   assert.equal(status, 200);
@@ -278,10 +279,11 @@ test('audio acuan: unggah WAV, pilih di draf, kecocokan per model dari konfigura
   const chosen = await api('PATCH', inProject('/music/draft'), { reference: { kind: 'unggah', referenceId: reference.id, lain: 1 } });
   assert.deepEqual(chosen.data.draft.reference, { kind: 'unggah', referenceId: reference.id });
   const options = (await api('GET', inProject('/music/reference-options'))).data;
-  assert.equal(options.sendable, false);
-  assert.match(options.note, /belum bisa dikirim ke Topview lewat aplikasi/);
+  // Sejak MU4 suara acuan Karakter berizin dikirim saat Generate lagu; unggahan masih belum (kontrak 6), per butir.
+  assert.equal(options.sendable, true);
+  assert.match(options.note, /Audio acuan unggahan belum dikirim dari aplikasi/);
   assert.equal(options.items.length, 1);
-  assert.deepEqual({ ...options.items[0], fits: null }, { kind: 'unggah', id: reference.id, name: 'suara grup.wav', mime: 'audio/wav', bytes: WAV.length, durationSec: 3, selected: true, fits: null });
+  assert.deepEqual({ ...options.items[0], fits: null }, { kind: 'unggah', id: reference.id, name: 'suara grup.wav', mime: 'audio/wav', bytes: WAV.length, durationSec: 3, selected: true, sendable: false, fits: null });
   assert.deepEqual(options.items[0].fits, [
     { submitModel: 'Topview Music', displayName: 'Topview Music', problems: ['Terlalu pendek untuk Topview Music: 3 detik, paling sedikit 20 detik.'] },
     { submitModel: 'Minimax Music 2.6', displayName: 'Minimax Music 2.6', problems: ['Terlalu pendek untuk Minimax Music 2.6: 3 detik, paling sedikit 6 detik.'] },

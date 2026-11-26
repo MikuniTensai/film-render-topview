@@ -180,7 +180,9 @@ test('aset dengan rekaman dihapus: rekamannya ikut ke trash', async () => {
   assert.ok(recordings('trash').includes(saved.file));
 });
 
-test('rekaman suara tidak pernah dikirim ke Topview: tidak ada klon suara, unggah, atau submit', () => {
+// Sejak MU4 rekaman berizin boleh diunggah sebagai suara acuan saat Generate lagu ditekan (dicek music-gen.test.mjs).
+// Yang tetap dikunci di sini: tanpa generate lagu tidak ada unggah atau submit, dan klon suara tidak pernah dipakai.
+test('rekaman suara tidak dikirim ke Topview tanpa generate lagu, dan tidak pernah ke klon suara', () => {
   const names = fake.state.calls.map((call) => call.name);
   assert.deepEqual(names.filter((name) => /clone|upload|submit|generate_|create_/.test(name)), []);
   for (const file of fs.readdirSync(new URL('../server/', import.meta.url))) {

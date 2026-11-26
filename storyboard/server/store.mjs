@@ -1797,6 +1797,45 @@ export function updateTrack(projectId, trackId, patch) {
   return track;
 }
 
+/** Job generate lagu (kontrak 4.8), satu per proyek. Disimpan dan dipancarkan sebagai event `music` (`changed: "job"`). */
+export function setMusicJob(projectId, job) {
+  const project = getProject(projectId);
+  project.music.job = job;
+  musicChanged(project, 'job');
+  return job;
+}
+
+/**
+ * Versi lagu dari hasil generate Topview (kontrak 7 dan 4.8), satu per keluaran tugas, lalu job dikosongkan. Versi pertama
+ * menjadi lagu aktif hanya bila proyek belum punya lagu aktif; selain itu Ay memilih sendiri.
+ */
+export function addTopviewTracks(projectId, outputs, { request, lyricsSha, taskId, estimate, actualCredits }) {
+  const project = getProject(projectId);
+  const { music } = project;
+  const number = music.tracks.length + 1;
+  const created = outputs.map(({ saved, outputIndex }) => ({
+    ...saved,
+    title: outputs.length > 1 ? `Lagu ${number} (hasil ${outputIndex + 1} dari ${outputs.length})` : `Lagu ${number}`,
+    source: 'topview',
+    request,
+    lyricsSha,
+    sectionTimes: {},
+    taskId,
+    outputIndex,
+    estimate,
+    actualCredits,
+    ranges: {},
+    cuts: {},
+    singerCuts: {},
+    createdAt: new Date().toISOString(),
+  }));
+  music.tracks.push(...created);
+  if (!music.activeTrackId && created.length) music.activeTrackId = created[0].id;
+  music.job = null;
+  musicChanged(project, 'tracks');
+  return created;
+}
+
 export function activateTrack(projectId, trackId) {
   const project = getProject(projectId);
   project.music.activeTrackId = findTrack(project, trackId).id;
