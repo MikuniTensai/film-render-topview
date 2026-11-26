@@ -1,7 +1,20 @@
 // Waktu scene di Daftar scene (docs/kontrak-scene-lagu.md bagian 4) dan catatan "lirik berubah", fungsi klien murni.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { arrangeChangeCount, pendingArrangement, pendingText, sceneTimes, timeText } from '../public/js/scene-lagu.js';
+import {
+  arrangeChangeCount,
+  moveStart,
+  nextTap,
+  pendingArrangement,
+  pendingText,
+  rangesFromStarts,
+  sceneTimes,
+  startLimits,
+  startsFromRanges,
+  tap,
+  timeText,
+  timingUnits,
+} from '../public/js/scene-lagu.js';
 import { ayArrangeV9 } from './fixtures/scene-lagu.mjs';
 
 // Rencana RENCANA-SCENE-LAGU tabel 1.3: 145 BPM, 128 bar, total 3:32.
@@ -101,4 +114,71 @@ test('hitungan perubahan mengikuti centang samakan lirik dan hapus', () => {
   ];
   assert.equal(arrangeChangeCount(rows, new Set(), new Set()), 4);
   assert.equal(arrangeChangeCount(rows, new Set(['a', 'b']), new Set(['c'])), 4);
+});
+
+// ---------- SL4: tandai awal bagian ----------
+
+const DURATION = 120000;
+
+test('12 ketukan berurutan menghasilkan 12 rentang bersambung sampai akhir lagu', () => {
+  const { scenes, music } = arranged();
+  const units = timingUnits(scenes, music.lyrics.sections);
+  assert.equal(units.length, 12);
+  let starts = startsFromRanges(units, {});
+  assert.equal(nextTap(starts), 0);
+  for (let i = 0; i < 12; i += 1) {
+    const result = tap(starts, nextTap(starts), i * 10000 + 250.4, DURATION);
+    assert.equal(result.error, null);
+    starts = result.starts;
+  }
+  assert.equal(nextTap(starts), 12);
+  assert.equal(tap(starts, 12, 119000, DURATION).error, 'Semua bagian sudah ditandai.');
+  const ranges = rangesFromStarts(units, starts, DURATION);
+  const list = units.map(({ scene }) => ranges[scene.id]);
+  assert.deepEqual(list[0], { startMs: 250, endMs: 10250 });
+  assert.deepEqual(list[11], { startMs: 110250, endMs: DURATION });
+  for (let i = 1; i < 12; i += 1) assert.equal(list[i].startMs, list[i - 1].endMs, 'bersambung');
+});
+
+test('ketukan yang tidak sesudah bagian sebelumnya ditolak; ketuk ulang di tengah mengosongkan yang jadi lebih awal', () => {
+  let starts = [0, 5000, null, null];
+  assert.match(tap(starts, 2, 4000, DURATION).error, /tidak sesudah awal bagian sebelumnya/);
+  assert.match(tap(starts, 2, 5050, DURATION).error, /tidak sesudah/);
+  assert.match(tap(starts, 2, DURATION, DURATION).error, /ujung lagu/);
+  starts = [0, 5000, 9000, 12000];
+  assert.deepEqual(tap(starts, 1, 10000, DURATION).starts, [0, 10000, null, 12000]);
+});
+
+test('geser batas dijepit di antara tetangganya; bagian yang belum lengkap dikirim null', () => {
+  const units = ['a', 'b', 'c'].map((id) => ({ scene: { id }, section: { id: `ls_${id}` } }));
+  const starts = [1000, 5000, null];
+  assert.deepEqual(startLimits(starts, 1, DURATION), { min: 1100, max: DURATION - 100 });
+  assert.deepEqual(moveStart(starts, 1, 200, DURATION), [1000, 1100, null]);
+  assert.deepEqual(moveStart([1000, 5000, 9000], 1, 9500, DURATION), [1000, 8900, 9000]);
+  assert.deepEqual(rangesFromStarts(units, starts, DURATION), { a: { startMs: 1000, endMs: 5000 }, b: null, c: null });
+  assert.deepEqual(startsFromRanges(units, { b: { startMs: 5000, endMs: 9000 } }), [null, 5000, null]);
+});
+
+test('rentang yang ditandai tidak berubah saat tempo (perkiraan) berubah', () => {
+  const { scenes, music } = arranged();
+  const units = timingUnits(scenes, music.lyrics.sections);
+  const starts = units.map((_, i) => i * 10000);
+  music.tracks = [{ id: 'mt_1', durationSec: 120, ranges: rangesFromStarts(units, starts, DURATION) }];
+  music.activeTrackId = 'mt_1';
+  const before = units.map(({ scene }) => timeText(sceneTimes(scenes, music).get(scene.id)));
+  music.timing.tempo = 90;
+  music.timing.bars = {};
+  const after = units.map(({ scene }) => timeText(sceneTimes(scenes, music).get(scene.id)));
+  assert.deepEqual(after, before);
+  assert.equal(before[1], '0:10 - 0:20');
+});
+
+test('timingUnits: hanya bagian bertaut scene yang ada, urut lirik, satu scene satu bagian', () => {
+  const { scenes, music } = arranged();
+  const sections = structuredClone(music.lyrics.sections);
+  sections[3].fromSceneId = sections[0].fromSceneId;
+  sections[4].fromSceneId = 'sc_ffffffffffff';
+  const units = timingUnits(scenes, sections);
+  assert.equal(units.length, 10);
+  assert.deepEqual(units.map((unit) => unit.section.id), sections.filter((_, i) => i !== 3 && i !== 4).map((section) => section.id));
 });

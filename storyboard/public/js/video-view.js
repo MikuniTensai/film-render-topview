@@ -28,6 +28,8 @@ import { Icon } from './icons.js';
 import { LockedModel, ModelPicker } from './komponen.js';
 import { clipModel, durationOptions, formatSeconds, parseSongLength, summarizeDurations } from './video-summary.js';
 import { songSeconds } from './musik.js';
+import { useSceneTimes } from './scene-lagu-view.js';
+import { formatSpan } from './scene-lagu.js';
 
 const PROMPT_LIMIT = 3500;
 // Label tampilan untuk tiga taskType yang dipakai aplikasi; nilai model dan parameternya tetap dari Topview.
@@ -690,6 +692,7 @@ export function VideoGenerateDialog({ clipIds }) {
   const enough = plan ? plan.balance >= plan.total : false;
   const allTest = plan && plan.items.every((item) => item.purpose === 'uji-lipsync');
   const sceneOf = (sceneId) => project.scenes.find((scene) => scene.id === sceneId);
+  const times = useSceneTimes();
 
   const send = async () => {
     setSending(true);
@@ -739,6 +742,15 @@ export function VideoGenerateDialog({ clipIds }) {
                     </div>
                     ${item.problems.map((problem) => html`<p class="plan-problem">Dilewati: ${problem}</p>`)}
                     ${item.taskType ? html`<p class="meta">${planMeta(item)}</p>` : null}
+                    ${times.get(item.sceneId)?.kind === 'perkiraan'
+                      ? html`<p class="ref-state waktu-perkiraan">
+                          <${Icon} name="info" />
+                          <span>
+                            Waktu scene ini masih perkiraan (${formatSpan(times.get(item.sceneId))}). Klip tetap bisa dibuat;
+                            tandai waktunya di Musik, langkah Waktu, bila klip harus pas dengan lagu.
+                          </span>
+                        </p>`
+                      : null}
                     ${frames.length && scene
                       ? html`<div class="clip-frames">
                           ${frames.map((input) => {

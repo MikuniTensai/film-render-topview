@@ -80,6 +80,72 @@ export function pendingText({ missing, lyricsChanged, outOfOrder }) {
   return parts.join(' ');
 }
 
+// ---------- Langkah Waktu: tandai awal bagian di lagu aktif (SL4, docs/kontrak-scene-lagu.md bagian 7) ----------
+// Batas bersambung: bagian i berakhir di awal bagian i+1, bagian terakhir di akhir lagu. Semua dalam milidetik.
+
+export const NUDGE_MS = 100; // jarak terkecil antarbatas, juga langkah tombol panah
+
+/** Bagian bertaut scene, urut lirik: yang ditandai di langkah Waktu. */
+export function timingUnits(scenes, sections) {
+  const linked = linkedSections(scenes, sections);
+  const byId = new Map(scenes.map((scene) => [scene.id, scene]));
+  return sections
+    .filter((section) => linked.get(section.fromSceneId) === section)
+    .map((section) => ({ section, scene: byId.get(section.fromSceneId) }));
+}
+
+/** Awal tiap bagian dari rentang tersimpan lagu aktif, null bila belum ditandai. */
+export const startsFromRanges = (units, ranges = {}) => units.map(({ scene }) => ranges[scene.id]?.startMs ?? null);
+
+/** Bagian berikutnya yang diketuk: yang pertama belum ditandai, atau panjang daftar bila semua sudah. */
+export const nextTap = (starts) => {
+  const at = starts.indexOf(null);
+  return at < 0 ? starts.length : at;
+};
+
+/**
+ * Satu ketukan di posisi `ms` menandai awal bagian `index`. Ditolak (`error`) bila tidak sesudah awal bagian
+ * sebelumnya atau melewati akhir lagu; bagian sesudahnya yang jadi lebih awal dari ketukan ini dikosongkan supaya
+ * urutan tetap naik.
+ */
+export function tap(starts, index, ms, durationMs) {
+  if (index >= starts.length) return { starts, error: 'Semua bagian sudah ditandai.' };
+  const time = Math.round(ms);
+  const before = starts.slice(0, index).filter((value) => value !== null).at(-1);
+  if (before !== undefined && time < before + NUDGE_MS) return { starts, error: 'Ketukan ini tidak sesudah awal bagian sebelumnya.' };
+  if (time > durationMs - NUDGE_MS) return { starts, error: 'Ketukan ini di ujung lagu.' };
+  const next = starts.map((value, i) => (i === index ? time : i > index && value !== null && value < time + NUDGE_MS ? null : value));
+  return { starts: next, error: null };
+}
+
+/** Batas geser satu awal bagian: di antara awal bagian sebelum dan sesudahnya yang sudah ditandai. */
+export function startLimits(starts, index, durationMs) {
+  const before = starts.slice(0, index).filter((value) => value !== null).at(-1);
+  const after = starts.slice(index + 1).find((value) => value !== null);
+  return { min: before === undefined ? 0 : before + NUDGE_MS, max: (after ?? durationMs) - NUDGE_MS };
+}
+
+/** Geser awal bagian `index` ke `ms`, dijepit ke batasnya. */
+export function moveStart(starts, index, ms, durationMs) {
+  const { min, max } = startLimits(starts, index, durationMs);
+  return starts.map((value, i) => (i === index ? Math.min(max, Math.max(min, Math.round(ms))) : value));
+}
+
+/**
+ * Rentang yang dikirim ke PUT .../ranges untuk semua bagian: bersambung sampai awal bagian berikutnya yang ditandai,
+ * bagian terakhir sampai akhir lagu. Bagian yang belum ditandai, atau yang bagian sesudahnya belum ditandai, null
+ * (rentang lamanya dihapus, karena layar menampilkannya belum lengkap).
+ */
+export function rangesFromStarts(units, starts, durationMs) {
+  return Object.fromEntries(
+    units.map(({ scene }, i) => {
+      const startMs = starts[i];
+      const endMs = i === units.length - 1 ? durationMs : starts[i + 1];
+      return [scene.id, startMs === null || endMs === null || endMs === undefined ? null : { startMs, endMs }];
+    }),
+  );
+}
+
 /** Jumlah perubahan yang akan diterapkan, mengikuti centang "Samakan lirik" (`keepLyrics`) dan hapus. */
 export function arrangeChangeCount(rows, keepLyrics, deletes) {
   const counted = rows.filter((row) => {

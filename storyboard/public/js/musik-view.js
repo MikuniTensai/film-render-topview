@@ -1,5 +1,6 @@
 // Tab Musik proyek MV (mockup 2026-11-25-musik v2, disetujui Ay no. 33; RENCANA-MUSIK MU9). Empat langkah: Lirik,
-// Lagu, Waktu dan lip sync, Rakit MV. Putaran ini: Lirik dan Lagu. Waktu dan Rakit menunggu rute server MU7 dan MU8.
+// Lagu, Waktu dan lip sync, Rakit MV. Lirik, Lagu, dan Waktu (tanda awal bagian, SL4) sudah ada; centang lip sync dan
+// Rakit menunggu MU9 dan MU8.
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.js';
 import {
   activateTrack,
@@ -36,6 +37,18 @@ import { AssetThumb } from './aset-view.js';
 import { ClaudeError, RunBox } from './claude-view.js';
 import { Dialog, formatCredit, pad2 } from './ui.js';
 import { CreditNotice } from './biaya-view.js';
+import { api } from './api.js';
+import {
+  formatSpan,
+  moveStart,
+  nextTap,
+  rangesFromStarts,
+  sectionEstimates,
+  startLimits,
+  startsFromRanges,
+  tap,
+  timingUnits,
+} from './scene-lagu.js';
 import {
   BARS_MAX,
   LINE_MAX,
@@ -140,16 +153,14 @@ export function MusikView() {
   }
   if (step === 'lirik') return html`<${LirikStep} head=${head} />`;
   if (step === 'lagu') return html`<${LaguStep} head=${head} />`;
+  if (step === 'waktu') return html`<${WaktuStep} head=${head} />`;
   return html`<${BelumTersedia} head=${head} step=${step} />`;
 }
 
-// Langkah yang rute servernya belum ada (MU7, MU8): dijelaskan, tanpa tombol yang tidak bekerja.
+// Langkah yang rute servernya belum ada (MU8): dijelaskan, tanpa tombol yang tidak bekerja.
 function BelumTersedia({ head, step }) {
   const index = STEPS.findIndex((item) => item.key === step);
-  const text =
-    step === 'waktu'
-      ? 'Menandai rentang tiap scene di lagu aktif dan mencentang lip sync per karakter belum tersedia di versi aplikasi ini.'
-      : 'Merakit MV dari klip tiap scene dengan lagu aktif belum tersedia di versi aplikasi ini.';
+  const text = 'Merakit MV dari klip tiap scene dengan lagu aktif belum tersedia di versi aplikasi ini.';
   return html`
     <div class="zones musik-zones musik-urut">
       <div class="zone-main musik-main">
@@ -949,6 +960,294 @@ function PerkiraanWaktu({ music }) {
   `;
 }
 
+// ---------- Langkah 03: Waktu (SL4, docs/kontrak-scene-lagu.md bagian 7) ----------
+// Ay mengetuk awal tiap bagian sambil mendengar lagu aktif, lalu menggeser batasnya. Hanya yang ditandai yang disimpan
+// (keputusan 41); perkiraan tampil sebagai pembanding. Centang lip sync per karakter belum di sini (MU9).
+
+// Tanda yang belum disimpan bertahan saat langkah ditinggalkan, per lagu dan per susunan scene.
+const waktuDrafts = new Map(); // id lagu -> { key, starts }
+
+const isTyping = (target) => target?.closest?.('textarea, select, [contenteditable="true"]') || (target?.matches?.('input') && target.type !== 'range');
+
+function WaktuStep({ head }) {
+  const { project, music } = useStore();
+  const { tracks, activeTrackId, lyrics } = music.data;
+  const track = tracks.find((item) => item.id === activeTrackId) || null;
+  const units = useMemo(() => timingUnits(project.scenes, lyrics.sections), [project.scenes, lyrics.sections]);
+  const missing = lyrics.sections.length - units.length;
+
+  if (!track) {
+    return html`
+      <div class="zones musik-zones musik-urut">
+        <div class="zone-main musik-main">
+          ${head}
+          <section class="island urut-1" aria-labelledby="waktu-kosong">
+            <div class="island-head"><span class="slate">Langkah 03</span><h2 id="waktu-kosong" class="viewer-title">Waktu tiap scene</h2></div>
+            <div class="empty">
+              <span class="slate">Menunggu lagu aktif</span>
+              <p class="prose">
+                Waktu tiap scene ditandai sambil mendengar lagu aktif. Generate atau unggah lagu di langkah Lagu, lalu jadikan
+                lagu aktif. Sampai saat itu Daftar scene memakai perkiraan dari tempo dan jumlah bar.
+              </p>
+              <a class="button" href=${stepHref('lagu')}>Buka langkah Lagu</a>
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+  }
+  return html`<${WaktuTandai}
+    key=${`${track.id}:${units.map((unit) => unit.scene.id).join()}`}
+    head=${head}
+    projectId=${project.id}
+    track=${track}
+    units=${units}
+    missing=${missing}
+    music=${music.data}
+  />`;
+}
+
+function WaktuTandai({ head, projectId, track, units, missing, music }) {
+  const durationMs = Math.round(track.durationSec * 1000);
+  const key = units.map((unit) => unit.scene.id).join();
+  const saved = useMemo(() => startsFromRanges(units, track.ranges), [track.ranges]);
+  const [starts, setStartsState] = useState(() => {
+    const draft = waktuDrafts.get(track.id);
+    return draft?.key === key ? draft.starts : saved;
+  });
+  // Draf ditulis langsung, bukan lewat efek: pindah langkah tepat sesudah mengetuk tidak boleh menghilangkan ketukan itu.
+  const setStarts = (next) => {
+    waktuDrafts.set(track.id, { key, starts: next });
+    setStartsState(next);
+  };
+  const [say, setSay] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [pos, setPos] = useState(0);
+  const audioRef = useRef(null);
+  const stopAt = useRef(null);
+  const tapRef = useRef(null);
+  const estimates = sectionEstimates(music);
+  const cursor = nextTap(starts);
+  const savedRanges = rangesFromStarts(units, saved, durationMs);
+  const wanted = rangesFromStarts(units, starts, durationMs);
+  const dirty = JSON.stringify(wanted) !== JSON.stringify(savedRanges);
+  const marked = starts.filter((value) => value !== null).length;
+
+  useEffect(() => {
+    if (!dirty) waktuDrafts.delete(track.id);
+  }, [dirty]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    const tick = () => {
+      setPos(audio.currentTime);
+      if (stopAt.current !== null && audio.currentTime >= stopAt.current) {
+        stopAt.current = null;
+        audio.pause();
+      }
+    };
+    const stop = () => setPlaying(false);
+    const go = () => setPlaying(true);
+    audio.addEventListener('timeupdate', tick);
+    audio.addEventListener('seeked', tick);
+    audio.addEventListener('pause', stop);
+    audio.addEventListener('play', go);
+    return () => {
+      audio.pause();
+      audio.removeEventListener('timeupdate', tick);
+      audio.removeEventListener('seeked', tick);
+      audio.removeEventListener('pause', stop);
+      audio.removeEventListener('play', go);
+    };
+  }, []);
+
+  const play = (fromSec = null, untilSec = null) => {
+    const audio = audioRef.current;
+    if (fromSec !== null) audio.currentTime = fromSec;
+    stopAt.current = untilSec;
+    audio.play().catch((err) => notify('error', `Lagu tidak bisa diputar: ${err.message}`));
+  };
+  const toggle = () => (audioRef.current.paused ? play() : audioRef.current.pause());
+  const seek = (seconds) => {
+    audioRef.current.currentTime = seconds;
+    setPos(seconds);
+  };
+
+  // Posisi dibaca langsung dari elemen audio, bukan dari state, supaya ketukan tidak tertinggal satu timeupdate.
+  const tapAt = (index) => {
+    const ms = audioRef.current.currentTime * 1000;
+    const result = tap(starts, index, ms, durationMs);
+    if (result.error) {
+      setSay(result.error);
+      return;
+    }
+    setStarts(result.starts);
+    const following = nextTap(result.starts);
+    setSay(`${units[index].section.label} mulai ${formatMs(ms)}.${following < units.length ? ` Berikutnya: ${units[following].section.label}.` : ' Semua bagian sudah ditandai. Simpan waktu bila sudah pas.'}`);
+  };
+  const tapNext = () => tapAt(cursor);
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key.toLowerCase() !== 't' || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      if (isTyping(event.target) || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      tapRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  tapRef.current = tapNext;
+
+  const restart = () => {
+    setStarts(units.map(() => null));
+    setSay(`Tanda dikosongkan. Ketuk saat ${units[0].section.label} mulai.`);
+    play(0);
+  };
+  const reset = () => {
+    setStarts(saved);
+    setSay('Kembali ke waktu yang tersimpan.');
+  };
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.put(`/api/projects/${projectId}/music/tracks/${track.id}/ranges`, wanted);
+      waktuDrafts.delete(track.id);
+      await loadMusic();
+      setSay('Waktu tersimpan. Daftar scene sekarang memakai waktu yang ditandai.');
+    } catch (err) {
+      notify('error', `Waktu belum tersimpan: ${err.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const total = formatMs(durationMs);
+  const next = units[cursor];
+  return html`
+    <div class="zones musik-zones musik-urut">
+      <audio ref=${audioRef} preload="auto" src=${musicFileUrl(track.file)}></audio>
+      <div class="zone-main musik-main">
+        ${head}
+        <section class="island urut-1" aria-labelledby="waktu-tandai">
+          <div class="island-head">
+            <span class="slate">Lagu aktif</span>
+            <h2 id="waktu-tandai" class="viewer-title">${track.title}</h2>
+            <span class="meta numeric">${marked} dari ${units.length} bagian ditandai</span>
+          </div>
+          ${isStale(track, music.lyrics)
+            ? html`<p class="ref-state"><${Icon} name="warning" /><span>Lagu ini dibuat dari lirik sebelum diubah. Bagian di lagu bisa tidak sama dengan bagian lirik sekarang.</span></p>`
+            : null}
+          ${missing
+            ? html`<div class="message notice" role="status">
+                <p>${missing} bagian lirik belum punya scene, jadi belum bisa ditandai.</p>
+                <button type="button" class="button" onClick=${() => openDialog({ type: 'scene-arrange' })}>Susun scene dari lirik</button>
+              </div>`
+            : null}
+          ${units.length
+            ? html`
+                <div class="pemutar">
+                  <${Wave}
+                    file=${track.file}
+                    position=${track.durationSec ? pos / track.durationSec : 0}
+                    onSeek=${(ratio) => seek(ratio * track.durationSec)}
+                    marks=${starts.filter((value) => value !== null).map((value) => value / durationMs)}
+                  />
+                  <div class="pemutar-baris">
+                    <button type="button" class="button" onClick=${toggle}><${Icon} name=${playing ? 'pause' : 'play'} />${playing ? 'Jeda' : 'Putar'}</button>
+                    <input
+                      class="range"
+                      type="range"
+                      min="0"
+                      max=${track.durationSec}
+                      step="0.1"
+                      value=${pos}
+                      aria-label="Posisi putar"
+                      aria-valuetext=${`${formatMs(pos * 1000)} dari ${total}`}
+                      onInput=${(event) => seek(Number(event.target.value))}
+                    />
+                    <span class="pemutar-waktu">${formatMs(pos * 1000)} / ${total}</span>
+                  </div>
+                </div>
+                <div class="waktu-ketuk">
+                  <button type="button" class="button button-ketuk" disabled=${!next} onClick=${tapNext} aria-keyshortcuts="T">
+                    ${next ? `Tandai awal ${next.section.label}` : 'Semua bagian sudah ditandai'}
+                  </button>
+                  <p class="meta">
+                    Putar lagu, lalu ketuk tombol ini atau tekan T tepat saat tiap bagian mulai, berurutan dari ${units[0].section.label}.
+                    Bagian berakhir di awal bagian berikutnya; bagian terakhir berakhir di akhir lagu.
+                  </p>
+                  <p class="waktu-kata" role="status" aria-live="polite">${say}</p>
+                </div>
+                <div class="button-row">
+                  <button type="button" class="button" disabled=${saving || !dirty} onClick=${save}>${saving ? 'Menyimpan…' : 'Simpan waktu'}</button>
+                  <button type="button" class="button" disabled=${saving || !dirty} onClick=${reset}>Batalkan perubahan</button>
+                  <button type="button" class="button" disabled=${saving} onClick=${restart}>Tandai ulang dari awal</button>
+                </div>
+                <p class="meta">${dirty ? 'Ada tanda yang belum disimpan.' : 'Semua tanda sudah tersimpan.'}</p>
+              `
+            : html`<p class="prose">Belum ada scene dari lirik. Susun scene dulu, lalu tandai waktunya di sini.</p>`}
+        </section>
+        ${units.length
+          ? html`
+              <section class="island urut-2" aria-labelledby="waktu-scene">
+                <div class="island-head"><h2 id="waktu-scene" class="label-caps">Waktu tiap scene</h2></div>
+                <ol class="waktu-tanda-list">
+                  ${units.map(({ section, scene }, i) => {
+                    const start = starts[i];
+                    const end = i === units.length - 1 ? durationMs : starts[i + 1];
+                    const estimate = estimates.get(section.id);
+                    const limits = startLimits(starts, i, durationMs);
+                    const id = `waktu-awal-${i}`;
+                    return html`
+                      <li class="waktu-tanda" key=${scene.id} aria-current=${i === cursor ? 'step' : null}>
+                        <div class="waktu-tanda-kepala">
+                          <span class="tree-num" aria-hidden="true">${pad2(i + 1)}</span>
+                          <strong>${section.label}</strong>
+                          <span class="meta numeric">
+                            ${start === null
+                              ? 'belum ditandai'
+                              : end === null || end === undefined
+                                ? `${formatMs(start)} - ? (bagian berikutnya belum ditandai)`
+                                : `${formatMs(start)} - ${formatMs(end)}`}
+                          </span>
+                          ${estimate ? html`<span class="meta numeric">perkiraan ${formatSpan(estimate)}</span>` : null}
+                        </div>
+                        ${start === null
+                          ? null
+                          : html`
+                              <label class="visually-hidden" for=${id}>Awal ${section.label}</label>
+                              <input
+                                id=${id}
+                                class="range"
+                                type="range"
+                                min=${limits.min / 1000}
+                                max=${limits.max / 1000}
+                                step="0.1"
+                                value=${start / 1000}
+                                aria-valuetext=${formatMs(start)}
+                                onInput=${(event) => setStarts(moveStart(starts, i, Number(event.target.value) * 1000, durationMs))}
+                              />
+                            `}
+                        <div class="button-row">
+                          <button type="button" class="button" disabled=${start === null || end === null || end === undefined} onClick=${() => play(start / 1000, end / 1000)}>
+                            <${Icon} name="play" />Putar ${section.label}
+                          </button>
+                          <button type="button" class="button" onClick=${() => tapAt(i)}>Tandai di posisi putar</button>
+                        </div>
+                      </li>
+                    `;
+                  })}
+                </ol>
+              </section>
+            `
+          : null}
+      </div>
+    </div>
+  `;
+}
+
 // ---------- Langkah 02: Lagu ----------
 
 const waveCache = new Map(); // berkas -> Promise<number[] | null>
@@ -966,7 +1265,8 @@ function loadWave(file) {
   return waveCache.get(file);
 }
 
-function Wave({ file, position, onSeek }) {
+/** `marks`: posisi batas bagian (0..1) yang digambar di atas gelombang, langkah Waktu. */
+function Wave({ file, position, onSeek, marks = [] }) {
   const [bars, setBars] = useState(undefined);
   useEffect(() => {
     let live = true;
@@ -984,6 +1284,7 @@ function Wave({ file, position, onSeek }) {
   return html`
     <div class="pita-gel" aria-hidden="true" onClick=${seek}>
       ${bars ? html`<svg viewBox=${`0 0 ${bars.length * 2} 40`} preserveAspectRatio="none" focusable="false"><path d=${path} /></svg>` : null}
+      ${marks.map((ratio, i) => html`<span key=${i} class="pita-batas" style=${`left:${(ratio * 100).toFixed(3)}%`}></span>`)}
       <span class="pita-kepala" style=${`left:${(position * 100).toFixed(3)}%`}></span>
     </div>
   `;

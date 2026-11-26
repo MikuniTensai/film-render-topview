@@ -237,7 +237,11 @@ export function stepNotes(music) {
   const active = tracks.find((track) => track.id === activeTrackId) || null;
   const lirik = !lyrics.sections.length ? 'Lirik masih kosong' : lyrics.lockedAt ? 'Terkunci' : 'Draf, belum dikunci';
   const lagu = active ? `Aktif: ${active.title}${isStale(active, lyrics) ? ' (usang)' : ''}` : 'Belum ada lagu aktif';
-  return { lirik, lagu, waktu: active ? 'Belum tersedia' : 'Menunggu lagu aktif', rakit: 'Belum tersedia' };
+  // Hitungan kasar dari tautan bagian; tautan ke scene yang sudah dihapus ikut terhitung (layar Waktu yang memeriksanya).
+  const linked = lyrics.sections.filter((section) => section.fromSceneId);
+  const marked = active ? linked.filter((section) => active.ranges?.[section.fromSceneId]).length : 0;
+  const waktu = !active ? 'Menunggu lagu aktif' : linked.length ? `${marked} dari ${linked.length} bagian tersimpan` : 'Belum ada scene dari lirik';
+  return { lirik, lagu, waktu, rakit: 'Belum tersedia' };
 }
 
 /** Panjang lagu untuk ringkasan klip: lagu aktif dari GET /music, atau isian Pengaturan bila belum ada lagu aktif. */

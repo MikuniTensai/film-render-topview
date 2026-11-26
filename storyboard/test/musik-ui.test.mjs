@@ -80,7 +80,12 @@ test('sectionMeta, nama berulang, dan baris per karakter', () => {
 test('stepNotes membaca kunci, lagu aktif, dan lagu usang', () => {
   const lyrics = { sections: [section([], [['a']])], lockedAt: '2026-11-25T00:00:00Z', sha: 'baru' };
   const music = { lyrics, tracks: [{ id: 'mt_1', title: 'Versi 1', lyricsSha: 'lama' }], activeTrackId: 'mt_1' };
-  assert.deepEqual(stepNotes(music), { lirik: 'Terkunci', lagu: 'Aktif: Versi 1 (usang)', waktu: 'Belum tersedia', rakit: 'Belum tersedia' });
+  assert.deepEqual(stepNotes(music), { lirik: 'Terkunci', lagu: 'Aktif: Versi 1 (usang)', waktu: 'Belum ada scene dari lirik', rakit: 'Belum tersedia' });
+  // Langkah Waktu (SL4): hitungan bagian bertaut yang sudah punya rentang di lagu aktif.
+  const linked = { ...music, lyrics: { ...lyrics, sections: [{ ...lyrics.sections[0], fromSceneId: 'sc_1' }, { ...lyrics.sections[0], fromSceneId: 'sc_2' }] } };
+  linked.tracks = [{ ...music.tracks[0], ranges: { sc_1: { startMs: 0, endMs: 10 } } }];
+  assert.equal(stepNotes(linked).waktu, '1 dari 2 bagian tersimpan');
+  assert.equal(stepNotes({ ...linked, activeTrackId: null }).waktu, 'Menunggu lagu aktif');
   assert.equal(stepNotes({ lyrics: { sections: [], lockedAt: null, sha: null }, tracks: [], activeTrackId: null }).lirik, 'Lirik masih kosong');
 });
 

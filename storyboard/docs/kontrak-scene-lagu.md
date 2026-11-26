@@ -137,8 +137,30 @@ Rentang yang ditandai tidak pernah ditimpa perkiraan; ganti lagu aktif kembali k
 - Sesudah diterapkan: pesan dengan "Urungkan". Urungkan juga membatalkan hapus scene kosong yang belum terkirim.
 - Kepala scene di tab Scene: label bagian, waktu, baris lirik bagian (baca saja), dan penyanyinya.
 
-## 6. Belum termasuk paket ini
+## 6. Belum termasuk
 
-- Langkah 03 Waktu di tab Musik (SL4): ketuk-tandai dan geser batas. Rute 3.4 sudah siap untuk layar itu.
-- Peringatan waktu "perkiraan" di dialog generate klip video (rencana 3.5, SLQ8): belum dibangun.
+- Centang lip sync per karakter di langkah Waktu (MU9).
 - Penjajaran otomatis (SL6, SL7).
+
+## 7. Langkah 03 Waktu (SL4) dan peringatan klip (SLQ8)
+
+Fungsi murni di `public/js/scene-lagu.js`, layar di `public/js/musik-view.js` (`WaktuStep`).
+
+- Tanpa lagu aktif: "Menunggu lagu aktif" dan tautan ke langkah Lagu.
+- Yang ditandai: bagian lirik yang bertaut ke scene yang ada (`timingUnits`, aturan bagian 1), urut lirik. Bagian tanpa
+  scene disebut dengan tombol "Susun scene dari lirik".
+- Model batas bersambung: Ay menandai awal tiap bagian; bagian berakhir di awal bagian berikutnya, bagian terakhir di
+  akhir lagu. Jarak terkecil antarbatas 100 ms.
+- Ketuk: tombol "Tandai awal <bagian>" atau tombol T di papan ketik (tidak saat mengetik di isian teks atau saat dialog
+  terbuka) menandai bagian berikutnya yang belum ditandai di posisi putar. Ketukan yang tidak sesudah awal bagian
+  sebelumnya ditolak dengan pesan. "Tandai di posisi putar" per bagian menandai ulang satu bagian; bagian sesudahnya
+  yang jadi lebih awal dikosongkan.
+- Geser: satu `input type=range` per bagian yang sudah ditandai (mouse, sentuh, tombol panah 0,1 detik), dijepit di
+  antara batas tetangganya. "Putar <bagian>" memutar dari awal sampai akhir bagian itu lalu berhenti.
+- Tanda belum terkirim sampai "Simpan waktu", yang mengirim satu `PUT .../ranges` (bagian 3.4) untuk semua bagian:
+  rentang untuk yang lengkap, `null` untuk yang belum lengkap. Tanda yang belum disimpan bertahan selama aplikasi
+  terbuka saat langkah ditinggalkan, per lagu dan per susunan scene; tidak bertahan bila halaman dimuat ulang.
+- Perkiraan per bagian tampil sebagai pembanding dan tidak pernah mengubah yang ditandai.
+- Kolom kiri langkah Waktu: "N dari M bagian tersimpan" di lagu aktif.
+- SLQ8: dialog generate klip menulis "Waktu scene ini masih perkiraan (m:ss - m:ss). Klip tetap bisa dibuat; ..." untuk
+  klip yang scene-nya belum punya rentang di lagu aktif. Bukan alasan klip dilewati.
