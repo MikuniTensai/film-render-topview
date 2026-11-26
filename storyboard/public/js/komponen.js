@@ -20,6 +20,8 @@ import { Icon } from './icons.js';
 import { ClaudeStart, ClaudeStatus } from './claude-view.js';
 import { filterGroups, groupModels, matchesText } from './model-groups.js';
 import { isMarkJob, markFailure } from './tandai.js';
+import { ArrangeNote, useSceneTimes } from './scene-lagu-view.js';
+import { timeText } from './scene-lagu.js';
 
 /**
  * Pemilih model gambar atau video: kotak cari dengan daftar (pola ARIA combobox + listbox), bukan <select>,
@@ -225,6 +227,7 @@ const TREE_STAYS = ['scene', 'galeri'];
 export function SceneList() {
   const { project, route, selectedSceneId, selectedPanelId, selectedClipId } = useStore();
   const scenes = project.scenes;
+  const times = useSceneTimes();
   const openScene = () => {
     if (!TREE_STAYS.includes(route.tab)) window.location.hash = projectHref('scene');
   };
@@ -242,6 +245,7 @@ export function SceneList() {
         </button>
       </div>
       <${ClaudeStatus} />
+      <${ArrangeNote} />
       ${scenes.length
         ? html`
             <ol class="tree-list">
@@ -269,6 +273,7 @@ export function SceneList() {
                           <span class="tree-title">${title}</span>
                         </span>
                         <span class="meta numeric">${sceneSummary(scene)}</span>
+                        ${times.has(scene.id) ? html`<span class="meta numeric scene-time">${timeText(times.get(scene.id))}</span>` : null}
                       </span>
                     </button>
                     ${active
@@ -341,6 +346,7 @@ export function SceneList() {
 
 // Di layar sempit daftar scene diganti satu pilihan, supaya panel tidak terdorong jauh ke bawah.
 export function ScenePicker({ scenes, selectedId }) {
+  const times = useSceneTimes();
   return html`
     <div class="scene-picker">
       <label class="field">
@@ -348,11 +354,14 @@ export function ScenePicker({ scenes, selectedId }) {
         <select class="select" value=${selectedId} onChange=${(event) => selectScene(event.target.value)}>
           ${scenes.map(
             (scene, index) => html`
-              <option key=${scene.id} value=${scene.id}>${pad2(index + 1)} · ${scene.title || 'Tanpa judul'}</option>
+              <option key=${scene.id} value=${scene.id}>
+                ${pad2(index + 1)} · ${scene.title || 'Tanpa judul'}${times.has(scene.id) ? ` · ${timeText(times.get(scene.id))}` : ''}
+              </option>
             `,
           )}
         </select>
       </label>
+      <${ArrangeNote} className="arrange-note-picker" />
       <button type="button" class="button" onClick=${() => attempt(addScene)}><${Icon} name="plus" />Tambah scene</button>
       <div class="mobile-claude">
         <${ClaudeStatus} />

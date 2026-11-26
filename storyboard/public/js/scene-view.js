@@ -30,6 +30,7 @@ import { ClipFields, ClipViewer, DurationSummary, askDeleteClip } from './video-
 import { CODEX_MODEL, panelModelExtras } from './model-groups.js';
 import { FrameMarks, TandaiEntry, TandaiNote, TandaiView } from './tandai-view.js';
 import { activeMarkJob, markCaption } from './tandai.js';
+import { ArrangeNote, SceneSong } from './scene-lagu-view.js';
 
 const PROMPT_LIMIT = 3500;
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
@@ -415,6 +416,7 @@ export function SceneView() {
           <h1 class="section-title">Belum ada scene</h1>
           <p class="prose">Scene mewakili satu bagian lagu. Tiap scene berisi panel gambar.</p>
           <button type="button" class="button" onClick=${() => attempt(addScene)}>Tambah scene pertama</button>
+          <${ArrangeNote} />
         </div>
       </div>
     `;
@@ -482,6 +484,7 @@ export function SceneView() {
             `}
       </div>
       <div class="zone-side scene-side">
+        <${SceneSong} key=${`song-${scene.id}`} scene=${scene} />
         <${SceneForm}
           key=${scene.id}
           scene=${scene}

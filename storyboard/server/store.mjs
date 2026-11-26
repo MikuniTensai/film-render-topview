@@ -1878,6 +1878,53 @@ export function setSceneRange(projectId, trackId, sceneId, input) {
   return track.ranges[scene.id] ?? null;
 }
 
+/**
+ * Rentang beberapa scene sekaligus di satu versi lagu (docs/kontrak-scene-lagu.md 3.4): semua tersimpan atau tidak sama
+ * sekali, supaya menggeser satu batas (akhir A, awal B) tidak meninggalkan keadaan setengah. `null` menghapus.
+ */
+export function setSceneRanges(projectId, trackId, input) {
+  const project = getProject(projectId);
+  const track = findTrack(project, trackId);
+  checkObject(input, 'rentang');
+  const entries = Object.entries(input);
+  if (!entries.length) throw new InputError('Daftar rentang kosong.');
+  const titleOf = (sceneId) => project.scenes.find((scene) => scene.id === sceneId)?.title || 'Tanpa judul';
+  const next = entries.map(([sceneId, value]) => {
+    if (!project.scenes.some((scene) => scene.id === sceneId)) throw new InputError(`Scene tidak ditemukan: ${sceneId}.`);
+    if (value === null) return [sceneId, null];
+    const where = `Rentang "${titleOf(sceneId)}"`;
+    checkObject(value, where);
+    const startMs = checkMs(value.startMs, `${where}: mulai`);
+    const endMs = checkMs(value.endMs, `${where}: selesai`);
+    if (startMs >= endMs) throw new InputError(`${where}: selesai harus sesudah mulainya.`);
+    if (endMs > trackMs(track)) throw new InputError(`${where} melewati akhir lagu.`);
+    return [sceneId, { startMs, endMs }];
+  });
+  const sorted = next.filter(([, range]) => range).sort((a, b) => a[1].startMs - b[1].startMs);
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i][1].startMs < sorted[i - 1][1].endMs) {
+      throw new InputError(`Rentang "${titleOf(sorted[i - 1][0])}" dan "${titleOf(sorted[i][0])}" tumpang tindih.`);
+    }
+  }
+  for (const [sceneId, range] of next) {
+    if (range) track.ranges[sceneId] = range;
+    else delete track.ranges[sceneId];
+  }
+  musicChanged(project, 'tracks');
+  return track.ranges;
+}
+
+/**
+ * Simpan hasil susun scene dari lirik (server/scene-lagu-routes.mjs): urutan scene, scene baru, dan `fromSceneId` bagian.
+ * Ditulis langsung, tidak lewat setLyrics, karena tautan boleh berubah saat lirik terkunci (kontrak-scene-lagu 1.4).
+ */
+export function commitArrangement(project) {
+  for (const scene of project.scenes) normalizeScene(scene);
+  structureChanged(project);
+  emit('music', { projectId: project.id, changed: 'lyrics', music: project.music });
+  return project;
+}
+
 /** Centang lip sync per karakter di scene (MU6 butir 4). Karakter yang bukan penyanyi di rentang scene hanya diperingatkan. */
 function checkLipSync(project, value) {
   checkObject(value, 'lipSync');

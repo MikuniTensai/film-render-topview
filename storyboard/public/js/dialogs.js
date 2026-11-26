@@ -21,6 +21,7 @@ import { AddAssetDialog, AssetGalleryDialog, FaceCropDialog, GenerateAssets, Mak
 import { CostFact, CreditNotice } from './biaya-view.js';
 import { OutfitGalleryDialog, RedesignDialog } from './busana-view.js';
 import { MarkCompareDialog } from './tandai-view.js';
+import { ArrangeDialog } from './scene-lagu-view.js';
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -294,6 +295,7 @@ export function DialogHost() {
   }
   if (dialog.type === 'outfit-gallery') return html`<${OutfitGalleryDialog} key=${dialog.outfitId} assetId=${dialog.assetId} outfitId=${dialog.outfitId} />`;
   if (dialog.type === 'mark-compare') return html`<${MarkCompareDialog} key=${dialog.imageId} panelId=${dialog.panelId} imageId=${dialog.imageId} />`;
+  if (dialog.type === 'scene-arrange') return html`<${ArrangeDialog} />`;
   if (dialog.type === 'confirm') {
     return html`<${ConfirmDialog}
       key=${dialog.title}

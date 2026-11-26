@@ -472,7 +472,8 @@ function deleteLater(kind, id, path) {
   notify('info', entry.text, entry.action);
 }
 
-function undoDelete(id) {
+// Diekspor untuk Urungkan susun scene (scene-lagu-view.js), yang juga membatalkan hapus scene kosong yang belum terkirim.
+export function undoDelete(id) {
   const entry = pendingDeletes.get(id);
   if (!entry) return;
   clearTimeout(entry.timer);
