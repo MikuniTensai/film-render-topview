@@ -1188,6 +1188,23 @@ export function musicLyricsJob(projectId) {
 
 export const referenceOptions = () => api.get(`${base()}/music/reference-options`);
 
+/** Rencana generate lagu (kontrak 4.8). Isian draf yang masih menunggu disimpan dulu, supaya rencananya sama dengan layar. */
+export async function previewMusicGeneration() {
+  await flushSaves();
+  return api.post(`${base()}/music/preview`);
+}
+
+/** Pesan satu lagu dengan planSha dari pratinjau. 409 `plan-changed` atau `music-busy` dilempar ke dialog. */
+export async function startMusicGeneration(planSha) {
+  await api.post(`${base()}/music/generate`, { confirm: true, planSha });
+  await loadMusic();
+}
+
+export async function resumeMusicJob() {
+  await api.post(`${base()}/music/resume`);
+  await loadMusic();
+}
+
 export async function uploadTrack(file, signal) {
   const query = new URLSearchParams({ name: file.name });
   await api.upload(`${base()}/music/tracks?${query}`, file, signal);

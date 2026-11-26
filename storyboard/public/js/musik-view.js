@@ -5,6 +5,7 @@ import {
   activateTrack,
   attempt,
   cancelJob,
+  closeDialog,
   deleteTrack,
   editLyrics,
   editMusicDraft,
@@ -18,10 +19,13 @@ import {
   musicLyricsJob,
   notify,
   openDialog,
+  previewMusicGeneration,
   projectHref,
   referenceOptions,
   refreshCompiled,
+  resumeMusicJob,
   saveLyrics,
+  startMusicGeneration,
   startMusicLyricsJob,
   uploadTrack,
   useStore,
@@ -30,7 +34,8 @@ import { Icon } from './icons.js';
 import { ModelPicker } from './komponen.js';
 import { AssetThumb } from './aset-view.js';
 import { ClaudeError, RunBox } from './claude-view.js';
-import { pad2 } from './ui.js';
+import { Dialog, formatCredit, pad2 } from './ui.js';
+import { CreditNotice } from './biaya-view.js';
 import {
   BARS_MAX,
   LINE_MAX,
@@ -1115,7 +1120,7 @@ function LaguAktif({ tracks, activeTrackId, lyrics, viewed, playing, pos, onTogg
         <span class="slate">Belum ada lagu</span>
         <p class="prose">
           ${lyrics.lockedAt
-            ? 'Liriknya sudah terkunci. Unggah lagu yang sudah jadi; waktu tiap scene dan lip sync nanti diukur dari lagu aktif.'
+            ? 'Liriknya sudah terkunci. Generate lagu dari Draf lagu, atau unggah lagu yang sudah jadi; waktu tiap scene dan lip sync nanti diukur dari lagu aktif.'
             : 'Lagu dibuat sesudah lirik dikunci di langkah 01. Lagu yang sudah jadi di luar aplikasi tetap bisa diunggah sekarang.'}
         </p>
         <a class="button" href="#musik-unggah" onClick=${(event) => {
@@ -1155,6 +1160,7 @@ function DrafLagu({ project, music }) {
           </p>
           <a class="button" href=${stepHref('lirik')}>Buka langkah Lirik</a>
         </div>
+        ${music.job && music.job.status !== 'failed' ? html`<${LaguGenerate} job=${music.job} />` : null}
       </section>
     `;
   }
@@ -1184,9 +1190,12 @@ function DrafLagu({ project, music }) {
           <input type="checkbox" checked=${draft.singerMarkers} onChange=${(event) => editMusicDraft({ singerMarkers: event.target.checked })} />
           Sertakan penanda penyanyi dan deskripsi suara
         </label>
+        ${(compiled.data?.notes || []).map((note) => html`<p class="meta" key=${note}>${note}</p>`)}
         <span class="field-hint">
-          Diambil dari lirik terkunci dan tidak disunting di sini. Penanda memberi tahu model seperti apa suara di tiap bagian (deskripsi
-          suara dari aset Karakter). Apakah model mengikutinya belum diuji; bila penandanya malah ikut dinyanyikan, matikan.
+          Diambil dari lirik terkunci dan tidak disunting di sini. Penanda memberi tahu model seperti apa suara di tiap bagian dan
+          di baris yang penyanyinya berganti (deskripsi suara dari aset Karakter, paling panjang 120 karakter per penanda); bagian
+          "semua" ditandai semua bernyanyi bersama. Nama karakter tidak pernah dikirim. Apakah model mengikutinya belum diuji; bila
+          penandanya malah ikut dinyanyikan, matikan.
         </span>
         <a class="link-target" href=${stepHref('lirik')}>Ubah lirik di langkah 01</a>
       </div>
@@ -1227,8 +1236,196 @@ function DrafLagu({ project, music }) {
         </span>
       </fieldset>
       <${AudioAcuan} project=${project} draft=${draft} models=${musicModels} />
-      <p class="ref-state"><${Icon} name="info" /><span>Generate lagu dari aplikasi belum tersedia di versi ini. Lagu yang sudah jadi bisa diunggah di bagian Unggah lagu sendiri.</span></p>
+      <${LaguGenerate} job=${music.job} />
     </section>
+  `;
+}
+
+// ---------- Generate lagu (RENCANA-MUSIK MU4, kontrak 4.8) ----------
+
+const SEDANG = {
+  upload: 'Mengunggah suara acuan ke Topview…',
+  submit: 'Memesan lagu ke Topview…',
+  running: 'Topview sedang membuat lagu.',
+  downloading: 'Menyalin lagu ke proyek…',
+};
+
+function failTitle(job) {
+  if (/subscribe/i.test(job.error)) return 'Akun Topview belum berlangganan paket.';
+  return {
+    upload: 'Suara acuan gagal diunggah. Lagu belum dipesan.',
+    submit: 'Pesanan lagu tidak diterima.',
+    generate: 'Topview gagal membuat lagu.',
+    poll: 'Status lagu belum terbaca.',
+    download: 'Lagu belum tersalin ke proyek.',
+  }[job.stage] || 'Generate lagu gagal.';
+}
+
+/** Tombol generate dan status pesanan lagu satu proyek (satu job per proyek). */
+function LaguGenerate({ job }) {
+  if (job && job.status !== 'failed') {
+    const title = job.status === 'submitting' ? SEDANG[job.stage] || SEDANG.submit : SEDANG[job.status] || SEDANG.running;
+    return html`
+      <div class="run" role="status" data-testid="lagu-job">
+        <div class="run-line"><span class="run-title">${title}</span><span class="meta">${job.modelName}</span></div>
+        <div class="progress-line" aria-hidden="true"></div>
+        <p class="meta">
+          ${job.status === 'running'
+            ? 'Status dicek berkala; layar ini boleh ditinggal. Hasilnya masuk ke Versi lagu.'
+            : 'Biarkan aplikasi tetap terbuka sampai pesanan terkirim.'}
+        </p>
+      </div>
+    `;
+  }
+  const resumable = job && job.taskId && ['poll', 'download'].includes(job.stage);
+  const subscribe = job && /subscribe/i.test(job.error);
+  return html`
+    ${job
+      ? html`
+          <div class="message message-error" role="alert" data-testid="lagu-gagal">
+            <p class="message-title">${failTitle(job)}</p>
+            ${subscribe
+              ? html`<p>Topview menolak pesanan tanpa memotong kredit. Generate dari aplikasi bisa dipakai sesudah akun Topview ini berlangganan paket di topview.ai.</p>`
+              : null}
+            <p>Pesan: ${job.error}</p>
+            ${resumable
+              ? html`<div class="button-row"><button type="button" class="button" onClick=${() => attempt(resumeMusicJob)}>Cek lagi</button></div>
+                  <p class="meta">Melanjutkan pesanan yang sama tanpa kredit baru.</p>`
+              : null}
+          </div>
+        `
+      : null}
+    <div class="field">
+      <div class="button-row">
+        <button type="button" class="button button-generate" onClick=${() => openDialog({ type: 'music-generate' })}>Generate lagu…</button>
+      </div>
+      <span class="field-hint">Pratinjau isi kiriman dan perkiraan biaya tampil dulu. Kredit baru terpotong sesudah kamu konfirmasi.</span>
+    </div>
+  `;
+}
+
+/**
+ * Konfirmasi sebelum kredit terpakai (pola GenerateDialog dan VideoGenerateDialog). Rencana dihitung server dari draf
+ * tersimpan, jadi yang tampil sama dengan yang dikirim; Generate membawa planSha rencana itu.
+ */
+export function MusicGenerateDialog() {
+  const [plan, setPlan] = useState(null);
+  const [error, setError] = useState(null);
+  const [sending, setSending] = useState(false);
+  const [round, setRound] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    // Rencana lama dibuang dulu supaya Generate tidak mengirim pilihan yang belum dihitung ulang.
+    setPlan(null);
+    previewMusicGeneration()
+      .then((data) => !cancelled && setPlan(data))
+      .catch((err) => !cancelled && setError(err));
+    return () => {
+      cancelled = true;
+    };
+  }, [round]);
+
+  const chooseVoice = (assetId) => {
+    editMusicDraft({ reference: assetId ? { kind: 'karakter', assetId } : null });
+    setRound((n) => n + 1);
+  };
+  const send = async () => {
+    setSending(true);
+    try {
+      await startMusicGeneration(plan.planSha);
+      closeDialog();
+    } catch (err) {
+      setError(err);
+      setSending(false);
+      // Rencana yang berubah ikut di jawaban 409: tampilkan supaya Ay melihat isi baru sebelum menekan lagi.
+      if (err.code === 'plan-changed' && err.data?.plan) setPlan(err.data.plan);
+    }
+  };
+
+  const ready = Boolean(plan && !plan.problems.length);
+  const chosen = plan?.reference?.assetId ?? null;
+  const footer = html`
+    <button type="button" class="button" onClick=${closeDialog}>Batal</button>
+    ${error?.code === 'NOT_CONNECTED'
+      ? html`<a class="button" href=${projectHref('pengaturan')} onClick=${closeDialog}>Buka Pengaturan</a>`
+      : html`<button type="button" class="button button-generate" disabled=${!ready || sending} onClick=${send}>
+          ${sending ? 'Mengirim…' : ready ? `Generate lagu, ${formatCredit(plan.estimate)} kredit` : 'Generate lagu'}
+        </button>`}
+  `;
+  const lyricsOver = plan && plan.lyricsLimit !== null && plan.chars > plan.lyricsLimit;
+
+  return html`
+    <${Dialog} title="Generate lagu" onClose=${closeDialog} footer=${footer}>
+      ${error ? html`<p class="message message-error" role="alert">${error.message}</p>` : null}
+      ${!plan && !error ? html`<p class="meta" role="status">Menyusun kiriman dan menghitung biaya di Topview…</p>` : null}
+      ${plan
+        ? html`
+            <p class="prose">Lagu dibuat di Topview lalu disalin ke Versi lagu. Kredit terpotong begitu lagu dipesan dan tidak bisa dibatalkan.</p>
+            <dl class="facts">
+              <div class="fact"><dt>Model</dt><dd>${plan.modelName || 'Belum dipilih'}</dd></div>
+              <div class="fact"><dt>Style</dt><dd>${plan.fields.styles || 'Kosong'}</dd></div>
+              <div class="fact">
+                <dt>Pilihan</dt>
+                <dd>${[plan.fields.instrumental ? 'Instrumental' : 'Dengan vokal', plan.fields.enhancePrompt ? 'Topview memperbaiki prompt' : null].filter(Boolean).join(', ')}</dd>
+              </div>
+            </dl>
+            <fieldset class="frame-group">
+              <legend class="field-label">Suara acuan</legend>
+              <div class="choice-group">
+                <label class="choice"><input type="radio" name="dialog-suara" checked=${!chosen} disabled=${sending} onChange=${() => chooseVoice(null)} />Tanpa suara acuan</label>
+                ${plan.voiceOptions.map(
+                  (item) => html`
+                    <label class="choice" key=${item.assetId}>
+                      <input type="radio" name="dialog-suara" checked=${chosen === item.assetId} disabled=${sending} onChange=${() => chooseVoice(item.assetId)} />
+                      <span>
+                        Suara ${item.name}<span class="meta numeric"> ${formatMs(Math.round(item.durationSec * 1000))}</span>
+                        ${item.problems.map((problem) => html`<span class="ref-state" key=${problem}><${Icon} name="warning" /><span>${problem}</span></span>`)}
+                      </span>
+                    </label>
+                  `,
+                )}
+              </div>
+              <p class="meta">
+                Satu lagu hanya menerima satu suara acuan, jadi pilih paling banyak satu Karakter. Rekamannya diunggah ke Topview saat
+                Generate ditekan.${plan.voiceMissing.length ? ` Belum punya rekaman suara berizin: ${plan.voiceMissing.join(', ')}.` : ''}
+              </p>
+            </fieldset>
+            <div class="field">
+              <div class="field-head">
+                <span class="field-label" id="dialog-lirik">Lirik yang dikirim</span>
+                ${plan.fields.lyrics !== undefined
+                  ? html`<span class=${lyricsOver ? 'field-hint numeric status-error' : 'field-hint numeric'}>
+                      ${plan.lyricsLimit !== null ? `${ribu(plan.chars)} dari ${ribu(plan.lyricsLimit)}` : `${ribu(plan.chars)} karakter`}
+                    </span>`
+                  : null}
+              </div>
+              ${plan.fields.lyrics !== undefined
+                ? html`<pre class="plan-prompt lirik-kirim" tabindex="0" role="group" aria-labelledby="dialog-lirik" data-testid="dialog-lirik">${plan.fields.lyrics}</pre>`
+                : html`<p class="meta">Tidak ada: lagu instrumental.</p>`}
+              <span class="field-hint">Teks ini persis yang dikirim. Nama karakter tidak pernah ikut; penanda dalam kurung siku berisi deskripsi suara.</span>
+            </div>
+            ${plan.notes.map((note) => html`<p class="meta" key=${note}>${note}</p>`)}
+            ${plan.problems.length
+              ? html`
+                  <div class="message message-error" role="alert" data-testid="dialog-masalah">
+                    <p class="message-title">Belum bisa dikirim</p>
+                    ${plan.problems.map((problem) => html`<p key=${problem}>${problem}</p>`)}
+                  </div>
+                `
+              : null}
+            ${plan.costEstimate ? html`<${CreditNotice} items=${[plan]} total=${plan.estimate} balance=${plan.balance} />` : null}
+            <div class="totals">
+              <div class="totals-row"><span>Perkiraan biaya 1 lagu</span><strong>${formatCredit(plan.estimate)} kredit</strong></div>
+              <div class="totals-row"><span>Saldo sekarang</span><strong>${formatCredit(plan.balance)} kredit</strong></div>
+              ${plan.estimate !== null
+                ? html`<div class="totals-row"><span>Perkiraan sisa</span><strong>${formatCredit(plan.balance - plan.estimate)} kredit</strong></div>`
+                : null}
+            </div>
+          `
+        : null}
+    <//>
   `;
 }
 
@@ -1277,7 +1474,8 @@ function MusicModelField({ models, list, value }) {
   `;
 }
 
-// Satu lagu hanya menerima satu audio acuan (maxAudios 1), jadi pilihannya radio. sendable masih false (s0-musik.md 2).
+// Satu lagu hanya menerima satu audio acuan (maxAudios 1), jadi pilihannya radio. Yang dikirim hanya suara Karakter
+// berizin (item.sendable); unggahan belum (kontrak 6).
 function AudioAcuan({ project, draft, models }) {
   const [options, setOptions] = useState(null);
   const [error, setError] = useState(null);
@@ -1318,6 +1516,7 @@ function AudioAcuan({ project, draft, models }) {
                       <span>
                         ${item.kind === 'karakter' ? `Suara acuan ${item.name}` : item.name}
                         <span class="meta numeric"> ${formatMs(Math.round(item.durationSec * 1000))}</span>
+                        ${item.sendable ? null : html`<span class="meta"> Belum bisa dikirim dari aplikasi.</span>`}
                         ${item.fits.filter((fit) => fit.problems.length).map(
                           (fit) => html`<span class="ref-state" key=${fit.submitModel}><${Icon} name="warning" /><span>${fit.displayName}: ${fit.problems.join(' ')}</span></span>`,
                         )}
@@ -1329,7 +1528,7 @@ function AudioAcuan({ project, draft, models }) {
               ${without.length
                 ? html`<p class="meta">Belum punya rekaman suara berizin: ${without.map((asset) => asset.name).join(', ')}. Rekaman ditambahkan di detail aset Karakter.</p>`
                 : null}
-              ${options.sendable ? null : html`<p class="ref-state"><${Icon} name="info" /><span>${options.note}</span></p>`}
+              <p class="ref-state"><${Icon} name="info" /><span>${options.note}</span></p>
             `}
     </fieldset>
   `;
@@ -1380,7 +1579,7 @@ function VersiLagu({ tracks, activeTrackId, lyrics, playingId, onToggle }) {
             </ul>
           `
         : html`<p class="meta">Belum ada versi. Tiap lagu yang diunggah muncul di sini, lalu satu dipilih jadi lagu aktif.</p>`}
-      <p class="meta">Versi baru tidak menggantikan lagu aktif sampai kamu memilihnya.</p>
+      <p class="meta">Versi baru tidak menggantikan lagu aktif sampai kamu memilihnya. Hasil generate menjadi lagu aktif hanya bila proyek belum punya lagu aktif.</p>
     </section>
   `;
 }

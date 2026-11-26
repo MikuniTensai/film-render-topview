@@ -20,10 +20,6 @@ function run(bin, args, { timeout }) {
 export const TRACK_MAX_BYTES = 100 * 1024 * 1024;
 export const REFERENCE_MAX_BYTES = 20 * 1024 * 1024;
 
-// shortcut: jalur fileId audio (ta_upload_credential) baru terbaca di skema tool, belum dibuktikan (docs/s0-musik.md
-// bagian 2). Jadikan true setelah Ay mengizinkan satu panggilan uji dan unggahnya ditulis di topview.mjs.
-export const REFERENCE_SENDABLE = false;
-
 /** Jenis audio dari byte awal: WAV (RIFF/WAVE), M4A (kotak ftyp), MP3 (tag ID3 atau frame MPEG). */
 export function detectAudioType(head) {
   const text = (from, to) => head.subarray(from, to).toString('latin1');

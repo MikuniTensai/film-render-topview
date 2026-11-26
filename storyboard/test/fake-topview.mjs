@@ -462,7 +462,7 @@ export async function startFakeTopview() {
         });
       }
       default:
-        return failure(`errorCode=UNKNOWN_TOOL message="Tool ${name} tidak dikenal"`);
+        return handleMusicTool(state, name, args) ?? failure(`errorCode=UNKNOWN_TOOL message="Tool ${name} tidak dikenal"`);
     }
   }
 
@@ -535,4 +535,61 @@ export async function startFakeTopview() {
         httpServer.close(resolve);
       }),
   };
+}
+
+// --- Generate lagu (MU4, docs/kontrak-musik.md 4.8) ---
+// Bentuk jawaban ta_upload_*, topview_generate_music, dan topview_query_task untuk ai_music belum pernah terlihat dari
+// akun asli: yang di bawah ini tebakan yang sama dengan pembacanya di server/music-topview.mjs, bukan salinan jawaban asli.
+// State musik dibuat saat pertama dipakai: `state.music.outputs` = jumlah keluaran per tugas (bawaan 2).
+
+const ok200 = (result) => jsonText({ code: '200', message: 'Success', result });
+const bad = (code, message) => jsonText({ code, message, result: null });
+
+function handleMusicTool(state, name, args) {
+  state.music ??= { uploads: 0, tasks: new Map(), outputs: 2 };
+  const music = state.music;
+  switch (name) {
+    case 'ta_upload_credential': {
+      if (!['mp3', 'wav', 'm4a', 'flac', 'ogg'].includes(args.format)) return bad('4000', `format ${args.format} tidak didukung`);
+      music.uploads += 1;
+      const fileId = `file_audio_${music.uploads}`;
+      return ok200({ fileId, uploadUrl: `${UPLOAD_HOST}/put?key=${fileId}&X-Amz-Signature=rahasia-audio` });
+    }
+    case 'ta_upload_check_file':
+      return state.putKeys.has(args.fileId) ? ok200({ fileId: args.fileId, exist: true }) : bad('4004', 'File not uploaded');
+    case 'topview_generate_music': {
+      const req = args.req || {};
+      const model = state.musicConfig.models.find((item) => item.submitModel === req.model);
+      if (!model) return bad('4000', 'Provide a model from generation config');
+      const limit = model.raw?.parameters?.maxLyricsLength;
+      if (req.lyrics && limit && req.lyrics.length > limit) return bad('4000', `lyrics longer than ${limit}`);
+      if (req.referenceAudio && !state.putKeys.has(req.referenceAudio.fileId)) return bad('4000', 'referenceAudio fileId not found');
+      // Sama dengan penolakan gambar akun tanpa paket (24 Nov 2026): tanpa tugas, tanpa potongan kredit.
+      if (!state.subscribed) return failure('message="Please subscribe to generate." retryable=false');
+      if (music.reject) return bad('4002', music.reject); // penolakan bayar lain, mis. kredit atau kuota habis
+      const taskId = `music_task_${music.tasks.size + 1}`;
+      music.tasks.set(taskId, { polls: 0, outcome: /GAGAL/.test(req.lyrics || '') ? 'fail' : 'success', outputs: music.outputs });
+      const price = Number(model.raw?.pricing?.default ?? 1);
+      state.credit = Math.round((state.credit - price) * 100) / 100;
+      state.creditLogs.push({ id: `log_${state.creditLogs.length + 1}`, taskId, taskType: 'ai_music', credit: -price, createTime: '2026-11-26 05:10:00' });
+      return ok200({ taskId, status: 'init' });
+    }
+    case 'topview_query_task': {
+      const task = music.tasks.get(args.req?.taskId);
+      if (!task || args.req.taskType !== 'ai_music') return bad('4004', 'Task tidak ditemukan');
+      task.polls += 1;
+      if (task.polls < state.pollsUntilDone) return ok200({ taskId: args.req.taskId, status: 'running' });
+      if (task.outcome === 'fail') return ok200({ taskId: args.req.taskId, status: 'fail', errorMessage: state.failMessage });
+      return ok200({
+        taskId: args.req.taskId,
+        status: 'success',
+        musicList: Array.from({ length: task.outputs }, (_, index) => ({
+          audioUrl: `${DOWNLOAD_HOST}/${args.req.taskId}-${index + 1}.mp3?X-Amz-Signature=rahasia`,
+          coverUrl: `${DOWNLOAD_HOST}/${args.req.taskId}-${index + 1}.jpg?X-Amz-Signature=rahasia`,
+        })),
+      });
+    }
+    default:
+      return null;
+  }
 }
