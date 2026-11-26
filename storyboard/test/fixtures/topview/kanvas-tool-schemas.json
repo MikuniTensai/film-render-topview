@@ -1,0 +1,78 @@
+{
+  "_sumber": "inputSchema tool di tools/list plugin topview-browser 1.0.6, dibaca 26 Nov 2026 lewat pemuat skema Claude Code tanpa memanggil tool. Dipakai Topview tiruan dan kontrak-kanvas.md. Ukuran bawaan dan perilaku dari server hidup ada di ~/.agents/evidence/2026-11-26-nisa-kn1-topview-kanvas.md.",
+  "get_topview_canvas_state": {
+    "required": ["canvasId"],
+    "properties": {
+      "canvasId": { "type": "string", "pattern": "^[\\w.:@-]{1,128}$" },
+      "fields": { "type": "array", "items": { "enum": ["nodes.basic", "nodes.geometry", "nodes.identity", "nodes.generation", "nodes.hierarchy"] }, "maxItems": 20 },
+      "nodeIds": { "type": "array", "items": { "pattern": "^node_[A-Za-z0-9_-]{1,128}$" }, "minItems": 1, "maxItems": 50 },
+      "types": { "type": "array", "items": { "enum": ["image", "video", "audio", "text", "group", "modal", "asset", "file", "story_scene", "storyboard_board", "director_stage", "whiteboard", "world_3d"] }, "maxItems": 20 }
+    }
+  },
+  "get_topview_canvas_node_details": {
+    "required": ["canvasId", "nodeIds"],
+    "properties": {
+      "canvasId": { "type": "string" },
+      "nodeIds": { "type": "array", "items": { "pattern": "^node_[A-Za-z0-9_-]{1,128}$" }, "minItems": 1, "maxItems": 50 }
+    }
+  },
+  "transform_topview_canvas_nodes": {
+    "required": ["canvasId", "transforms"],
+    "properties": {
+      "canvasId": { "type": "string" },
+      "transforms": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {
+          "required": ["nodeId"],
+          "additionalProperties": false,
+          "properties": {
+            "nodeId": { "pattern": "^node_[A-Za-z0-9_-]{1,128}$" },
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "width": { "type": "number", "minimum": 20, "maximum": 5000 },
+            "height": { "type": "number", "minimum": 20, "maximum": 5000 },
+            "rotation": { "type": "number" }
+          }
+        }
+      }
+    }
+  },
+  "move_topview_canvas_node": {
+    "required": ["canvasId", "nodeId", "x", "y"],
+    "properties": { "canvasId": { "type": "string" }, "nodeId": { "pattern": "^node_[A-Za-z0-9_-]{1,128}$" }, "x": { "type": "number" }, "y": { "type": "number" } }
+  },
+  "create_topview_canvas_text_node": {
+    "required": ["canvasId", "title", "content", "x", "y"],
+    "properties": {
+      "canvasId": { "type": "string" },
+      "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+      "content": { "type": "string", "minLength": 1, "maxLength": 4000 },
+      "x": { "type": "number" },
+      "y": { "type": "number" },
+      "width": { "type": "number", "minimum": 20, "maximum": 5000 },
+      "height": { "type": "number", "minimum": 20, "maximum": 5000 },
+      "color": { "type": "string" },
+      "backgroundColor": { "type": "string" },
+      "backgroundOpacity": { "type": "number" },
+      "fontFamily": { "type": "string" },
+      "fontSize": { "type": "number", "minimum": 8, "maximum": 1024 },
+      "fontWeight": { "enum": ["normal", "bold"] },
+      "textAlign": { "enum": ["left", "center", "right"] }
+    }
+  },
+  "update_topview_canvas_node": {
+    "required": ["canvasId", "nodeId", "patch"],
+    "properties": {
+      "canvasId": { "type": "string" },
+      "nodeId": { "pattern": "^node_[A-Za-z0-9_-]{1,128}$" },
+      "patch": {
+        "minProperties": 1,
+        "additionalProperties": false,
+        "propertyNamesDipakai": ["title", "content"],
+        "propertyNamesLain": ["alt", "artist", "autoplay", "backgroundColor", "backgroundOpacity", "color", "description", "durationSec", "errorMessage", "fileName", "fileSize", "fileType", "fontFamily", "fontSize", "fontWeight", "generationStatus", "label", "loop", "mentionName", "muted", "poster", "scale", "slotEnabled", "styleConsistencyEnabled", "taskId", "taskType", "textAlign", "thumbnailUrl", "url"]
+      }
+    }
+  }
+}

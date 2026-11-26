@@ -7,7 +7,6 @@ import {
   editSettings,
   editTitle,
   flushSaves,
-  getCanvasLink,
   loadModels,
   notify,
   openDialog,
@@ -18,6 +17,7 @@ import { formatCredit } from './ui.js';
 import { ModelPicker } from './komponen.js';
 import { CostSection } from './biaya-view.js';
 import { SongSection, VideoSettingsSection } from './video-view.js';
+import { KanvasTidy } from './kanvas-view.js';
 
 const STYLE_LIMIT = 2000;
 
@@ -76,6 +76,7 @@ function ConnectionSection({ topview }) {
                 untuk semua proyek. Token disimpan di komputer ini saja (data/auth.json).
               </p>
               ${topview.error ? html`<p class="message message-error" role="alert">${topview.error}</p>` : null}
+              <p class="meta">Rapikan canvas ada di bagian Canvas tujuan, yang muncul sesudah Topview terhubung.</p>
               <div class="button-row">
                 <button type="button" class="button button-generate" disabled=${busy} onClick=${connect}>
                   ${busy ? 'Membuka Topview…' : 'Hubungkan Topview'}
@@ -125,23 +126,6 @@ function CanvasSection({ settings, title }) {
     setCreating(false);
   };
 
-  const openCanvas = async () => {
-    // Jendela dibuka langsung saat klik supaya tidak diblokir, alamatnya diisi setelah Topview menjawab.
-    const tab = window.open('about:blank', '_blank');
-    try {
-      const { webLink } = await getCanvasLink();
-      if (tab) {
-        tab.opener = null;
-        tab.location.href = webLink;
-      } else {
-        window.location.href = webLink;
-      }
-    } catch (err) {
-      tab?.close();
-      notify('error', err.message);
-    }
-  };
-
   const known = list.canvases.some((item) => item.canvasId === settings.canvasId);
 
   return html`
@@ -174,6 +158,9 @@ function CanvasSection({ settings, title }) {
               ${list.canvases.length
                 ? null
                 : html`<span class="field-hint">Akun ini belum punya canvas. Buat satu di bawah.</span>`}
+              ${settings.canvasId
+                ? null
+                : html`<span class="field-hint">Pilih canvas dulu. Sesudah itu tombol Rapikan canvas dan Buka canvas di Topview muncul di bagian ini.</span>`}
               ${list.hasMore ? html`<span class="field-hint">Hanya 50 canvas terbaru yang ditampilkan.</span>` : null}
             </label>
           `
@@ -194,13 +181,7 @@ function CanvasSection({ settings, title }) {
           ${creating ? 'Membuat…' : 'Buat canvas'}
         </button>
       </form>
-      ${settings.canvasId
-        ? html`
-            <div class="button-row">
-              <button type="button" class="button" onClick=${openCanvas}>Buka canvas di Topview</button>
-            </div>
-          `
-        : null}
+      ${settings.canvasId ? html`<${KanvasTidy} settings=${settings} />` : null}
     </section>
   `;
 }

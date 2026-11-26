@@ -1335,6 +1335,10 @@ export function connectEvents() {
   on('music', (data) => {
     if (isOpen(data.projectId)) loadMusic();
   });
+  // Rapikan canvas (kanvas-view.js): langkah yang sedang berjalan, dibaca dari `state.canvasTidyEvent`.
+  on('canvas-tidy', (data) => {
+    if (isOpen(data.projectId)) setState({ canvasTidyEvent: data });
+  });
   on('log', (entry) => {
     if (entry.projectId && !isOpen(entry.projectId)) return;
     state.log = [...state.log, entry].slice(-500);

@@ -14,6 +14,7 @@ import { handleMusicApi, isMusicUpload, serveMusicFile } from './music-routes.mj
 import { resumeMusicJobs } from './music-topview.mjs';
 import { handleMarkApi, markFile } from './mark-routes.mjs';
 import { handleSceneSongApi } from './scene-lagu-routes.mjs';
+import { handleCanvasApi } from './canvas-routes.mjs';
 
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([ORIGIN, `http://127.0.0.1:${PORT}`]);
@@ -246,6 +247,7 @@ async function handleApi(req, res, url) {
   if ((await handleMusicApi({ method, parts, body, req, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
   if ((await handleMarkApi({ method, parts, body, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
   if ((await handleSceneSongApi({ method, parts, body, send: (status, data) => sendJson(res, status, data) })) !== null) return;
+  if ((await handleCanvasApi({ method, parts, body, send: (status, data) => sendJson(res, status, data) })) !== null) return;
 
   // --- daftar proyek ---
   if (route === 'GET /projects') {
