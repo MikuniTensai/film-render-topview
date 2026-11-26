@@ -1,0 +1,1093 @@
+// Tandai bagian: buat ulang satu bagian gambar panel lewat Codex (TD5 dan tombol TD6). Mockup: mockup/2026-11-26-tandai/
+// index.html v1, SETUJU (keputusan Ay no. 43). API: docs/kontrak-tandai.md. Satu tanda per kirim; beberapa tanda
+// sekali kirim menyusul di TD8, jadi nomor tanda di layar selalu 1.
+import { html, useEffect, useRef, useState } from '/vendor/preact-htm.js';
+import {
+  assetImageUrl,
+  cancelQueued,
+  closeDialog,
+  decideMark,
+  findPanel,
+  getMarkOptions,
+  getState,
+  imageUrl,
+  markFileUrl,
+  notify,
+  openAsset,
+  openDialog,
+  previewMark,
+  projectHref,
+  setTandai,
+  startMark,
+  startMarkTextJob,
+  useStore,
+} from './store.js';
+import { Dialog, Elapsed, cssAspect, parametersLabel } from './ui.js';
+import { Icon } from './icons.js';
+import { RunBox } from './claude-view.js';
+import { ClaudeFill } from './busana-view.js';
+import { MarkFailure } from './komponen.js';
+import {
+  MARK_LIMITS,
+  activeMarkJob,
+  boxAfterKey,
+  boxPlace,
+  boxStyle,
+  containStyle,
+  cornerBox,
+  defaultBox,
+  draftForOpen,
+  draftProblems,
+  drawnBox,
+  failedMarkJob,
+  fitBox,
+  markBody,
+  markFromRecord,
+  markScope,
+  maxSideText,
+  modeContent,
+  pendingResult,
+  placeDrawn,
+  resizeBox,
+  scopeText,
+  sideRange,
+  sizeText,
+  thumbStyle,
+  versionNumber,
+} from './tandai.js';
+
+const UNDO_MS = 8000;
+const PREVIEW_DELAY = 300;
+const NEW_MARK = { assetId: null, withOutfit: false, instruction: '', note: null };
+const STOPPED = 'Codex dihentikan. Tidak ada versi baru dan gambar panel tidak berubah. Tanda dan isinya masih ada.';
+const UNQUEUED = 'Antrean dibatalkan. Tidak ada versi baru dan gambar panel tidak berubah. Tanda dan isinya masih ada.';
+
+// Hapus tanda bisa diurungkan selama UNDO_MS. Pewaktu di tingkat modul supaya tetap berjalan saat mode ditutup.
+let undoTimer = null;
+
+const titleOf = (scene, panel) => `${scene.title || 'Tanpa judul'} / ${panel.title || 'Tanpa judul'}`;
+const altOf = (scene, panel) => `Gambar panel ${panel.title || 'tanpa judul'}, scene ${scene.title || 'tanpa judul'}`;
+const imageOf = (panel, imageId) => panel.images.find((image) => image.id === imageId) || null;
+
+/** Fokus ke kontrol pertama yang ada di antara `keys` (nilai data-fokus), sesudah layar digambar ulang. */
+function focusOn(...keys) {
+  requestAnimationFrame(() => {
+    for (const key of keys) {
+      const target = document.querySelector(`[data-fokus="${key}"]`);
+      if (target) return target.focus();
+    }
+    return undefined;
+  });
+}
+
+/** Tampilan baru mengambil fokus hanya bila tombol yang tadi ditekan sudah tidak ada di layar. */
+function useFocusIfLost(...keys) {
+  useEffect(() => {
+    if (!document.activeElement || document.activeElement === document.body) focusOn(...keys);
+  }, []);
+}
+
+/** Ukuran piksel gambar yang sedang tampil, dibaca dari <img>-nya sendiri. */
+function useNatural(src) {
+  const [seen, setSeen] = useState(null);
+  const onLoad = (event) => setSeen({ src, w: event.target.naturalWidth, h: event.target.naturalHeight });
+  return [seen?.src === src ? seen : null, onLoad];
+}
+
+function putDraft(panelId, patch) {
+  const { drafts } = getState().tandai;
+  if (drafts[panelId]) setTandai({ drafts: { ...drafts, [panelId]: { ...drafts[panelId], ...patch } } });
+}
+
+const putMark = (panelId, patch) => putDraft(panelId, { mark: { ...getState().tandai.drafts[panelId].mark, ...patch } });
+
+/** Membuka mode Tandai dari tombol di panel: melanjutkan tanda yang belum dikirim, atau mulai di gambar aktif. */
+export function openTandai(panel) {
+  const { drafts, notes } = getState().tandai;
+  const draft = draftForOpen(drafts[panel.id], panel);
+  const { [panel.id]: _, ...otherNotes } = notes;
+  setTandai({ open: { panelId: panel.id, view: 'edit', imageId: draft.imageId }, drafts: { ...drafts, [panel.id]: draft }, notes: otherNotes });
+}
+
+/** Mulai menandai di versi `imageId`, dengan `mark` bila bagian yang sama mau diulang. */
+function editOn(panelId, imageId, mark) {
+  const { drafts } = getState().tandai;
+  setTandai({
+    open: { panelId, view: 'edit', imageId },
+    drafts: { ...drafts, [panelId]: { imageId, mark, undo: null, notice: null, sentId: null } },
+  });
+}
+
+/** `note`: pesan di panel sesudah memilih versi; hilang begitu gambar aktif berganti lagi. */
+function closeTandai(panel, note = null) {
+  const { notes } = getState().tandai;
+  putDraft(panel.id, { notice: null });
+  setTandai({ open: null, notes: note ? { ...notes, [panel.id]: { text: note, activeImageId: panel.activeImageId } } : notes });
+  focusOn('tandai-masuk');
+}
+
+async function stopMark(panel, queued) {
+  try {
+    await cancelQueued(panel.id);
+    putDraft(panel.id, { notice: queued ? UNQUEUED : STOPPED });
+  } catch (err) {
+    notify('error', err.message);
+  }
+}
+
+// ---------- Bagian bersama ----------
+
+/** Kotak tanda yang tidak bisa diubah: di bingkai panel, selama dibuat, dan di hasil. `state`: "dibuat" atau "antre". */
+function LockedMark({ mark, natural, state = null }) {
+  const tone = state === 'dibuat' ? ' is-busy' : state === 'antre' ? ' is-queued' : '';
+  return html`
+    <div class=${`mark is-locked${tone}`} aria-hidden="true" style=${boxStyle(mark.box, natural)}>
+      <span class="mark-tag"><span>1</span><span class="mark-tag-name">${state || mark.assetName}</span></span>
+      ${state === 'dibuat' ? html`<span class="progress-line"></span>` : null}
+    </div>
+  `;
+}
+
+/** Kotak tanda di atas bingkai panel selama job tandai berjalan dan mode Tandai ditutup. */
+export function FrameMarks({ panel, image, ratio }) {
+  const job = activeMarkJob(panel);
+  const shown = job && image && job.fromImageId === image.id;
+  const [natural, setNatural] = useState(null);
+  const src = shown ? imageUrl(image) : null;
+  // Bingkai milik komponen lain, jadi ukuran gambar dibaca lewat <img> bayangan (berkasnya sudah ada di cache).
+  useEffect(() => {
+    if (!src) return undefined;
+    const probe = new Image();
+    probe.onload = () => setNatural({ src, w: probe.naturalWidth, h: probe.naturalHeight });
+    probe.src = src;
+    return () => {
+      probe.onload = null;
+    };
+  }, [src]);
+  if (!shown || natural?.src !== src) return null;
+  const [across, down] = cssAspect(ratio).split('/').map(Number);
+  return html`
+    <div class="frame-marks" style=${containStyle(across / down, natural)}>
+      ${job.marks.map((mark) => html`<${LockedMark} key=${mark.id} mark=${mark} natural=${natural} state=${job.status === 'queued' ? 'antre' : 'dibuat'} />`)}
+    </div>
+  `;
+}
+
+function MarkThumb({ box, natural, src, label = null }) {
+  return html`
+    <span
+      class="mark-thumb"
+      role=${label ? 'img' : null}
+      aria-label=${label}
+      aria-hidden=${label ? null : 'true'}
+      style=${natural ? thumbStyle(box, natural, src) : null}
+    ></span>
+  `;
+}
+
+function Zones({ heading, slate, title, onClose = null, side, children }) {
+  return html`
+    <div class="zones tandai-zones">
+      <div class="zone-main tandai-main">
+        <h1 class="visually-hidden">${heading}</h1>
+        <section class="island" aria-labelledby="tandai-judul">
+          <div class="island-head">
+            <span class="slate">${slate}</span>
+            <h2 id="tandai-judul" class="viewer-title">${title}</h2>
+            ${onClose
+              ? html`<button type="button" class="button button-quiet tandai-close" data-fokus="tandai-tutup" onClick=${onClose}>Tutup</button>`
+              : null}
+          </div>
+          ${children}
+        </section>
+      </div>
+      <div class="zone-side tandai-side">${side}</div>
+    </div>
+  `;
+}
+
+// Lebar panggung mengikuti rasio gambar supaya tingginya tidak melewati layar, juga untuk gambar tegak.
+const stageWidth = (natural) => (natural ? { width: `min(100%, calc((100dvh - 15rem) * ${natural.w} / ${natural.h}))` } : null);
+
+// ---------- Titik masuk di pulau penampil panel ----------
+
+/** Pesan sesudah "Pakai versi N" atau "Tetap pakai versi lama". */
+export function TandaiNote({ panel }) {
+  const note = useStore().tandai.notes[panel.id];
+  if (!note || note.activeImageId !== panel.activeImageId) return null;
+  return html`<p class="message" role="status">${note.text}</p>`;
+}
+
+export function TandaiEntry({ panel }) {
+  const { tandai } = useStore();
+  const [busy, setBusy] = useState(false);
+  const image = imageOf(panel, panel.activeImageId);
+  const job = activeMarkJob(panel);
+
+  if (!image) {
+    return html`
+      <div class="tandai-entry">
+        <button type="button" class="button" disabled aria-describedby="tandai-masuk-ket">Tandai bagian</button>
+        <p class="meta" id="tandai-masuk-ket">
+          Belum ada gambar untuk ditandai. Buat dulu gambarnya dengan Generate gambar di isian panel di bawah, lalu bagian yang
+          meleset bisa ditandai di sini.
+        </p>
+      </div>
+    `;
+  }
+  if (job) {
+    const queued = job.status === 'queued';
+    const stop = async () => {
+      setBusy(true);
+      await stopMark(panel, queued);
+      setBusy(false);
+    };
+    return html`
+      <div class="tandai-entry">
+        <div class="run">
+          <p class="run-line">
+            <span class="run-title" role="status">
+              ${queued ? 'Tandai: antre, menunggu giliran Codex' : 'Tandai: bagian bertanda sedang dibuat Codex di PC ini'}
+            </span>
+            ${!queued && job.startedAt ? html`<span class="meta numeric">Berjalan <${Elapsed} since=${job.startedAt} /></span>` : null}
+          </p>
+          ${queued ? null : html`<div class="progress-line" aria-hidden="true"></div>`}
+          <div class="button-row">
+            <button type="button" class="button" data-fokus="tandai-masuk" onClick=${() => openTandai(panel)}>Lihat proses</button>
+            <button type="button" class="button" disabled=${busy} onClick=${stop}>${queued ? 'Batalkan antrean' : 'Hentikan Codex'}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  if (panel.job && panel.job.status !== 'failed') {
+    return html`
+      <div class="tandai-entry">
+        <button type="button" class="button" disabled aria-describedby="tandai-masuk-ket">Tandai bagian</button>
+        <p class="meta" id="tandai-masuk-ket">
+          Panel ini sedang membuat gambar. Tandai bisa dipakai lagi sesudah gambarnya jadi atau pembuatannya dihentikan.
+        </p>
+      </div>
+    `;
+  }
+  const pending = pendingResult(panel);
+  if (pending) {
+    const from = versionNumber(panel, pending.mark.fromImageId);
+    return html`
+      <div class="tandai-entry">
+        <div class="message" role="status">
+          <p>
+            <strong>Versi ${versionNumber(panel, pending.id)} jadi.</strong> ${pending.mark.marks.length} bagian dibuat
+            ulang${from ? ` dari versi ${from}` : ''}. Belum dipakai: gambar aktif masih versi ${versionNumber(panel, image.id)}.
+          </p>
+          <div class="button-row job-actions">
+            <button
+              type="button"
+              class="button"
+              data-fokus="tandai-masuk"
+              onClick=${() => setTandai({ open: { panelId: panel.id, view: 'hasil', imageId: pending.id } })}
+            >
+              Lihat hasil
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  const kept = draftForOpen(tandai.drafts[panel.id], panel).mark;
+  return html`
+    <div class="tandai-entry">
+      <button type="button" class="button" data-fokus="tandai-masuk" onClick=${() => openTandai(panel)}>
+        ${kept ? 'Lanjutkan menandai' : 'Tandai bagian'}
+      </button>
+      <p class="meta">
+        ${kept
+          ? '1 tanda belum dikirim.'
+          : 'Untuk wajah atau busana yang meleset: tandai bagiannya, Codex membuat ulang bagian itu saja, dan hasilnya jadi versi baru. Versi ini tidak berubah.'}
+      </p>
+    </div>
+  `;
+}
+
+// ---------- Mode Tandai ----------
+
+export function TandaiView({ scene, panel }) {
+  const { tandai } = useStore();
+  const { open } = tandai;
+  const raw = tandai.drafts[panel.id] || null;
+  const { job, result, draft, lost } = modeContent(open, raw, panel);
+
+  // Gambar yang ditandai atau versi hasilnya bisa hilang selagi mode terbuka (dihapus atau dipakai dari tempat lain).
+  // Efek berjalan sesudah layar digambar; bila mode sudah dipindah atau ditutup sementara itu, tidak ada yang ditutup.
+  // Preact juga menjalankan efek yang tertunda tepat sebelum render ulang komponen ini, jadi `open` bisa sudah null
+  // di render itu walau SceneView baru saja memasang komponen ini; modeContent mengembalikan kosong untuk itu.
+  useEffect(() => {
+    if (!lost || getState().tandai.open !== open) return;
+    if (raw && !imageOf(panel, raw.imageId)) notify('info', 'Gambar yang ditandai sudah dihapus, jadi mode Tandai ditutup.');
+    closeTandai(panel);
+  }, [lost]);
+
+  if (job) return html`<${TandaiRun} scene=${scene} panel=${panel} job=${job} />`;
+  if (result) return html`<${TandaiResult} key=${result.id} scene=${scene} panel=${panel} result=${result} />`;
+  if (draft) return html`<${TandaiEdit} key=${draft.imageId} scene=${scene} panel=${panel} draft=${draft} />`;
+  return null;
+}
+
+function TandaiEdit({ scene, panel, draft }) {
+  const image = imageOf(panel, draft.imageId);
+  const { mark } = draft;
+  const src = imageUrl(image);
+  const [seen, onLoad] = useNatural(src);
+  const [options, setOptions] = useState({ status: 'loading', data: null, error: null });
+  const [round, setRound] = useState(0);
+  const [planned, setPlanned] = useState(null); // { key, plan }: pratinjau server beserta isian yang dihitungnya
+  const [planError, setPlanError] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState(null);
+  const [live, setLive] = useState(null); // kotak selama tanda diseret atau diubah ukurannya
+  const [ghost, setGhost] = useState(null); // kotak sementara selama menggambar tanda
+  const [said, setSaid] = useState('');
+  const stageRef = useRef(null);
+  const drag = useRef(null);
+  useFocusIfLost('tandai-kotak', 'tandai-tambah', 'tandai-tutup');
+
+  useEffect(() => {
+    let cancelled = false;
+    setOptions({ status: 'loading', data: null, error: null });
+    getMarkOptions(panel.id, image.id)
+      .then((data) => !cancelled && setOptions({ status: 'ready', data, error: null }))
+      .catch((err) => !cancelled && setOptions({ status: 'error', data: null, error: err.message }));
+    return () => {
+      cancelled = true;
+    };
+  }, [panel.id, image.id, round]);
+
+  // Ukuran dan batas dari server; sebelum jawabannya tiba dipakai ukuran <img> dan batas cadangan.
+  const { data } = options;
+  const limits = data?.limits || MARK_LIMITS;
+  const natural = data?.image.width ? { w: data.image.width, h: data.image.height } : seen ? { w: seen.w, h: seen.h } : null;
+  const range = data?.image.side || (natural ? sideRange(natural, limits) : null);
+  const blocked = data?.problems.length ? data.problems : null;
+  const canEdit = Boolean(natural && range && range.max >= range.min && !blocked);
+  const characters = data?.characters || [];
+  const chosen = mark ? characters.find((item) => item.assetId === mark.assetId) || null : null;
+  const box = mark ? live || mark.box : null;
+  const busyPanel = Boolean(panel.job && panel.job.status !== 'failed');
+  const failed = failedMarkJob(panel);
+  const nextVersion = panel.images.length + 1;
+  const version = versionNumber(panel, image.id);
+
+  // Tanda yang digambar dengan batas cadangan disesuaikan begitu batas dari server tiba.
+  useEffect(() => {
+    if (!mark || !canEdit) return;
+    const fitted = fitBox(mark.box, natural, range);
+    if (fitted.x !== mark.box.x || fitted.y !== mark.box.y || fitted.side !== mark.box.side) putMark(panel.id, { box: fitted });
+  }, [canEdit, range?.min, range?.max, natural?.w, natural?.h]);
+
+  // Pratinjau dihitung server tiap isian tanda berubah; ketikan dan geseran keyboard ditunggu sebentar.
+  const body = canEdit && mark?.assetId ? markBody(image.id, mark) : null;
+  const key = body ? `${JSON.stringify(body)} ${busyPanel} ${round}` : '';
+  // Pratinjau untuk isian lama tidak pernah dipakai: tombol kirim baru hidup lagi sesudah server menghitung isian ini.
+  const plan = planned?.key === key ? planned.plan : null;
+  useEffect(() => {
+    setPlanError(null);
+    setSendError(null);
+    if (!body) {
+      setLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setLoading(true);
+    const timer = setTimeout(() => {
+      previewMark(panel.id, body)
+        .then((next) => !cancelled && setPlanned({ key, plan: next }))
+        .catch((err) => !cancelled && setPlanError(err.message))
+        .finally(() => !cancelled && setLoading(false));
+    }, PREVIEW_DELAY);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [key]);
+
+  const cancelDrag = () => {
+    drag.current = null;
+    setGhost(null);
+    setLive(null);
+  };
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== 'Escape' || !drag.current) return;
+      event.preventDefault();
+      cancelDrag();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const say = (text) => setSaid(text);
+  const place = (placed) => {
+    clearTimeout(undoTimer);
+    putDraft(panel.id, { mark: { ...(mark || NEW_MARK), box: placed.box, note: placed.note }, undo: null, notice: null });
+    focusOn('tandai-kotak');
+    say(
+      `Tanda 1 ${mark ? 'digambar ulang' : 'dibuat'}, ${sizeText(placed.box.side)}, ${boxPlace(placed.box, natural)}.${
+        mark?.assetId ? '' : ' Pilih karakternya di daftar tanda.'
+      }`,
+    );
+  };
+  const removeMark = () => {
+    clearTimeout(undoTimer);
+    putDraft(panel.id, { mark: null, undo: mark });
+    undoTimer = setTimeout(() => {
+      const onUndo = document.activeElement?.dataset?.fokus === 'tandai-urungkan';
+      putDraft(panel.id, { undo: null });
+      if (onUndo) focusOn('tandai-tambah', 'tandai-tutup');
+    }, UNDO_MS);
+    focusOn('tandai-urungkan');
+    say('Tanda 1 dihapus. Tekan Urungkan untuk mengembalikannya.');
+  };
+  const undo = () => {
+    clearTimeout(undoTimer);
+    putDraft(panel.id, { mark: draft.undo, undo: null });
+    focusOn('tandai-kotak');
+    say('Tanda 1 dikembalikan.');
+  };
+
+  // Seret di area kosong menggambar tanda, di badan tanda memindahnya, di pegangan sudut mengubah ukurannya.
+  const pointAt = (event) => {
+    const rect = stageRef.current.getBoundingClientRect();
+    const scale = natural.w / rect.width;
+    return { x: (event.clientX - rect.left) * scale, y: (event.clientY - rect.top) * scale, scale };
+  };
+  const onPointerDown = (event) => {
+    if (!canEdit || event.button !== 0) return;
+    const from = pointAt(event);
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (event.target.closest('.mark')) {
+      drag.current = { type: event.target.closest('.mark-handle') ? 'resize' : 'move', from, start: mark.box, box: null };
+    } else {
+      event.preventDefault();
+      drag.current = { type: 'draw', from, box: null };
+    }
+  };
+  const onPointerMove = (event) => {
+    const current = drag.current;
+    if (!current) return;
+    const point = pointAt(event);
+    if (current.type === 'draw') {
+      current.box = drawnBox(current.from, point, natural);
+      setGhost(current.box);
+      return;
+    }
+    current.box =
+      current.type === 'move'
+        ? fitBox({ side: current.start.side, x: current.start.x + point.x - current.from.x, y: current.start.y + point.y - current.from.y }, natural, range)
+        : cornerBox(current.start, point, natural, range);
+    setLive(current.box);
+  };
+  const onPointerUp = () => {
+    const current = drag.current;
+    if (!current) return;
+    cancelDrag();
+    if (!current.box) return;
+    if (current.type === 'draw') {
+      // Seretan lebih pendek dari 24 px layar dianggap klik, bukan tanda.
+      if (current.box.side / current.from.scale >= 24) place(placeDrawn(current.box, natural, range));
+      return;
+    }
+    putMark(panel.id, current.type === 'resize' ? { box: current.box, note: null } : { box: current.box });
+    say(`Tanda 1: ${sizeText(current.box.side)}, ${boxPlace(current.box, natural)}.`);
+  };
+  const onMarkKey = (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault();
+      removeMark();
+      return;
+    }
+    const next = boxAfterKey(mark.box, event.key, event.shiftKey, natural, range);
+    if (!next) return;
+    event.preventDefault();
+    putMark(panel.id, next.side === mark.box.side ? { box: next } : { box: next, note: null });
+    say(`Tanda 1: ${sizeText(next.side)}, ${boxPlace(next, natural)}.`);
+  };
+
+  const problems = [
+    ...(options.status === 'error' ? [`Batas dan daftar karakter tidak bisa dibaca: ${options.error}`] : []),
+    ...(canEdit ? draftProblems(mark) : []),
+    ...(plan?.problems || []),
+    ...(planError ? [planError] : []),
+  ];
+  const ready = !blocked && !problems.length && Boolean(plan) && !loading && !sending;
+  const send = async () => {
+    setSending(true);
+    setSendError(null);
+    try {
+      const job = await startMark(panel.id, { ...body, confirm: true, planSha: plan.planSha });
+      putDraft(panel.id, { sentId: job.marks[0].id, notice: null });
+    } catch (err) {
+      if (err.code === 'plan-changed' && err.data?.plan) {
+        setPlanned({ key, plan: err.data.plan });
+        setSendError('Rencana berubah sejak pratinjau tampil (gambar atau acuannya diganti di tempat lain). Periksa lagi, lalu tekan Buat ulang 1 bagian.');
+      } else setSendError(err.message);
+    }
+    setSending(false);
+  };
+
+  const missing = characters.filter((item) => !item.identity);
+  const scope = mark ? markScope(mark) : 'face';
+  const card = mark
+    ? html`
+        <li class="mark-card is-current">
+          <div class="mark-card-head">
+            <div class="mark-toggle">
+              <${MarkThumb} box=${box} natural=${natural} src=${src} />
+              <span class="mark-title">
+                <span class="slate">Tanda 1</span>
+                ${chosen
+                  ? html`<span class="mark-name">${chosen.name} · ${scopeText(scope)}</span>`
+                  : html`<span class="mark-name is-open-need"><${Icon} name="warning" /><span>Belum pilih karakter</span></span>`}
+              </span>
+            </div>
+            <button type="button" class="icon-button" aria-label="Hapus tanda 1" title="Hapus tanda 1" onClick=${removeMark}>
+              <${Icon} name="trash" />
+            </button>
+          </div>
+          <div class="mark-card-body">
+            ${failed && failed.fromImageId === image.id ? html`<${MarkFailure} job=${failed} inCard=${true} />` : null}
+            ${mark.note && range
+              ? html`<p class="message" role="status">
+                  ${mark.note.kind === 'kecil'
+                    ? `Tanda yang kamu seret ${sizeText(mark.note.drawn)}, di bawah ukuran terkecil. Tanda diperbesar ke ${sizeText(range.min)}. Geser bila letaknya kurang pas.`
+                    : `Tanda yang kamu seret ${sizeText(mark.note.drawn)}, lebih dari ${maxSideText(natural, limits)}. Tanda diperkecil ke ${sizeText(range.max)}. Untuk bagian sebesar itu, Generate versi baru di tab Scene lebih pas.`}
+                </p>`
+              : null}
+            ${canEdit
+              ? html`
+                  <div class="field">
+                    <div class="field-head">
+                      <label class="field-label" for="tandai-ukuran">Ukuran tanda</label>
+                      <span class="meta numeric">${sizeText(box.side)}</span>
+                    </div>
+                    <input
+                      id="tandai-ukuran"
+                      class="crop-size"
+                      type="range"
+                      min=${range.min}
+                      max=${range.max}
+                      step="1"
+                      value=${box.side}
+                      aria-describedby="tandai-ukuran-ket"
+                      onInput=${(event) => putMark(panel.id, { box: resizeBox(mark.box, Number(event.target.value), natural, range), note: null })}
+                    />
+                    <span class="field-hint" id="tandai-ukuran-ket">
+                      Tanda selalu persegi, paling kecil ${range.min} px dan paling besar ${range.max} px (${maxSideText(natural, limits)}).
+                    </span>
+                  </div>
+                `
+              : null}
+            <fieldset class="choice-group">
+              <legend class="field-label">Karakter yang seharusnya di tanda ini</legend>
+              ${options.status === 'loading' ? html`<p class="meta" role="status">Memuat daftar karakter…</p>` : null}
+              ${options.status === 'ready' && !characters.length
+                ? html`
+                    <p class="meta">Proyek ini belum punya aset Karakter. Tanda butuh satu karakter dengan foto acuan.</p>
+                    <div class="char-reason">
+                      <a class="text-link" href=${projectHref('aset')} onClick=${() => openDialog({ type: 'asset-add', kind: 'character' })}>Buat aset Karakter</a>
+                    </div>
+                  `
+                : null}
+              ${characters.length
+                ? html`
+                    <div class="char-grid">
+                      ${characters.map(
+                        (item) => html`
+                          <label class="char-opt" key=${item.assetId}>
+                            <input
+                              type="radio"
+                              name="tandai-karakter"
+                              value=${item.assetId}
+                              checked=${mark.assetId === item.assetId}
+                              disabled=${!item.identity}
+                              onChange=${() => putMark(panel.id, { assetId: item.assetId, withOutfit: false })}
+                            />
+                            ${item.identity
+                              ? html`<span class="char-face"><img src=${assetImageUrl(item.identity)} alt="" /></span>`
+                              : html`<span class="char-face is-empty"><${Icon} name="file-text" /></span>`}
+                            <span class="char-name">${item.name}</span>
+                          </label>
+                        `,
+                      )}
+                    </div>
+                  `
+                : null}
+              ${missing.map(
+                (item) => html`
+                  <div class="char-reason" key=${item.assetId}>
+                    <p class="ref-state is-error">
+                      <${Icon} name="x-circle" />
+                      <span>
+                        ${item.name} belum punya detail wajah maupun gambar utama, jadi belum bisa dipilih: tidak ada foto yang bisa
+                        dikirim sebagai acuan.
+                      </span>
+                    </p>
+                    <a class="text-link" href=${projectHref('aset')} onClick=${() => openAsset(item.assetId)}>Buka aset ${item.name}</a>
+                  </div>
+                `,
+              )}
+            </fieldset>
+            ${chosen?.identity
+              ? html`
+                  <fieldset class="choice-group">
+                    <legend class="field-label">Acuan yang dikirim bersama potongan tanda</legend>
+                    <div class="acuan-list">
+                      <div class="acuan-row is-locked">
+                        <span class="acuan-lock"><${Icon} name="push-pin" /><span class="visually-hidden">Selalu dikirim:</span></span>
+                        <img src=${assetImageUrl(chosen.identity)} alt="" />
+                        ${chosen.identity.kind === 'face'
+                          ? html`<span class="acuan-text">
+                              <span>Detail wajah ${chosen.name}</span>
+                              <span class="meta">Wajah di dalam tanda mengikuti foto ini.</span>
+                            </span>`
+                          : html`<span class="acuan-text">
+                              <span>Gambar utama ${chosen.name}</span>
+                              <span class="ref-state">
+                                <${Icon} name="warning" />
+                                <span>
+                                  ${chosen.name} belum punya detail wajah, jadi gambar utama yang dikirim. Wajahnya lebih kecil di sini, hasil
+                                  bisa kurang mirip.
+                                </span>
+                              </span>
+                            </span>`}
+                      </div>
+                      ${chosen.wardrobe
+                        ? html`
+                            <label class="acuan-row">
+                              <input type="checkbox" checked=${mark.withOutfit} onChange=${(event) => putMark(panel.id, { withOutfit: event.target.checked })} />
+                              <img src=${assetImageUrl(chosen.wardrobe)} alt="" />
+                              <span class="acuan-text">
+                                <span>${chosen.wardrobe.outfitName ? `Setelan ${chosen.wardrobe.outfitName}` : `Gambar utama ${chosen.name} sebagai acuan busana`}</span>
+                                <span class="meta">Centang bila busana di dalam tanda juga meleset.</span>
+                              </span>
+                            </label>
+                          `
+                        : null}
+                    </div>
+                    ${chosen.wardrobe ? null : html`<p class="meta">Busana belum bisa ikut dibuat ulang: ${chosen.name} belum punya gambar setelan.</p>`}
+                    ${chosen.identity.kind === 'face'
+                      ? null
+                      : html`<div class="char-reason">
+                          <a class="text-link" href=${projectHref('aset')} onClick=${() => openAsset(chosen.assetId)}>Tambah detail wajah ${chosen.name}</a>
+                        </div>`}
+                  </fieldset>
+                `
+              : null}
+            <div class="field">
+              <label class="field-label" for="tandai-instruksi">Instruksi tambahan (opsional)</label>
+              <textarea
+                id="tandai-instruksi"
+                class="textarea"
+                rows="3"
+                maxlength=${limits.instructionMax}
+                placeholder="Misalnya: bentuk hijab jangan diubah"
+                value=${mark.instruction}
+                aria-describedby="tandai-instruksi-ket"
+                onInput=${(event) => putMark(panel.id, { instruction: event.target.value })}
+              ></textarea>
+              <span class="field-hint" id="tandai-instruksi-ket">
+                ${scope === 'region'
+                  ? 'Tanpa instruksi pun yang diganti hanya wajah dan busana di dalam tanda. Posisi badan dan latar diminta tetap.'
+                  : 'Tanpa instruksi pun yang diganti hanya wajah di dalam tanda. Posisi kepala, busana, dan latar diminta tetap.'}
+              </span>
+              <${ClaudeFill}
+                what="instruksi"
+                context="tandai"
+                startJob=${startMarkTextJob}
+                disabled=${!chosen}
+                request=${() => ({ panelId: panel.id, imageId: image.id, assetId: mark.assetId, scope, draft: mark.instruction })}
+                onUse=${(text) => putMark(panel.id, { instruction: text.slice(0, limits.instructionMax) })}
+                savedBy="Pakai mengganti isi instruksi di atas."
+              />
+              ${chosen ? null : html`<span class="field-hint">Pilih karakter dulu, supaya Claude tahu wajah siapa yang ditulis.</span>`}
+            </div>
+            <details class="prompt-details">
+              <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
+              ${plan?.marks[0]?.prompt
+                ? html`<pre class="plan-prompt">${plan.marks[0].prompt}</pre>`
+                : html`<p class="meta" role=${loading ? 'status' : null}>
+                    ${loading
+                      ? 'Menyusun prompt yang dikirim…'
+                      : plan
+                        ? 'Prompt belum disusun: selesaikan dulu yang menahan kirim di bawah.'
+                        : 'Prompt disusun sesudah tanda punya karakter.'}
+                  </p>`}
+            </details>
+          </div>
+        </li>
+      `
+    : null;
+
+  const side = html`
+    <section class="island tandai-panel" aria-labelledby="tandai-daftar">
+      <div class="list-head">
+        <h2 id="tandai-daftar" class="label-caps">Tanda di gambar ini</h2>
+        <span class="meta numeric">${mark ? '1 tanda' : ''}</span>
+      </div>
+      ${options.status === 'error'
+        ? html`<div class="button-row"><button type="button" class="button" onClick=${() => setRound((n) => n + 1)}>Coba lagi</button></div>`
+        : null}
+      ${blocked
+        ? html`
+            <div class="message message-error" role="alert" id="tandai-tahan">
+              <p class="message-title">Gambar ini belum bisa ditandai.</p>
+              ${blocked.map((text) => html`<p>${text}</p>`)}
+            </div>
+          `
+        : null}
+      ${draft.notice ? html`<p class="message" role="status">${draft.notice}</p>` : null}
+      ${draft.undo
+        ? html`
+            <div class="message tandai-undo" role="status">
+              <span>Tanda dihapus.</span>
+              <button type="button" class="button" data-fokus="tandai-urungkan" onClick=${undo}>Urungkan</button>
+            </div>
+          `
+        : null}
+      ${card
+        ? html`<ol class="mark-list">${card}</ol>`
+        : blocked
+          ? null
+          : html`
+              <div class="empty">
+                <p class="prose">
+                  Belum ada tanda. Seret di atas gambar, tepat di wajah atau bagian yang meleset. Dengan keyboard, tekan Tambah
+                  tanda di bawah gambar.
+                </p>
+              </div>
+            `}
+      <ul class="tandai-facts">
+        <li>Tanda dikerjakan Codex di PC ini, satu tanda per kirim, dan bisa dihentikan di tengah jalan.</li>
+        <li>Hasilnya masuk sebagai versi ${nextVersion}. Versi ${version} tetap ada, dan di luar tanda gambarnya tidak berubah.</li>
+      </ul>
+      <div class="tandai-send-bar">
+        ${problems.length ? html`<ul class="tandai-problems" id="tandai-tahan">${problems.map((text) => html`<li>${text}</li>`)}</ul>` : null}
+        ${sendError ? html`<p class="message message-error" role="alert">${sendError}</p>` : null}
+        <button
+          type="button"
+          class="button button-generate"
+          data-fokus="tandai-kirim"
+          disabled=${!ready}
+          aria-describedby=${blocked || problems.length ? 'tandai-tahan' : null}
+          onClick=${send}
+        >
+          <${Icon} name="paper-plane-tilt" />${sending ? 'Mengirim…' : mark ? 'Buat ulang 1 bagian' : 'Buat ulang bagian bertanda'}
+        </button>
+        <p class="meta">Memakai <strong>jatah Codex akunmu</strong>, bukan kredit Topview. Sekitar 1 sampai 2 menit per tanda.</p>
+      </div>
+    </section>
+  `;
+
+  return html`
+    <${Zones} heading="Tandai bagian" slate="Tandai bagian" title=${titleOf(scene, panel)} onClose=${() => closeTandai(panel)} side=${side}>
+      <p class="meta">
+        Versi ${version} · ${image.modelName} · ${parametersLabel(image.parameters)}. Gambar ini tidak diubah, hasilnya masuk sebagai versi
+        ${' '}${nextVersion}.
+      </p>
+      <div class="mark-stage-wrap" style=${stageWidth(natural)}>
+        <div class="mark-stage-clip">
+          <div
+            ref=${stageRef}
+            class=${canEdit ? 'mark-stage is-edit' : 'mark-stage'}
+            onPointerDown=${onPointerDown}
+            onPointerMove=${onPointerMove}
+            onPointerUp=${onPointerUp}
+            onPointerCancel=${cancelDrag}
+          >
+            <img src=${src} alt=${`${altOf(scene, panel)}, versi ${version}`} draggable=${false} onLoad=${onLoad} />
+            ${box && natural
+              ? html`
+                  <button
+                    type="button"
+                    class="mark"
+                    data-fokus="tandai-kotak"
+                    aria-current="true"
+                    aria-label=${`Tanda 1, ${chosen?.name || 'belum pilih karakter'}, ${sizeText(box.side)}, ${boxPlace(box, natural)}. Panah menggeser, plus dan minus mengubah ukuran, Delete menghapus.`}
+                    style=${boxStyle(box, natural)}
+                    onKeyDown=${canEdit ? onMarkKey : null}
+                  >
+                    <span class="mark-tag"><span>1</span>${chosen ? html`<span class="mark-tag-name">${chosen.name}</span>` : null}</span>
+                    <span class="mark-handle" aria-hidden="true"></span>
+                  </button>
+                `
+              : null}
+            ${ghost ? html`<div class="mark-draw" style=${boxStyle(ghost, natural)}></div>` : null}
+          </div>
+        </div>
+      </div>
+      <div class="tandai-tools">
+        ${canEdit && !mark
+          ? html`<button type="button" class="button" data-fokus="tandai-tambah" onClick=${() => place({ box: defaultBox(natural, range), note: null })}>
+              <${Icon} name="plus" />Tambah tanda
+            </button>`
+          : null}
+        ${blocked
+          ? null
+          : html`<p class="meta">
+              Seret di atas gambar untuk membuat tanda. Seret tanda untuk memindahnya, seret sudut kanan bawahnya untuk mengubah
+              ukuran. Dengan keyboard: Tab ke tanda, panah menggeser (Shift lebih jauh), + dan - mengubah ukuran, Delete menghapus.
+            </p>`}
+      </div>
+      <p class="visually-hidden" role="status">${said}</p>
+    <//>
+  `;
+}
+
+function TandaiRun({ scene, panel, job }) {
+  const base = imageOf(panel, job.fromImageId);
+  const src = base ? imageUrl(base) : null;
+  const [natural, onLoad] = useNatural(src);
+  const [busy, setBusy] = useState(false);
+  const queued = job.status === 'queued';
+  const [mark] = job.marks;
+  useFocusIfLost('tandai-hentikan');
+  const stop = async () => {
+    setBusy(true);
+    await stopMark(panel, queued);
+    setBusy(false);
+  };
+
+  const side = html`
+    <section class="island tandai-panel" aria-labelledby="tandai-daftar">
+      <div class="list-head"><h2 id="tandai-daftar" class="label-caps">${queued ? 'Antre' : 'Sedang dibuat'}</h2></div>
+      ${queued
+        ? html`
+            <div class="run">
+              <p class="run-line"><span class="run-title" role="status">Antre, menunggu giliran Codex</span></p>
+              <p class="meta">Satu proses Codex berjalan sekaligus untuk gambar panel, setelan, dan tanda di semua proyek, urut masuk.</p>
+            </div>
+          `
+        : html`
+            <${RunBox} title="Tanda 1 sedang dibuat Codex di PC ini" since=${job.startedAt}>
+              <p class="meta">Sekitar 1 sampai 2 menit per tanda. Yang terpakai jatah Codex akunmu, bukan kredit Topview.</p>
+            <//>
+          `}
+      <ol class="mark-list">
+        <li class="mark-card">
+          <div class="mark-toggle">
+            <${MarkThumb} box=${mark.box} natural=${natural} src=${src} />
+            <span class="mark-title">
+              <span class="slate">Tanda 1</span>
+              <span class="mark-name">${mark.assetName} · ${scopeText(mark.scope)}</span>
+              <span class="mark-state">${queued ? 'Antre, menunggu giliran Codex' : 'Sedang dibuat Codex'}</span>
+            </span>
+          </div>
+        </li>
+      </ol>
+      <div class="button-row">
+        <button type="button" class="button" data-fokus="tandai-hentikan" disabled=${busy} onClick=${stop}>
+          ${queued ? 'Batalkan antrean' : 'Hentikan Codex'}
+        </button>
+      </div>
+      <p class="meta">
+        Layar ini boleh ditutup: pembuatan tetap berjalan dan hasilnya muncul di panel ${panel.title || 'ini'}.
+      </p>
+    </section>
+  `;
+
+  return html`
+    <${Zones} heading="Tandai bagian" slate="Tandai bagian" title=${titleOf(scene, panel)} onClose=${() => closeTandai(panel)} side=${side}>
+      <p class="meta">
+        ${base ? `Versi ${versionNumber(panel, base.id)} · ${base.modelName} · ${parametersLabel(base.parameters)}. ` : ''}Hanya bagian
+        bertanda yang dibuat ulang, bagian lain gambar tidak disentuh.
+      </p>
+      ${base
+        ? html`
+            <div class="mark-stage-wrap" style=${stageWidth(natural)}>
+              <div class="mark-stage">
+                <img src=${src} alt=${`${altOf(scene, panel)}, versi ${versionNumber(panel, base.id)}`} draggable=${false} onLoad=${onLoad} />
+                ${natural ? html`<${LockedMark} mark=${mark} natural=${natural} state=${queued ? 'antre' : 'dibuat'} />` : null}
+              </div>
+            </div>
+          `
+        : null}
+    <//>
+  `;
+}
+
+function TandaiResult({ scene, panel, result }) {
+  const from = imageOf(panel, result.mark.fromImageId);
+  const [mark] = result.mark.marks;
+  const afterSrc = imageUrl(result);
+  const beforeSrc = from ? imageUrl(from) : null;
+  const [natural, onLoad] = useNatural(afterSrc);
+  const [shown, setShown] = useState('sesudah');
+  const [lines, setLines] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [noReference, setNoReference] = useState(false);
+  useFocusIfLost('tandai-pakai');
+
+  const number = versionNumber(panel, result.id);
+  const fromNumber = from ? versionNumber(panel, from.id) : 0;
+  const activeNumber = versionNumber(panel, panel.activeImageId);
+  const identity = mark.references.find((item) => item.role === 'identity') || null;
+  const before = from && shown === 'sebelum';
+
+  /** Keputusan dicatat dulu; `then` baru jalan bila server menerimanya. */
+  const decide = async (decision, then) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await decideMark(panel.id, result.id, decision);
+      then();
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  };
+  const use = () =>
+    decide('used', () => closeTandai({ ...panel, activeImageId: result.id }, `Versi ${number} sekarang gambar aktif panel ini.${activeNumber ? ` Versi ${activeNumber} tetap ada di deretan versi.` : ''}`));
+  const keep = () => decide('kept', () => closeTandai(panel, `Gambar aktif tetap versi ${activeNumber}. Versi ${number} tersimpan di deretan versi.`));
+  // Menandai lagi di versi hasil berarti gambar aktif belum diganti, jadi versi ini dicatat "tetap pakai versi lama".
+  const again = (next) => decide('kept', () => editOn(panel.id, result.id, next));
+
+  const side = html`
+    <section class="island tandai-panel" aria-labelledby="tandai-daftar">
+      <div class="list-head"><h2 id="tandai-daftar" class="label-caps">Bandingkan bagian bertanda</h2></div>
+      <ol class="mark-list">
+        <li class="mark-card">
+          <div class="mark-toggle">
+            <${MarkThumb} box=${mark.box} natural=${natural} src=${afterSrc} />
+            <span class="mark-title">
+              <span class="slate">Tanda 1</span>
+              <span class="mark-name">${mark.assetName} · ${scopeText(mark.scope)}</span>
+            </span>
+          </div>
+          <div class="compare">
+            ${identity && !noReference
+              ? html`<figure>
+                  <img src=${assetImageUrl(identity)} alt=${`Foto acuan ${mark.assetName}`} onError=${() => setNoReference(true)} />
+                  <figcaption>Acuan</figcaption>
+                </figure>`
+              : null}
+            ${from
+              ? html`<figure>
+                  <${MarkThumb} box=${mark.box} natural=${natural} src=${beforeSrc} label=${`Bagian bertanda di versi ${fromNumber}`} />
+                  <figcaption>Sebelum</figcaption>
+                </figure>`
+              : null}
+            <figure>
+              <${MarkThumb} box=${mark.box} natural=${natural} src=${afterSrc} label=${`Bagian bertanda di versi ${number}`} />
+              <figcaption>Sesudah</figcaption>
+            </figure>
+          </div>
+          <div class="button-row">
+            <button type="button" class="button" onClick=${() => openDialog({ type: 'mark-compare', panelId: panel.id, imageId: result.id })}>
+              Perbesar
+            </button>
+            <button type="button" class="button" disabled=${busy} onClick=${() => again(markFromRecord(mark))}>Tandai lagi bagian ini</button>
+          </div>
+        </li>
+      </ol>
+      <div class="tandai-send-bar">
+        <p class="meta">
+          Belum dipakai. Gambar aktif panel ini masih versi ${activeNumber}. Kedua versi tetap tersimpan apa pun pilihanmu.
+        </p>
+        ${error ? html`<p class="message message-error" role="alert">${error}</p>` : null}
+        <div class="button-row">
+          <button type="button" class="button" data-fokus="tandai-pakai" disabled=${busy} onClick=${use}>
+            <${Icon} name="push-pin" />Pakai versi ${number}
+          </button>
+          <button type="button" class="button button-quiet" disabled=${busy} onClick=${keep}>Tetap pakai versi ${activeNumber}</button>
+        </div>
+        <div class="button-row">
+          <button type="button" class="button button-quiet" disabled=${busy} onClick=${() => again(null)}>
+            Tandai bagian lain di versi ${number}
+          </button>
+        </div>
+      </div>
+    </section>
+  `;
+
+  return html`
+    <${Zones} heading="Hasil tandai" slate="Hasil tandai" title=${titleOf(scene, panel)} side=${side}>
+      <p class="message">
+        <strong>Versi ${number} jadi.</strong> ${result.mark.marks.length} bagian dibuat
+        ulang${from ? ` dari versi ${fromNumber}. Di luar tanda, gambarnya sama dengan versi ${fromNumber}.` : '. Versi asalnya sudah dihapus, jadi tidak ada bandingan sebelum.'}
+      </p>
+      <div class="mark-stage-wrap" style=${stageWidth(natural)}>
+        <div class=${lines ? 'mark-stage' : 'mark-stage no-outline'}>
+          ${from
+            ? html`<img src=${beforeSrc} alt=${before ? `${altOf(scene, panel)}, versi ${fromNumber}, sebelum` : ''} draggable=${false} />`
+            : null}
+          <img
+            class=${from ? 'mark-after' : null}
+            src=${afterSrc}
+            alt=${before ? '' : `${altOf(scene, panel)}, versi ${number}, sesudah`}
+            hidden=${before}
+            draggable=${false}
+            onLoad=${onLoad}
+          />
+          ${natural ? html`<${LockedMark} mark=${mark} natural=${natural} />` : null}
+        </div>
+      </div>
+      <div class="tandai-tools">
+        ${from
+          ? html`
+              <div class="seg" role="group" aria-label="Yang tampil di gambar">
+                <button type="button" class="button" aria-pressed=${before ? 'true' : 'false'} onClick=${() => setShown('sebelum')}>
+                  Sebelum (versi ${fromNumber})
+                </button>
+                <button type="button" class="button" aria-pressed=${before ? 'false' : 'true'} onClick=${() => setShown('sesudah')}>
+                  Sesudah (versi ${number})
+                </button>
+              </div>
+            `
+          : null}
+        <label class="checkbox">
+          <input type="checkbox" checked=${lines} onChange=${(event) => setLines(event.target.checked)} />Tampilkan garis tanda
+        </label>
+      </div>
+    <//>
+  `;
+}
+
+/** Dialog Perbesar: potongan yang dikirim, hasil Codex sebelum ditempel, dan foto acuannya pada ukuran penuh. */
+export function MarkCompareDialog({ panelId, imageId }) {
+  const found = findPanel(panelId);
+  const result = found?.panel.images.find((image) => image.id === imageId && image.mark) || null;
+  useEffect(() => {
+    if (!result) closeDialog();
+  }, [result]);
+  if (!result) return null;
+
+  const [mark] = result.mark.marks;
+  const fromNumber = versionNumber(found.panel, result.mark.fromImageId);
+  const identity = mark.references.find((item) => item.role === 'identity') || null;
+  return html`
+    <${Dialog} title=${`Tanda 1: ${mark.assetName}`} onClose=${closeDialog} wide=${true}>
+      <div class="compare-big">
+        <figure>
+          <img src=${markFileUrl(mark.cropFile)} alt="Potongan gambar yang dikirim ke Codex, diperbesar" />
+          <figcaption>Sebelum: ${fromNumber ? `versi ${fromNumber}` : 'versi asal'}</figcaption>
+        </figure>
+        <figure>
+          <img src=${markFileUrl(mark.resultFile)} alt="Hasil Codex untuk potongan itu, diperbesar" />
+          <figcaption>Sesudah: hasil Codex sebelum ditempel</figcaption>
+        </figure>
+        ${identity
+          ? html`<figure class="is-acuan">
+              <img src=${assetImageUrl(identity)} alt=${`Foto acuan ${mark.assetName}`} />
+              <figcaption>Acuan: ${identity.kind === 'face' ? 'detail wajah' : 'gambar utama'} ${mark.assetName}</figcaption>
+            </figure>`
+          : null}
+      </div>
+      <p class="meta">
+        Kemiripan wajah kamu yang menilai. Potongan memuat sedikit ruang di sekeliling tanda; yang ditempel ke gambar hanya
+        bagian di dalam tanda.
+      </p>
+    <//>
+  `;
+}

@@ -38,6 +38,9 @@ const state = {
   sceneJobId: null, // job tulis scene terakhir untuk proyek yang dibuka
   claudeSeen: {}, // id job yang hasilnya sudah dibaca; Daftar scene tidak lagi menampilkan galatnya
   review: null, // { sceneIds: null | [id] }: layar tinjau draf di tab Scene; null = semua scene berdraf
+  // Tandai bagian di tab Scene (docs/kontrak-tandai.md). `open`: { panelId, view: 'edit' | 'hasil', imageId } atau null.
+  // `drafts`: id panel -> tanda yang belum dikirim, tetap ada saat mode ditutup. `notes`: id panel -> pesan sesudah memilih versi.
+  tandai: { open: null, drafts: {}, notes: {} },
   // Tab Aset: saringan kategori ('all' atau nilai kind) dan aset yang dibuka di detail.
   assetKind: 'all',
   selectedAssetId: null,
@@ -332,6 +335,7 @@ export async function openProject(projectId) {
     dialog: null,
     sceneJobId: null,
     review: null,
+    tandai: { open: null, drafts: {}, notes: {} },
     assetKind: 'all',
     selectedAssetId: null,
     music: { status: 'idle', data: null, songDurationSec: null, error: null },
@@ -384,8 +388,12 @@ export async function closeProject() {
     dialog: null,
     sceneJobId: null,
     review: null,
+    tandai: { open: null, drafts: {}, notes: {} },
   });
 }
+
+// Memilih scene, panel, atau klip menutup mode Tandai (tanda yang belum dikirim tetap tersimpan di `drafts`).
+const tandaiClosed = () => ({ ...state.tandai, open: null });
 
 /** Memilih scene juga menutup layar tinjau draf, supaya klik di Daftar scene selalu membuka scene itu. */
 export function selectScene(sceneId) {
@@ -395,17 +403,20 @@ export function selectScene(sceneId) {
     selectedClipId: null,
     selectionPicked: true,
     review: null,
+    tandai: tandaiClosed(),
   });
 }
 
 export function selectPanel(panelId, { picked = true } = {}) {
   const found = findPanel(panelId);
-  if (found) setState({ selectedSceneId: found.scene.id, selectedPanelId: panelId, selectedClipId: null, selectionPicked: picked });
+  if (found) {
+    setState({ selectedSceneId: found.scene.id, selectedPanelId: panelId, selectedClipId: null, selectionPicked: picked, tandai: tandaiClosed() });
+  }
 }
 
 export function selectClip(clipId) {
   const found = findClip(clipId);
-  if (found) setState({ selectedSceneId: found.scene.id, selectedClipId: clipId, selectionPicked: true, review: null });
+  if (found) setState({ selectedSceneId: found.scene.id, selectedClipId: clipId, selectionPicked: true, review: null, tandai: tandaiClosed() });
 }
 
 async function structural(call) {
@@ -514,6 +525,53 @@ export const previewGeneration = (panelIds, withoutReferences = []) =>
   api.post(`${base()}/generate/preview`, { panelIds, withoutReferences });
 export const startGeneration = (panelIds, withoutReferences = []) =>
   api.post(`${base()}/generate`, { panelIds, withoutReferences });
+
+// ---------- Tandai bagian (docs/kontrak-tandai.md) ----------
+
+export const markFileUrl = (file, projectId = state.project?.id) => `/mark-files/${projectId}/${file}`;
+const marksPath = (panelId, tail = '') => `${base()}/panels/${panelId}/marks${tail}`;
+
+/** Batas, ukuran piksel gambar, dan Karakter beserta acuan yang akan dikirim (kontrak 3.1). */
+export const getMarkOptions = (panelId, imageId) => api.get(marksPath(panelId, `/options?imageId=${encodeURIComponent(imageId)}`));
+export const previewMark = async (panelId, body) => (await api.post(marksPath(panelId, '/preview'), body)).plan;
+
+/** `body`: badan pratinjau ditambah `confirm: true` dan `planSha` (kontrak 3.3). Mengembalikan job-nya. */
+export async function startMark(panelId, body) {
+  const projectId = state.project.id;
+  const { job } = await api.post(marksPath(panelId), body);
+  const panel = state.project?.id === projectId && findPanel(panelId)?.panel;
+  // Event `panel` bisa tiba lebih dulu dengan status yang lebih baru, jadi job dari balasan hanya dipasang bila
+  // panel belum memuat job atau versi dari tanda ini.
+  const markId = job.marks[0].id;
+  const known = panel && (panel.job?.marks?.[0]?.id === markId || panel.images.some((image) => image.mark?.marks.some((mark) => mark.id === markId)));
+  if (panel && !known) {
+    panel.job = job;
+    changed();
+  }
+  return job;
+}
+
+/** "Pakai versi N" (`used`, sekaligus mengaktifkan) atau "Tetap pakai versi lama" (`kept`), kontrak 3.4. */
+export async function decideMark(panelId, imageId, decision) {
+  const projectId = state.project.id;
+  const { panel } = await api.post(marksPath(panelId, `/${imageId}/decision`), { decision });
+  const target = state.project?.id === projectId && findPanel(panelId)?.panel;
+  if (!target) return;
+  // Hanya bagian yang juga dibawa event `panel`, supaya prompt yang sedang diketik tidak tertimpa.
+  Object.assign(target, { job: panel.job, images: panel.images, activeImageId: panel.activeImageId });
+  changed();
+}
+
+/** Draf Claude untuk instruksi tambahan satu tanda; hasilnya hanya di job, tidak tersimpan (pola outfit-text). */
+export async function startMarkTextJob(body) {
+  const { job } = await api.post(`${base()}/claude/mark-text`, body);
+  trackJob(job);
+  return job;
+}
+
+export function setTandai(patch) {
+  setState({ tandai: { ...state.tandai, ...patch } });
+}
 // ---------- Klip video (docs/kontrak-video.md) ----------
 
 export async function addClip(sceneId, body = {}) {

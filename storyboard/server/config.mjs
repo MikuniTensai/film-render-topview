@@ -32,6 +32,9 @@ export const assetsDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'asse
 export const videosDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'videos');
 // Versi lagu dan audio acuan (skema v7, docs/kontrak-musik.md).
 export const musicDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'music');
+// Potongan dan hasil Codex milik versi hasil tandai (docs/kontrak-tandai.md bagian 6). Dibuat saat pertama dipakai,
+// bukan saat proyek dimuat, supaya proyek yang belum pernah ditandai tidak berubah.
+export const marksDir = (projectId) => path.join(PROJECTS_DIR, projectId, 'marks');
 
 // Tata letak lama (satu proyek langsung di data/), dipindahkan saat server mulai.
 export const LEGACY_PROJECT_FILE = path.join(DATA_DIR, 'project.json');

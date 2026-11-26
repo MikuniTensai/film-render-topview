@@ -1,0 +1,135 @@
+/* Tandai bagian (tandai-view.js). Disalin dari mockup/2026-11-26-tandai/cek/tandai.css v1, SETUJU (keputusan Ay no. 43).
+   Hanya token yang sudah ada: tidak ada warna, ukuran teks, atau radius baru. Kuning tetap berarti terpilih dan
+   tombol membuat gambar. Kelas yang dipakai ulang dari aplikasi: .island, .frame, .run, .progress-line, .acuan-row,
+   .crop-size, .claude-fill, .diff-box, .prompt-details, .plan-prompt, .message, .empty. */
+
+/* ---------- Titik masuk di pulau penampil panel ---------- */
+.tandai-entry { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.tandai-entry > .meta { flex: 1 1 16rem; }
+.tandai-entry > .run, .tandai-entry > .message { flex: 1 1 100%; }
+
+/* ---------- Mode Tandai: zona tengah panggung gambar, kolom kanan daftar tanda ---------- */
+.tandai-main, .tandai-side { display: grid; gap: var(--space-2); align-content: start; }
+@media (max-width: 859px) {
+  .tandai-zones, .tandai-main, .tandai-side { gap: var(--space-4); }
+}
+.tandai-close { margin-inline-start: auto; }
+
+/* Panggung selebar kolom supaya wajah sebesar mungkin; dibatasi tinggi layar supaya alat di bawahnya tetap terlihat. */
+.mark-stage-wrap { width: min(100%, calc((100dvh - 15rem) * 16 / 9)); min-width: min(100%, 18rem); margin-inline: auto; }
+/* Cincin fokus (8px) dan area sentuh pegangan (22px) boleh keluar dari gambar, tapi dipotong di tepi padding pulau
+   supaya tanda di tepi kanan tidak membuat kolom bergulir mendatar. */
+.mark-stage-clip { margin: calc(var(--space-3) * -1); padding: var(--space-3); overflow: hidden; overflow: clip; }
+.mark-stage { position: relative; border-radius: var(--radius-control); background: var(--color-matte); user-select: none; }
+.mark-stage.is-edit { cursor: crosshair; touch-action: none; }
+.mark-stage > img { display: block; width: 100%; height: auto; border-radius: inherit; outline: 1px solid var(--color-image-edge); outline-offset: -1px; }
+.mark-stage > img.mark-after { position: absolute; inset: 0; }
+.mark-stage > img[hidden] { display: none; }
+
+/* Kotak tanda. Garis terang di dalam, cincin gelap 2px di luar: salah satunya selalu kontras dengan piksel gambar,
+   terang maupun gelap. box-shadow di sini garis pejal tanpa blur, bukan bayangan. */
+.mark { position: absolute; aspect-ratio: 1; padding: 0; border: 2px solid var(--color-text-on-matte); border-radius: 3px; background: transparent; box-shadow: 0 0 0 2px var(--color-matte); color: var(--color-text-on-matte); cursor: move; container-type: inline-size; touch-action: none; }
+/* Tanda kecil tetap punya area sentuh 44px. */
+.mark::before { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--touch)); height: max(100%, var(--touch)); transform: translate(-50%, -50%); }
+.mark[aria-current="true"] { border-color: var(--color-selected-outline); z-index: 1; }
+/* Fokus: cincin terang diapit dua garis gelap, supaya terlihat juga di atas bagian gambar yang putih. */
+.mark:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 4px; box-shadow: 0 0 0 8px var(--color-matte); z-index: 2; }
+.mark.is-locked { cursor: default; }
+.mark.is-queued { border-style: dashed; }
+.mark.is-busy { background: var(--color-matte-scrim); }
+.mark.is-problem { border-style: dashed; border-color: var(--color-danger-border); }
+.mark .progress-line { position: absolute; inset: auto 0 0 0; border-radius: 0; }
+.mark-stage.no-outline .mark { visibility: hidden; }
+/* Kotak tanda di bingkai panel selama job tandai berjalan: lapisan seukuran gambar di dalam bingkai (object-fit: contain),
+   letaknya dihitung tandai.js. Klik tetap sampai ke tombol buka gambar di bawahnya. Tambahan sesudah mockup v1. */
+.frame-marks { position: absolute; pointer-events: none; }
+
+/* Nomor dan nama di sudut kiri atas kotak; nama disembunyikan bila kotaknya sempit. */
+.mark-tag { position: absolute; inset: 0 auto auto 0; display: inline-flex; gap: var(--space-1); max-width: 100%; padding: 1px var(--space-1); border-end-end-radius: 3px; background: var(--color-matte); color: var(--color-text-on-matte); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.4; white-space: nowrap; overflow: hidden; pointer-events: none; }
+.mark-tag-name { overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 4.5rem) {
+  .mark-tag-name { display: none; }
+}
+
+/* Pegangan ukuran di sudut kanan bawah, hanya di tanda terpilih. Ubin 14px, area sentuh 44px. */
+.mark-handle { position: absolute; inset: auto -9px -9px auto; width: 14px; height: 14px; border: 2px solid var(--color-matte); border-radius: 3px; background: var(--color-text-on-matte); cursor: nwse-resize; touch-action: none; }
+.mark-handle::before { content: ""; position: absolute; left: 50%; top: 50%; width: var(--touch); height: var(--touch); transform: translate(-50%, -50%); }
+.mark:not([aria-current="true"]) .mark-handle { display: none; }
+
+/* Kotak sementara selama menyeret tanda baru. */
+.mark-draw { position: absolute; aspect-ratio: 1; border: 2px dashed var(--color-text-on-matte); border-radius: 3px; box-shadow: 0 0 0 2px var(--color-matte); pointer-events: none; }
+.mark-draw[hidden] { display: none; }
+
+.tandai-tools { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; }
+.tandai-tools > .meta { flex: 1 1 18rem; }
+.tandai-tools > .seg { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+/* Pilihan sebelum atau sesudah: sama dengan deretan Panel 01, 02 di HP. */
+.seg .button[aria-pressed="true"] { background: var(--color-selected-surface); box-shadow: inset 0 0 0 1px var(--color-selected-outline); }
+
+/* ---------- Daftar tanda di kolom kanan ---------- */
+.tandai-panel { gap: var(--space-3); }
+.mark-list { display: grid; gap: var(--space-2); }
+/* Kartu tanda terpilih memakai garis pilihan yang sama dengan setelan utama dan versi aktif. */
+.mark-card { display: grid; gap: var(--space-3); min-width: 0; padding: var(--space-2); border: 1px solid var(--color-border-control); border-radius: var(--radius-control); }
+.mark-card.is-current { border-color: var(--color-selected-outline); box-shadow: inset 0 0 0 1px var(--color-selected-outline); }
+.mark-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; }
+.mark-toggle { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); gap: var(--space-3); align-items: center; width: 100%; min-height: var(--touch); padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: inherit; text-align: start; cursor: pointer; }
+div.mark-toggle { cursor: default; }
+/* Isi tanda sebagai gambar kecil, supaya di HP tidak perlu menggulir ke atas untuk tahu tanda yang mana. */
+.mark-thumb { width: 3.5rem; aspect-ratio: 1; border-radius: var(--radius-control); background-color: var(--color-matte); background-repeat: no-repeat; outline: 1px solid var(--color-image-edge); outline-offset: -1px; }
+.mark-title { display: grid; gap: 2px; min-width: 0; }
+.mark-name { display: flex; gap: var(--space-1); align-items: flex-start; font-size: var(--text-md); font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+.mark-name .icon { margin-top: 2px; }
+.mark-name.is-open-need { font-weight: 400; color: var(--color-text-secondary); }
+.mark-state { font-size: var(--text-xs); line-height: 1.4; color: var(--color-text-secondary); }
+.mark-card-body { display: grid; gap: var(--space-4); min-width: 0; }
+.mark-card ::placeholder { color: var(--color-text-secondary); opacity: 1; }
+
+/* Pilih karakter dari wajahnya: kisi gambar persegi, radio asli di baliknya. */
+.char-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(3.5rem, 1fr)); gap: var(--space-1); }
+.char-opt { position: relative; display: grid; gap: var(--space-1); align-content: start; min-width: 0; min-height: var(--touch); padding: var(--space-1); border: 1px solid transparent; border-radius: var(--radius-control); background: var(--color-surface-raised); text-align: center; cursor: pointer; }
+.char-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.char-opt:has(input:checked) { border-color: var(--color-selected-outline); box-shadow: inset 0 0 0 1px var(--color-selected-outline); }
+.char-opt:has(input:checked) .char-name { font-weight: 700; }
+.char-opt:has(input:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.char-opt:has(input:disabled), .char-opt:has(input:disabled) input { cursor: not-allowed; }
+.char-opt:has(input:disabled) .char-name { color: var(--color-text-secondary); }
+.char-face { display: grid; place-items: center; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: 3px; background: var(--color-matte); color: var(--color-text-on-matte-secondary); }
+.char-face img { width: 100%; height: 100%; object-fit: cover; }
+.char-face.is-empty { border: 1px dashed var(--color-border-control); }
+.char-name { font-size: var(--text-xs); line-height: 1.4; overflow-wrap: anywhere; }
+@media (hover: hover) {
+  .char-opt:not(:has(input:disabled)):hover { background: var(--color-raised-hover); }
+}
+.char-reason { display: grid; gap: var(--space-1); justify-items: start; margin-top: var(--space-2); }
+
+/* Acuan memakai .acuan-row dari Busana; teks peringatannya duduk di permukaan terangkat, jadi tidak merah. */
+.acuan-row .ref-state { color: var(--color-text-secondary); }
+.acuan-row .ref-state .icon { color: var(--color-text); }
+
+/* Bilah kirim menempel di dasar kolom (atau dasar layar di bawah 1240px) supaya tombolnya tetap terjangkau saat
+   daftar tanda panjang; pola yang sama dengan .review-bar. Margin negatif menutup padding pulau. */
+.tandai-facts { display: grid; gap: var(--space-1); padding-top: var(--space-3); border-top: 1px solid var(--color-border); font-size: var(--text-md); line-height: 1.5; }
+.tandai-send-bar { position: sticky; bottom: 0; display: grid; gap: var(--space-2); margin: 0 calc(var(--space-3) * -1) calc(var(--space-3) * -1); padding: var(--space-3); border-top: 1px solid var(--color-border); border-radius: 0 0 var(--radius-surface) var(--radius-surface); background: var(--color-surface); }
+.tandai-send-bar > .button { width: 100%; }
+.tandai-send-bar .meta strong { color: var(--color-text); font-weight: 700; }
+.tandai-problems { display: grid; gap: 2px; font-size: var(--text-xs); line-height: 1.4; color: var(--color-text-secondary); }
+.tandai-undo { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; justify-content: space-between; }
+
+/* ---------- Hasil: acuan, sebelum, sesudah berdampingan ---------- */
+.compare { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-1); }
+.compare figure { display: grid; gap: 2px; min-width: 0; }
+.compare img, .compare .ph { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 3px; background-color: var(--color-matte); }
+.compare .mark-thumb { width: 100%; border-radius: 3px; }
+.compare figcaption { font-size: var(--text-xs); line-height: 1.4; color: var(--color-text-secondary); text-align: center; }
+/* Dialog Perbesar. Sempit: sebelum dan sesudah berdampingan, acuan tepat di bawah sesudah, supaya dua bandingan
+   (apa yang berubah, dan mirip atau tidak) terlihat tanpa menggulir. Lebar: acuan, sebelum, sesudah sebaris. */
+.compare-big { display: grid; gap: var(--space-2); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.compare-big .is-acuan { grid-column: 2; }
+@media (min-width: 860px) {
+  .compare-big { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .compare-big .is-acuan { grid-column: auto; order: -1; }
+}
+.compare-big figure { display: grid; gap: var(--space-1); min-width: 0; }
+.compare-big img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-control); background: var(--color-matte); }
+.compare-big figcaption { font-size: var(--text-md); }

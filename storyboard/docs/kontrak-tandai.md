@@ -1,0 +1,595 @@
+# Kontrak Tandai: buat ulang satu bagian gambar panel lewat Codex
+
+- Dasar: keputusan Ay no. 42 dan 43 di `docs/rencana-ui-referensi-4/KEPUTUSAN-G0.md` (repo utama), `RENCANA-TANDAI.md`
+  (Sulastri, 26 Nov), mockup Tandai v1 yang sudah SETUJU (`mockup/2026-11-26-tandai/`), dan uji bukti
+  `uji-codex/2026-11-26-tandai/`. Ditulis Tia, 2026-11-26, cabang `jalur/tandai` (dari `jalur/tauri` 5fbd0a3).
+- Sisi server (paket TD0 sampai TD3 dan bagian server TD6). Teks di bawah adalah pesan server, bukan label layar,
+  kecuali tabel label job gagal di "Perubahan saat integrasi tampilan".
+- Lanjutan `kontrak-busana.md` (v8) dan `kontrak-musik.md` (v9). Yang tidak disebut di sini tetap berlaku.
+- Skema proyek tetap **versi 9**. Semua yang baru berupa field opsional; data tanpa field itu berarti belum pernah
+  ditandai.
+- Status tiap bagian (sudah dibangun dan diuji, atau belum) ada di bagian 11.
+
+## Perubahan untuk UI (ringkas)
+
+1. Hasil tandai **tidak** menjadi gambar aktif. Versi baru masuk `panel.images`, `panel.activeImageId` tetap. Versi yang
+   baru jadi dan belum diputuskan Ay dikenali dari `image.mark.decision === null` (bagian 6).
+2. "Pakai versi N" dan "Tetap pakai versi lama" di layar hasil = `POST panels/<pid>/marks/<imageId>/decision` dengan
+   `{ decision: "used" }` atau `{ decision: "kept" }`. Cara lama mengaktifkan versi (`PATCH panels/<pid>` dengan
+   `{ activeImageId }`, dipakai deretan versi) tetap berlaku untuk versi hasil tandai dan server mencatat
+   `decision: "used"` sendiri. Yang dipakai layar dicatat di "Perubahan saat integrasi tampilan".
+3. Tanda dikirim sebagai larik `marks` berisi **tepat satu** tanda. Bentuk larik dipakai sejak sekarang supaya TD8
+   (beberapa tanda sekali kirim) cukup menaikkan `limits.marksPerSend`.
+4. Semua angka batas ada di satu tempat (`MARK_LIMITS`, bagian 2) dan dikirim lewat `GET panels/<pid>/marks/options`
+   serta ikut di tiap `plan`. Layar tidak menulis angka itu sendiri.
+5. `GET panels/<pid>/marks/options?imageId=` memberi ukuran piksel gambar, rentang sisi kotak, dan daftar Karakter
+   beserta acuan yang akan dikirim untuk tiap cakupan (bagian 3.1).
+6. Status job tandai ada di `panel.job` dengan `kind: "mark"` (bagian 5). Event `panel` yang ada sudah membawanya.
+7. Berkas potongan dan hasil Codex ukuran penuh: `GET /mark-files/<id proyek>/<berkas>` (bagian 3.5).
+
+## Perubahan dari rencana
+
+| No | Rencana | Kontrak ini | Alasan |
+|---|---|---|---|
+| 1 | TK5, TQ2: versi baru langsung jadi gambar aktif | Tidak aktif. `image.mark.decision` (`null`, `used`, `kept`) dan rute `decision` | Keputusan Ay no. 43 butir 2 |
+| 2 | Badan satu tanda di tingkat atas: `{ imageId, box, assetId, scope, instruction }` | `{ imageId, marks: [ { box, assetId, scope, instruction } ] }`, panjang larik tepat 1. Di `plan` dan di rekaman juga larik `marks` | Keputusan 43 butir 4: TD8 menyusul dan bentuk rute serta rekaman tidak boleh menutup jalannya |
+| 3 | `plan.crop`, `plan.inputs`, `plan.composedPrompt`, `plan.prompt` di tingkat atas | Di dalam `plan.marks[i]` | Akibat no. 2: tiap tanda punya potongan, acuan, dan instruksinya sendiri |
+| 4 | Tidak ada rute untuk batas dan daftar karakter | `GET panels/<pid>/marks/options` | Layar butuh ukuran piksel gambar dan rentang sisi sebelum pratinjau pertama, dan aturan acuan TK3 cukup ditulis sekali di server |
+| 5 | Sisi kotak 96 px sampai 77% sisi pendek | 120 px sampai setengah sisi pendek gambar (470 px pada gambar 941) | Dikunci dari uji bukti kedua (U1, lima kasus lolos), pesan Nisa 26 Nov. Sama dengan mockup |
+| 6 | Ruang konteks 15% tiap sisi, digeser masuk bila kena tepi | Ditambah batas: ruang konteks tidak lebih dari `floor((sisi pendek - sisi kotak) / 2)` | Dengan batas setengah sisi pendek batas ini tidak pernah kena. Ia menjaga potongan tetap di dalam gambar bila `maxSideRatio` kelak dinaikkan di atas 1 / 1,3 |
+| 6b | Peringatan "sambungan mungkin terlihat" bila selisih transisi melewati ambang | Angka selisih dicatat di rekaman, peringatan belum ada (`seamWarnMean: null`) | U1: lima contoh semuanya mulus, jadi ambang belum bisa ditetapkan (pesan Nisa 26 Nov) |
+| 7 | Potongan dan hasil Codex disimpan di `marks/` | Disimpan di `marks/` hanya saat versi baru jadi. Hasil Codex yang tidak bisa ditempel disimpan ke `trash/` proyek dan namanya ditulis di log | Rencana meminta hasil yang ditolak tetap disimpan tapi tidak menyebut tempat. Di `trash/` tidak perlu aturan pembersihan untuk berkas milik job yang gagal |
+| 8 | `execCodex` membaca lampiran di luar `assets/` | Potongan ditulis ke folder sementara tersendiri (`<tmp>/storyboard-codex-masuk-…/potongan.png`), bukan ke folder proyek dan bukan ke folder job, lalu dilampirkan pertama. Folder itu dibuang bersama folder job | Job yang dibatalkan atau gagal tidak meninggalkan berkas di folder proyek. Tidak di folder job karena pencari hasil mengambil gambar terbaru di sana: potongan akan terbaca sebagai hasil saat Codex selesai tanpa gambar (tertangkap tes, 26 Nov) |
+| 9 | Cakupan busana tanpa gambar setelan: tidak disebut | Ditahan di `problems` bila Karakter tidak punya gambar setelan maupun gambar utama | Busana tanpa acuan gambar berarti Codex mengarang; lebih baik Ay tahu sebelum kirim |
+| 10 | Teks dasar memakai kalimat `BRIEF.md` | Ditambah satu kalimat yang menyebut letak kotak di dalam potongan (persen) dan kata "every other person" | Dengan ruang konteks 15%, potongan bisa memuat orang di sebelahnya, jadi Codex perlu tahu siapa yang diedit. U1 memakai kalimat "yang diedit: orang di tengah potongan" yang ditulis tangan per kasus; kalimat persen adalah padanannya yang bisa dihitung server dan belum diuji lewat Codex (bagian 10) |
+| 11 | Folder `marks/` | Dibuat saat versi hasil tandai pertama disimpan, bukan saat proyek dimuat | Tolok ukur 4: proyek Ay tidak berubah selama Tandai belum dipakai |
+| 12 | Hapus versi hasil tandai memindahkan tiga berkasnya | Sama, dan hapus panel atau scene juga memindahkan potongan serta hasil Codex milik gambar-gambarnya | Tanpa ini berkas di `marks/` tertinggal tanpa pemilik |
+| 13 | `POST claude/mark-text` dengan `{ panelId, imageId, assetId, scope, draft? }`; bahan: nama dan deskripsi karakter, setelan, cakupan, catatan Ay | Dibangun (bagian 3.6). `draft` berupa teks (catatan yang sedang tampil di isian), `scope` boleh tidak dikirim (bawaan `face`). Bahan ditambah gaya visual proyek; setelan hanya ikut pada cakupan `region` | Rencana tidak menyebut bentuk `draft`. Gaya proyek ikut supaya instruksi tidak melanggar aturan busana (pola `claude/outfit-text`). Pada cakupan wajah, busana tidak boleh diubah, jadi setelan tidak perlu dikirim |
+| 14 | Bukti per paket, commit lokal di `jalur/tandai` | Satu berkas bukti `~/.agents/evidence/2026-11-26-tia-tandai-server.md`, tanpa commit | Brief Nisa untuk putaran ini |
+
+Selisih label untuk Uci: batas instruksi tambahan 600 karakter (rencana TK4), mockup menulis 300. Layar membaca
+`limits.instructionMax`.
+
+## Perubahan saat integrasi tampilan (TD7, 26 Nov 2026)
+
+Dicocokkan dengan menjalankan tampilan (jalur `tandai-ui`) melawan server ini di salinan data Ay, dengan Codex dan
+Claude tiruan. Bentuk rute tidak berubah dan `server/**` tidak disentuh di putaran ini. Yang berubah adalah klien, dan
+di sini dicatat apa yang dilakukan layar terhadap tiap rute.
+
+1. **Keputusan dari layar hasil lewat rute `decision`.** "Pakai versi N" mengirim `{ decision: "used" }` dan "Tetap
+   pakai versi lama" mengirim `{ decision: "kept" }`, keduanya ke `POST panels/<pid>/marks/<iid>/decision`: satu rute,
+   satu bentuk balasan, dan server menolak gambar yang bukan hasil tandai. Mengaktifkan versi hasil tandai dari deretan
+   versi tetap lewat `PATCH panels/<pid>` `{ activeImageId }`, dan server mencatat `used` di sana juga (bagian 6),
+   termasuk untuk versi yang tadinya `kept`. Kedua jalan berakhir di keadaan yang sama.
+2. **"Tandai lagi bagian ini" dan "Tandai bagian lain di versi N"** (tombol di layar hasil). Layar lebih dulu mengirim
+   `{ decision: "kept" }` untuk versi N, baru membuka mode menandai **di versi N**, bukan di gambar aktif. "Tandai
+   lagi" membawa kotak, karakter, cakupan, dan instruksi tanda yang sama; "Tandai bagian lain" mulai tanpa tanda.
+   Kiriman berikutnya ber-`imageId` N, jadi versi sesudahnya tercatat `mark.fromImageId` = N. `panel.activeImageId`
+   tidak berubah sepanjang rantai itu. Alasannya: layar memperlakukan versi ber-`decision: null` yang bukan gambar
+   aktif sebagai hasil yang menunggu keputusan dan menanyakannya lagi di panel, jadi tanpa `kept` tiap versi antara
+   ditanyakan satu per satu. Akibat untuk pembaca data: `kept` berarti "tidak dijadikan gambar aktif saat itu",
+   termasuk versi antara yang dilanjutkan ditandai. Mengaktifkannya kemudian tetap mengubahnya menjadi `used`.
+3. **`POST claude/mark-text`.** Layar mengirim `draft` sebagai teks isian "Instruksi tambahan" apa adanya (bagian 3.6).
+   Bentuk objek `{ instruction }` yang dipakai tampilan sebelum integrasi ditolak 400.
+4. **Label job gagal di layar.** Judul mengikuti `stage`, keterangan mengikuti `errorCode`, dan `job.error` dari server
+   ditampilkan utuh di antara keduanya (tabel di bawah). Teksnya tulisan Tia, belum ditinjau Uci.
+5. **Urutan event dan balasan.** Server mengirim event `panel` sebelum menjawab `decision` atau `PATCH`
+   (`emitPanel` lalu `send`), dan di browser event itu diproses lebih dulu daripada lanjutan permintaannya (teramati
+   26 Nov pada `decision`). Layar tidak boleh bergantung pada urutannya; keduanya membawa `job`, `images`, dan
+   `activeImageId` yang sama.
+
+| `stage` | `errorCode` | Judul di layar | Keterangan di layar | Ajakan "Buat ulang" di kartu tanda |
+|---|---|---|---|---|
+| apa pun | `usage-limit` | Codex kena batas pemakaian, bagian bertanda belum dibuat. | Aplikasi berhenti dan tidak mencoba ulang sendiri, supaya jatah Codex untuk pekerjaan lain tidak ikut habis. Tidak ada versi baru; tanda dan isinya masih ada. Coba lagi setelah batasnya pulih, atau masuk dengan akun Codex lain lewat "codex login". | tidak |
+| `codex` | `not-installed`, `not-logged-in`, `timeout`, `no-image`, `failed`, `interrupted` | Codex gagal membuat ulang bagian bertanda. | Tidak ada versi baru dan gambar panel tidak berubah. Tanda dan isinya masih ada. | ya |
+| `mark` | `source-missing` | Bagian bertanda tidak bisa ditempel ke gambar. | Tandai lagi di versi yang masih ada. | tidak |
+| `mark` | `bad-source` | Bagian bertanda tidak bisa ditempel ke gambar. | Tidak ada versi baru dan gambar panel tidak berubah. | tidak |
+| `mark` | `not-png`, `bad-result`, `not-square` | Bagian bertanda tidak bisa ditempel ke gambar. | Tidak ada versi baru dan gambar panel tidak berubah. Tanda dan isinya masih ada. Percobaan ini tetap memakai jatah Codex. | ya |
+
+Kode tahap `mark` yang belum dikenal layar memakai judul tahap `mark` dan keterangan baris `codex`.
+
+## 1. Keputusan teknis TK1 sampai TK8
+
+- **TK1 (dipilih: server).** Memotong, memperbesar, dan menempel dikerjakan di server dengan modul PNG tulis sendiri
+  (`server/png.mjs`, hanya `node:zlib`). Tanpa paket npm baru, tanpa ImageMagick, tanpa canvas di jendela aplikasi.
+  Alasan: janji inti (0 piksel berubah di luar kotak) bisa dibuktikan dengan `node --test`, piksel di luar kotak disalin
+  apa adanya dari gambar asal tanpa lewat pengelolaan warna WebKitGTK, dan job selesai di server seperti job Codex
+  lain. Layar cukup menggambar kotak dan mengirim koordinatnya.
+- **TK2 (bentuk tanda).** Bagian 2.
+- **TK3 (acuan).** Bagian 4.1.
+- **TK4 (instruksi).** Bagian 4.2 dan 4.3.
+- **TK5 (penyimpanan).** Bagian 6. Tanpa skema v10.
+- **TK6 (antrean).** Bagian 5.
+- **TK7 (beberapa tanda).** Satu tanda per kirim. Larik `marks` sudah disiapkan untuk TD8.
+- **TK8 (klip).** Versi hasil tandai tercatat `model: "codex"` tanpa node, jadi `clip-plan.mjs` yang ada menandainya
+  `codex_upload` dan mengunggahnya saat klip dikirim. Karena versi baru tidak aktif, klip baru tetap memakai gambar
+  aktif (versi lama) sampai Ay memilih "Pakai versi N". Klip lama tidak diganti otomatis. Keterangan di pemilih frame
+  adalah TD4, belum dibangun.
+
+## 2. Bentuk tanda dan batas (`MARK_LIMITS`)
+
+Satu tempat: `server/mark-image.mjs`. Nilainya dikirim apa adanya sebagai `limits`.
+
+| Kunci | Nilai awal | Arti |
+|---|---|---|
+| `minSide` | 120 | Sisi kotak terkecil, piksel gambar asal |
+| `maxSideRatio` | 0.5 | Sisi terbesar = `floor(maxSideRatio * min(lebar, tinggi))` |
+| `contextRatio` | 0.15 | Ruang konteks tiap sisi, bagian dari sisi kotak |
+| `featherRatio` | 0.07 | Lebar transisi tepi, bagian dari sisi kotak |
+| `featherMin` | 6 | Lebar transisi terkecil, piksel |
+| `sendSize` | 1024 | Potongan dikirim ke Codex sebagai PNG persegi sebesar ini |
+| `squareTolerance` | 0.02 | Hasil Codex masih diterima bila `abs(lebar - tinggi) / max(lebar, tinggi)` tidak lebih dari ini |
+| `seamWarnMean` | `null` | Ambang peringatan sambungan terhadap `seam.mean`. **Belum ditetapkan**: layar tidak menampilkan peringatan selama nilainya `null` |
+| `instructionMax` | 600 | Panjang instruksi tambahan |
+| `marksPerSend` | 1 | Jumlah tanda per kirim |
+
+`minSide`, `maxSideRatio`, `contextRatio`, `featherRatio`, `featherMin`, dan `sendSize` dikunci dari uji bukti kedua
+(`uji-codex/2026-11-26-tandai/u1/PENILAIAN-U1.md`: lima kasus, 0 piksel beda di luar kotak, sambungan tidak terlihat).
+`squareTolerance` masih angka usulan rencana. Selisih transisi di U1 (diukur ImageMagick pada selisih abu-abu):
+rata-rata 2,4 sampai 6,3 dan terbesar 70 sampai 161, semuanya mulus, jadi ambang peringatan belum bisa ditetapkan.
+Ukuran hasil Codex tidak tetap (1024 x 1024 atau 1254 x 1254 di U1): hasil selalu diskalakan ke ukuran potongan.
+
+Rumus (fungsi murni di `server/mark-image.mjs`; `round` = `Math.round`, `w` dan `h` ukuran gambar asal):
+
+- **Kotak** `box: { x, y, side }`: bilangan bulat, piksel gambar asal, persegi. Sah bila `x >= 0`, `y >= 0`,
+  `x + side <= w`, `y + side <= h`, dan `minSide <= side <= floor(maxSideRatio * min(w, h))`. `sideRange(w, h)`
+  mengembalikan `{ min, max }`. Bila `max < min` gambar terlalu kecil untuk ditandai.
+- **Potongan** `crop: { x, y, side }` = `cropFor(box, w, h)`:
+  `pad = min(round(side * contextRatio), floor((min(w, h) - side) / 2))`, `crop.side = side + 2 * pad`,
+  `crop.x = clamp(box.x - pad, 0, w - crop.side)`, `crop.y = clamp(box.y - pad, 0, h - crop.side)`.
+  Potongan selalu persegi, di dalam gambar, dan memuat kotak. Yang dikirim ke Codex adalah potongan ini, diskalakan
+  ke `sendSize` x `sendSize`. Ruang konteks tidak pernah ditempel.
+- **Transisi** `featherFor(side) = max(featherMin, round(side * featherRatio))` piksel, di sisi dalam tepi kotak.
+  Bobot hasil pada kolom ke-`d` dari tepi (0 = kolom terluar) adalah `min(1, d / feather)`, jadi kolom terluar kotak
+  masih sama dengan gambar asal dan bobot penuh dicapai `feather` piksel ke dalam. Bobot piksel = bobot mendatar x
+  bobot tegak. Sisi kotak yang menempel di tepi gambar tidak diberi transisi (bobot 1 sampai tepi).
+- **Tempel.** Hasil Codex diskalakan ke `crop.side` x `crop.side`, lalu hanya bagian di dalam kotak yang dicampur ke
+  gambar asal dengan bobot di atas. Piksel di luar kotak disalin dari gambar asal tanpa dihitung ulang. Saluran alfa
+  gambar asal (bila ada) tidak diubah.
+- **Selisih sambungan** `seam: { mean, max }`: rata-rata dan nilai terbesar `abs(hasil - asal)` per saluran warna
+  (0 sampai 255) pada piksel kotak yang bobotnya kurang dari 1. `mean` dibulatkan dua desimal. `{ mean: 0, max: 0 }`
+  bila tidak ada jalur transisi.
+
+Contoh pada gambar 1672 x 941, kotak `{ x: 385, y: 0, side: 300 }`: `pad = 45`, `crop = { x: 340, y: 0, side: 390 }`,
+`feather = 21`, sisi atas tanpa transisi. Rentang sisi `{ min: 120, max: 470 }`.
+
+Jenis gambar yang bisa ditandai: PNG 8-bit RGB atau RGBA tanpa interlace. PNG 16-bit, berpalet, abu-abu, interlace,
+JPEG, dan WebP tidak bisa; alasannya dikirim di `problems`.
+
+## 3. Rute
+
+Di bawah `/api/projects/<id>/`, kena penjaga Host dan Origin yang ada. Galat berbentuk `{ error, code? }`.
+
+| Rute | Badan | Balasan |
+|---|---|---|
+| `GET panels/<pid>/marks/options?imageId=<iid>` | | `{ limits, referenceMax, image, characters, problems }` |
+| `POST panels/<pid>/marks/preview` | `{ imageId, marks: [ { box, assetId, scope, instruction? } ] }` | `{ plan }` |
+| `POST panels/<pid>/marks` | badan preview + `{ confirm: true, planSha }` | `{ job }` |
+| `POST panels/<pid>/marks/<iid>/decision` | `{ decision: "used" \| "kept" }` | `{ ok: true, panel }` |
+| `POST panels/<pid>/cancel` (sudah ada) | | `{ ok: true }`; batal saat antre maupun berjalan |
+| `PATCH panels/<pid>` (sudah ada) | `{ activeImageId }` | mengaktifkan versi; bila itu versi hasil tandai, `decision` menjadi `"used"` |
+| `DELETE panels/<pid>/images/<iid>` (sudah ada) | | versi hasil tandai: berkas versi, potongan, dan hasil Codex pindah ke `trash/` |
+| `GET /mark-files/<id proyek>/<berkas>` | | berkas PNG di `marks/`, baca saja |
+| `POST claude/mark-text` | `{ panelId, imageId, assetId, scope?, draft? }` | `{ job }` (job Claude, kind `mark-text`); hasil di `job.result.text` |
+
+Tidak ada event baru. Event `panel` (`job`, `images`, `activeImageId`) dikirim saat job berubah, saat versi baru masuk,
+dan saat keputusan dicatat.
+
+### 3.1 `GET panels/<pid>/marks/options?imageId=<iid>`
+
+Tidak menjalankan Codex, tidak menulis berkas, tidak memeriksa login Codex (itu di preview).
+
+```json
+{
+  "limits": { "minSide": 120, "maxSideRatio": 0.5, "contextRatio": 0.15, "featherRatio": 0.07, "featherMin": 6,
+              "sendSize": 1024, "squareTolerance": 0.02, "seamWarnMean": null, "instructionMax": 600, "marksPerSend": 1 },
+  "referenceMax": 5,
+  "image": { "id": "img_35f4c9e0a15d", "width": 1672, "height": 941, "side": { "min": 120, "max": 470 } },
+  "characters": [
+    {
+      "assetId": "as_b0a0c5dd35df", "name": "Fara", "inImage": true,
+      "identity": { "kind": "face", "imageId": "ai_1e77d817073f", "file": "ai_1e77d817073f.png" },
+      "wardrobe": { "kind": "recorded", "outfitId": "os_f7aa0cf8a0ff", "outfitName": "style rock",
+                    "imageId": "ai_58153845faa6", "file": "ai_58153845faa6.png" },
+      "note": null, "problem": null
+    }
+  ],
+  "problems": []
+}
+```
+
+- `image`: gambar yang tidak didukung dijawab `{ id, width: null, height: null, side: null }` dan alasannya masuk
+  `problems`. Gambar yang terlalu kecil (`side.max < side.min`) juga masuk `problems`.
+- `characters`: hanya aset Karakter. Yang tercatat di gambar itu (`image.assetIds`) lebih dulu dengan `inImage: true`,
+  lalu Karakter lain urut proyek.
+- `identity.kind`: `face` (detail wajah pertama) atau `main` (gambar utama, cadangan). `null` berarti tidak bisa dipilih
+  dan `problem` berisi alasannya. `note` terisi pada cadangan `main`.
+- `wardrobe.kind`: `recorded` (setelan yang tercatat di gambar asal), `main-outfit` (setelan utama saat ini), atau
+  `asset-main` (gambar utama aset; `outfitId` dan `outfitName` `null`). `null` berarti cakupan `region` akan ditahan.
+- Berkas acuan dilayani `/asset-images/<id proyek>/<file>` seperti gambar aset lain.
+- 400 tanpa `imageId`; 404 bila proyek, panel, atau gambar tidak ada.
+
+### 3.2 `POST panels/<pid>/marks/preview`
+
+```json
+{ "imageId": "img_35f4c9e0a15d",
+  "marks": [ { "box": { "x": 385, "y": 0, "side": 300 }, "assetId": "as_b0a0c5dd35df", "scope": "face", "instruction": "" } ] }
+```
+
+`scope`: `face` (wajah saja, bawaan bila tidak dikirim) atau `region` (wajah dan busana di dalam kotak; centang setelan
+di mockup). `instruction` boleh tidak dikirim. Tidak menjalankan Codex dan tidak menulis berkas.
+
+Balasan `{ plan }`:
+
+```json
+{
+  "panelId": "pn_6225bf547f42", "imageId": "img_35f4c9e0a15d",
+  "engine": "codex", "model": "codex", "modelName": "Codex", "taskType": "mark",
+  "parameters": { "aspectRatio": "1:1" },
+  "image": { "width": 1672, "height": 941 },
+  "limits": { "...": "sama dengan options" },
+  "referenceMax": 5,
+  "marks": [
+    {
+      "box": { "x": 385, "y": 0, "side": 300 },
+      "crop": { "x": 340, "y": 0, "side": 390 },
+      "feather": 21,
+      "assetId": "as_b0a0c5dd35df", "assetName": "Fara",
+      "scope": "face", "instruction": "", "outfitId": null,
+      "inputs": [
+        { "role": "crop", "text": "The image to edit: a square crop of a music video still." },
+        { "role": "identity", "kind": "face", "imageId": "ai_1e77d817073f", "file": "ai_1e77d817073f.png",
+          "text": "Identity reference for \"Fara\": face detail sheet. Use it for the face identity only." }
+      ],
+      "composedPrompt": "Edit attachment 1. ...",
+      "prompt": "Edit exactly one image with the image_gen tool: ..."
+    }
+  ],
+  "estimate": null, "costEstimate": null,
+  "notes": [ "Tanpa kredit Topview. Memakai jatah Codex di PC ini. Satu tanda sekitar 1 sampai 2 menit (uji 26 Nov lewat tab worker: 95 detik; lewat aplikasi belum diukur)." ],
+  "problems": [],
+  "planSha": "…"
+}
+```
+
+- `inputs` urut lampiran `--image`. Lampiran pertama selalu potongan (`role: "crop"`, tanpa `file`: layar menggambarnya
+  sendiri dari gambar asal dan `crop`). Paling banyak 3 lampiran dari batas 5.
+- Butir acuan busana (hanya cakupan `region`): `{ role: "wardrobe", kind, outfitId, imageId, file, text }`, dengan
+  `kind` seperti `wardrobe.kind` di options.
+- `composedPrompt` teks edit (bagian 4.3); `prompt` teks lengkap yang masuk ke Codex, dengan
+  `<folder sementara job>/hasil.png` sebagai tempat simpan.
+- `problems` menahan kirim. `notes` hanya keterangan.
+- `planSha` berubah bila gambar, kotak, karakter, cakupan, instruksi, berkas acuan, atau teks instruksi berubah.
+- Gambar yang tidak didukung: `image` berisi `{ width: null, height: null }`, `marks[i].crop` dan `feather` `null`,
+  alasannya di `problems`.
+- `marks[i].composedPrompt` dan `prompt` `null` bila tanda itu belum bisa dikirim (gambar tidak didukung, karakter
+  tanpa acuan wajah, atau cakupan `region` tanpa acuan busana): teksnya menyebut nomor lampiran, jadi tidak disusun
+  tanpa lampirannya.
+
+Urutan pemeriksaan dan galat:
+
+| Keadaan | Jawaban |
+|---|---|
+| Badan bukan objek, isian tidak dikenal, `imageId` bukan teks | 400 |
+| `marks` bukan larik berisi tepat `marksPerSend` tanda | 400 |
+| `box` bukan `{ x, y, side }` bilangan bulat tidak negatif, `scope` tidak dikenal, `assetId` bukan teks | 400 |
+| `instruction` bukan teks atau lebih dari `instructionMax` karakter | 400 |
+| Proyek, panel, gambar, atau aset tidak ada | 404 |
+| Aset bukan Karakter | 400 |
+| Kotak di bawah `side.min`, di atas `side.max`, atau keluar dari gambar | 400 (hanya bisa dicek pada gambar yang didukung) |
+| Gambar bukan PNG yang didukung, atau terlalu kecil | 200, `problems` |
+| Karakter tanpa detail wajah maupun gambar utama | 200, `problems` |
+| Cakupan `region` tanpa gambar setelan maupun gambar utama | 200, `problems` |
+| Berkas gambar atau berkas acuan tidak ada di disk | 200, `problems` |
+| Panel masih punya job aktif (generate atau tandai) | 200, `problems` |
+| Panel punya job gagal yang masih bisa dilanjutkan (pesanan Topview dengan `nodeId` dan `taskId`, `stage` `poll` atau `download`) | 200, `problems`: job tandai akan menimpa catatan pesanan yang sudah dibayar itu |
+| Codex belum terpasang, belum login, atau statusnya tidak terbaca | 200, `problems` |
+
+### 3.3 `POST panels/<pid>/marks`
+
+Badan preview ditambah `confirm: true` dan `planSha` dari `plan` terakhir. Balasan `{ job }` (bagian 5).
+
+| Keadaan | Jawaban |
+|---|---|
+| Tanpa `confirm: true` | 400, tidak ada proses Codex |
+| Galat 400 dan 404 bagian 3.2 | sama |
+| `plan.problems` tidak kosong | 400 dengan `problems[0]` |
+| `planSha` tidak sama dengan rencana terbaru | 409 `{ error, code: "plan-changed", plan }`, tidak ada proses Codex |
+
+### 3.4 `POST panels/<pid>/marks/<iid>/decision`
+
+`<iid>` id gambar versi hasil tandai. Badan `{ decision: "used" }` mengaktifkan versi itu dan mencatat keputusannya;
+`{ decision: "kept" }` hanya mencatat (gambar aktif tidak berubah). Balasan `{ ok: true, panel }`.
+400 bila gambar itu bukan hasil tandai atau `decision` tidak dikenal; 404 bila panel atau gambar tidak ada.
+Keputusan yang sudah tercatat boleh ditimpa (misalnya `kept` lalu `used`).
+
+### 3.5 `GET /mark-files/<id proyek>/<berkas>`
+
+Nama berkas buatan server: `mk_<12 hex>-potongan.png` (potongan yang dikirim, `sendSize` x `sendSize`) dan
+`mk_<12 hex>-hasil.png` (hasil Codex apa adanya, termasuk chunk tambahannya). Nama lain dijawab 400. Berkas tidak ada
+404. `Cache-Control` sama dengan `/images/` (nama unik, tidak pernah ditulis ulang).
+
+### 3.6 `POST claude/mark-text` (tulis instruksi tambahan dengan Claude)
+
+Alamat lengkap `POST /api/projects/<id>/claude/mark-text`. Pola `claude/outfit-text` (`kontrak-busana.md` bagian 9.1).
+
+```json
+{ "panelId": "pn_6225bf547f42", "imageId": "img_35f4c9e0a15d", "assetId": "as_b0a0c5dd35df",
+  "scope": "face", "draft": "bros bintang tetap, senyum tipis" }
+```
+
+- `scope`: `face` (bawaan bila tidak dikirim) atau `region`. `draft`: teks yang sedang tampil di isian "Instruksi
+  tambahan" (catatan singkat Ay, boleh kosong atau tidak dikirim), maksimal `limits.instructionMax` karakter. Kotak
+  tanda tidak dikirim: Claude tidak melihat gambarnya.
+- Balasan `{ job }`: job Claude biasa (`id`, `kind: "mark-text"`, `status`, `projectId`), ditambah `panelId`, `imageId`,
+  `assetId`, `scope`. Dipantau dan dibatalkan lewat rute yang ada: `GET /api/claude/jobs/<id>`,
+  `POST /api/claude/jobs/<id>/cancel`, dan event `claude`.
+- Hasil hanya di `job.result.text` (di-trim), bahasa Inggris, 1 sampai `limits.instructionMax` karakter. Keluaran yang
+  lebih panjang tidak dipotong: job gagal dengan `error.code: "invalid-output"`. Tidak ada yang tersimpan di proyek;
+  layar menaruh teksnya di isian dan Ay yang menekan kirim.
+- Bahan yang dikirim ke Claude hanya teks: nama proyek, gaya visual proyek (aturan busananya wajib), nama dan deskripsi
+  karakter sasaran, cakupan, catatan Ay, dan hanya pada cakupan `region` nama serta deskripsi setelan acuan (setelan
+  yang sama dengan acuan busana di bagian 4.1; bila acuannya gambar utama aset, tertulis tidak ada setelan bernama).
+  Tidak ada gambar, nama berkas, atau path berkas, dan Claude dijalankan tanpa tool baca berkas.
+
+| Keadaan | Jawaban |
+|---|---|
+| Isian tidak dikenal; `panelId`, `imageId`, atau `assetId` kosong atau bukan teks | 400, Claude tidak dipanggil |
+| `scope` tidak dikenal; `draft` bukan teks atau lebih dari `instructionMax` karakter | 400 |
+| Proyek, panel, gambar (termasuk gambar milik panel lain), atau aset tidak ada | 404 |
+| Aset bukan Karakter | 400 |
+| Claude masih mengerjakan permintaan lain | 409 `{ error, code: "busy", jobId }` |
+| Claude belum terpasang, belum login, kena batas, atau batas waktu | 200 `{ job }`, lalu job `failed` dengan `error.code` yang ada (`not-installed`, `not-logged-in`, `usage-limit`, `timeout`) |
+
+Tes: `test/tandai-claude.test.mjs` (Claude tiruan).
+
+## 4. Acuan dan instruksi
+
+### 4.1 Acuan per tanda (TK3)
+
+Urut kirim, paling banyak 3 dari batas 5 (`CODEX_REFERENCE_MAX`):
+
+1. Potongan, selalu pertama.
+2. Identitas wajah: detail wajah pertama Karakter yang berkasnya ada (urut `faceImages`). Bila tidak ada: gambar
+   utama aset, dengan catatan di `notes` ("wajah di sana kecil, hasil bisa kurang mirip"). Bila keduanya tidak ada:
+   `problems`.
+3. Hanya cakupan `region`: gambar aktif setelan yang tercatat di gambar asal (`image.outfitIds[assetId]`). Bila setelan
+   itu sudah tidak ada atau tidak bergambar: setelan utama Karakter saat ini, lalu gambar utama aset. Bila tidak ada
+   satu pun: `problems`. Bila berkasnya sama dengan acuan identitas (cadangan gambar utama untuk keduanya), lampiran
+   digabung jadi satu: `inputs` hanya berisi potongan dan satu butir `role: "identity"`.
+
+Sasaran tanda hanya aset Karakter. Aset Gaya, Prop, dan Lokasi tidak dikirim.
+
+### 4.2 Teks pembungkus (`prompt`)
+
+Pola `codexInstruction` yang ada, dengan jenis job `mark` dan rasio `1:1`:
+
+```
+Edit exactly one image with the image_gen tool: redo one marked part of a music video still.
+Aspect ratio: 1:1 (square). Use the image_gen size closest to this ratio.
+
+Attached images, in attachment order:
+1. The image to edit: a square crop of a music video still.
+2. Identity reference for "<nama>": face detail sheet. Use it for the face identity only.
+3. Wardrobe reference for "<nama>", wardrobe "<nama setelan>". Use it for the clothing only.
+Pass every attached image to image_gen as a reference image (at most 5, which this list never exceeds).
+Attachment 1 is the image to edit. Every other attachment is a reference only: do not copy its pose, framing, background, or lighting.
+
+Save the final image as a PNG file at exactly this path: <folder sementara job>/hasil.png
+If image_gen stores the file somewhere else, copy it to that path.
+Do not create or change any other file, and do not run commands other than what is needed to save the image there.
+When finished, reply with one line: the path of the saved image.
+
+Image prompt:
+<composedPrompt>
+```
+
+Ragam baris lampiran:
+
+- Identitas dari gambar utama: `Identity reference for "<nama>": main character image. Use it for the face identity only.`
+- Acuan busana dari gambar utama aset: `Wardrobe reference for "<nama>": main character image. Use it for the clothing only.`
+- Satu berkas untuk keduanya: `Identity and wardrobe reference for "<nama>": main character image.`
+- Baris 3 hanya ada pada cakupan `region`.
+
+### 4.3 Teks edit (`composedPrompt`)
+
+`<l>`, `<r>`, `<t>`, `<b>` letak kotak di dalam potongan, dalam persen bulat: `round((box.x - crop.x) / crop.side * 100)`
+dan seterusnya. Kata khusus proyek (hijab, jaket) tidak ditulis di kode.
+
+Cakupan `face`:
+
+```
+Edit attachment 1. The person to edit is "<nama>": the one whose head is inside the square area from <l>% to <r>% of the width and from <t>% to <b>% of the height of attachment 1. The rest of attachment 1 is surrounding context.
+Replace only the face of that person (the visible skin area of the face) so that its identity matches the person in attachment 2: face shape, eyes, eyebrows, nose, lips, cheeks, and skin tone follow attachment 2 as they are, not beautified.
+Keep everything else from attachment 1 exactly as it is: position and size of the head in the frame, head direction and gaze direction, expression, head covering or hair, clothing, accessories, every other person, background, lighting, colors, and sharpness.
+Do not shift, zoom, or re-crop the composition: the edges of the result must still match the edges of attachment 1.
+No text, no watermark.
+```
+
+Cakupan `region` (`<n>` nomor lampiran acuan busana: 3, atau 2 bila digabung dengan identitas):
+
+```
+Edit attachment 1. The person to edit is "<nama>": the one whose head is inside the square area from <l>% to <r>% of the width and from <t>% to <b>% of the height of attachment 1. The rest of attachment 1 is surrounding context.
+Replace the face of that person (the visible skin area of the face) so that its identity matches the person in attachment 2: face shape, eyes, eyebrows, nose, lips, cheeks, and skin tone follow attachment 2 as they are, not beautified.
+Also correct the clothing of that person inside the square area so that it matches the wardrobe in attachment <n>: garments, head covering, colors, materials, and accessories follow attachment <n>.
+Keep everything else from attachment 1 exactly as it is: position and size of the head and body in the frame, pose, head direction and gaze direction, expression, every other person, background, lighting, colors, and sharpness.
+Do not shift, zoom, or re-crop the composition: the edges of the result must still match the edges of attachment 1.
+No text, no watermark.
+```
+
+Tambahan sesudah blok di atas, urut:
+
+1. Bila `instruction` terisi: `Additional instruction: <instruction>`.
+2. Hanya `region`, sesudah satu baris kosong:
+   - bila acuan busananya setelan: `Wardrobe "<nama setelan>": <deskripsi setelan>` (atau `Wardrobe "<nama setelan>".`
+     bila deskripsinya kosong);
+   - bila `settings.stylePrompt` terisi: baris
+     `Project style rules. Follow every clothing, wardrobe, and modesty rule below. Ignore set, location, lighting, and camera directions in them for this edit:`
+     lalu isi `stylePrompt`.
+
+## 5. Job tandai (`panel.job`)
+
+Job tandai memakai `panel.job` dan antrean Codex yang sama dengan gambar panel dan desain ulang setelan (satu proses
+Codex untuk semua proyek, urut masuk). Satu panel satu job aktif: Generate dan Tandai tidak bisa bersamaan di panel
+yang sama.
+
+```json
+{
+  "engine": "codex", "kind": "mark", "status": "queued",
+  "queuedAt": "2026-11-26T04:00:00.000Z",
+  "model": "codex", "modelName": "Codex", "taskType": "mark",
+  "parameters": { "aspectRatio": "1:1" },
+  "fromImageId": "img_35f4c9e0a15d",
+  "marks": [
+    { "id": "mk_0a1b2c3d4e5f", "box": { "x": 385, "y": 0, "side": 300 }, "crop": { "x": 340, "y": 0, "side": 390 },
+      "assetId": "as_b0a0c5dd35df", "assetName": "Fara", "scope": "face", "instruction": "", "outfitId": null,
+      "prompt": "Edit attachment 1. ...",
+      "attachments": [ { "role": "identity", "kind": "face", "imageId": "ai_1e77d817073f", "file": "ai_1e77d817073f.png", "text": "Identity reference ..." } ] }
+  ],
+  "planSha": "…"
+}
+```
+
+- `kind: "mark"` membedakannya dari job Generate (yang tidak punya `kind`). `engine: "codex"` membuat teks status dan
+  tombol "Hentikan Codex" yang ada tetap berlaku.
+- `status`: `queued`, `running` (ditambah `startedAt`), `failed` (ditambah `stage`, `error`, `errorCode`). Job yang
+  selesai atau dibatalkan menjadi `null`.
+- `marks[i].attachments` hanya acuan dari folder aset; potongan dibuat saat job berjalan.
+- Selesai: versi baru masuk `panel.images`, `panel.job` jadi `null`, `panel.activeImageId` tidak berubah.
+- Job `failed` tidak menahan kirim berikutnya; kirim baru menggantinya.
+
+Galat job (`status: "failed"`), tidak ada versi baru dan gambar aktif tidak berubah:
+
+| `errorCode` | `stage` | Kapan |
+|---|---|---|
+| `not-installed`, `not-logged-in`, `usage-limit`, `timeout`, `no-image`, `failed` | `codex` | Galat Codex yang sudah ada; pesan Codex dikutip di `error` |
+| `interrupted` | `codex` | Aplikasi ditutup saat job berjalan. Pesannya menyebut Tandai |
+| `source-missing` | `mark` | Gambar asal dihapus saat job antre atau berjalan |
+| `bad-source` | `mark` | Gambar asal tidak bisa dibaca lagi sebagai PNG yang didukung |
+| `not-png` | `mark` | Hasil Codex bukan PNG. Berkasnya disimpan ke `trash/` |
+| `bad-result` | `mark` | Hasil Codex PNG tapi tidak bisa dibaca (16-bit, berpalet, rusak). Disimpan ke `trash/` |
+| `not-square` | `mark` | Hasil Codex tidak persegi (di luar `squareTolerance`). Disimpan ke `trash/` |
+
+Batal: `POST panels/<pid>/cancel`. Antre: job dibuang. Berjalan: proses Codex dihentikan, job jadi `null`, tidak ada
+berkas yang tertinggal di folder proyek. Job antre yang tertinggal saat aplikasi ditutup dibuang saat aplikasi mulai
+(perilaku yang ada untuk semua job antre).
+
+Log satu baris per job dengan `ms` dan `threadId` (pola `execCodex`). Batas waktu `CODEX_TIMEOUT_MS` (5 menit).
+
+## 6. Rekaman versi hasil tandai
+
+Versi baru adalah rekaman gambar panel biasa dengan field tambahan `mark`:
+
+```json
+{
+  "id": "img_aaaaaaaaaaaa", "file": "img_aaaaaaaaaaaa.png", "bytes": 2400000,
+  "model": "codex", "modelName": "Codex", "taskType": "mark",
+  "parameters": { "aspectRatio": "16:9" }, "prompt": "<prompt gambar asal>",
+  "assetIds": ["..."], "outfitIds": { "...": "..." },
+  "referenceNodeIds": [], "canvasId": null, "nodeId": null, "taskId": null,
+  "createdAt": "2026-11-26T04:02:00.000Z",
+  "cost": { "quota": "codex", "estimate": null, "actual": null },
+  "mark": {
+    "fromImageId": "img_35f4c9e0a15d",
+    "decision": null, "decidedAt": null,
+    "marks": [
+      { "id": "mk_0a1b2c3d4e5f",
+        "box": { "x": 385, "y": 0, "side": 300 }, "crop": { "x": 340, "y": 0, "side": 390 }, "feather": 21,
+        "assetId": "as_b0a0c5dd35df", "assetName": "Fara", "scope": "face", "instruction": "", "outfitId": null,
+        "prompt": "Edit attachment 1. ...",
+        "references": [ { "role": "identity", "kind": "face", "imageId": "ai_1e77d817073f", "file": "ai_1e77d817073f.png" } ],
+        "cropFile": "mk_0a1b2c3d4e5f-potongan.png", "resultFile": "mk_0a1b2c3d4e5f-hasil.png",
+        "resultSize": { "width": 1254, "height": 1254 },
+        "seam": { "mean": 3.2, "max": 41 },
+        "ms": 95000, "threadId": "0199…" }
+    ]
+  }
+}
+```
+
+- `parameters`, `prompt`, `assetIds`, `outfitIds` disalin dari gambar asal. `canvasId`, `nodeId`, `taskId` selalu
+  `null` walau gambar asalnya buatan Topview dan punya node. `cost.quota` selalu `codex`.
+- **Belum diputuskan:** `mark.decision === null`. `"used"` berarti Ay memilih memakai versi itu (lewat rute `decision`
+  atau dengan mengaktifkannya lewat `PATCH panels/<pid>`, juga bila sebelumnya `"kept"`), `"kept"` berarti Ay memilih
+  tetap memakai versi lama. `decidedAt` waktu ISO keputusan terakhir. Mengaktifkan versi lain sesudahnya tidak
+  mengubah `decision`: field ini mencatat jawaban Ay atas versi itu, bukan gambar mana yang sedang aktif
+  (`panel.activeImageId`).
+- Gambar tanpa `mark` bukan hasil tandai. `mark.fromImageId` bisa menunjuk gambar yang sudah dihapus; layar memeriksa
+  keberadaannya di `panel.images`.
+- `mark.marks[i].references` acuan yang dikirim, urut lampiran, tanpa potongan. Berkasnya bisa sudah tidak ada bila
+  aset dihapus kemudian.
+- Berkas versi baru PNG dengan lebar, tinggi, dan jumlah saluran yang sama dengan gambar asal, ditulis tanpa chunk
+  tambahan gambar asal (`caBX`, `cHRM`, dan sejenisnya tidak disalin: kredensial konten terikat pada isi lama). Hasil
+  Codex asli tetap utuh di `marks/`.
+- Versi lama: berkasnya tidak dibuka untuk ditulis dan rekamannya tidak disentuh.
+
+Berkas per proyek:
+
+| Tempat | Isi |
+|---|---|
+| `images/img_<id>.png` | versi baru, dilayani `/images/<id proyek>/<berkas>` |
+| `marks/mk_<id>-potongan.png` | potongan yang dikirim |
+| `marks/mk_<id>-hasil.png` | hasil Codex apa adanya |
+| `trash/mk_<id>-hasil-ditolak.<ext>` | hasil Codex yang tidak bisa ditempel |
+
+Folder `marks/` dibuat saat pertama kali dibutuhkan.
+
+## 7. Hapus
+
+- `DELETE panels/<pid>/images/<iid>` pada versi hasil tandai: berkas versi, `cropFile`, dan `resultFile` pindah ke
+  `trash/`. Aturan gambar aktif yang ada tetap (bila yang dihapus gambar aktif, versi terakhir jadi aktif).
+- Hapus panel dan hapus scene memindahkan juga berkas `marks/` milik gambar-gambarnya.
+- Menghapus gambar asal sesudah versi hasil jadi: versi hasil tetap ada, `mark.fromImageId` menunjuk id yang sudah
+  tidak ada.
+- Menghapus gambar asal saat job antre atau berjalan: job gagal `source-missing`, server tetap jalan.
+
+## 8. Tolok ukur dan cara membuktikannya
+
+1. Di luar kotak 0 piksel berbeda: `test/tandai-gambar.test.mjs` (gambar sintetis) dan `test/tandai-api.test.mjs`
+   (alur lengkap, membaca kedua PNG).
+2. Versi lama tidak berubah: sha256 berkas dan rekaman dibandingkan di `test/tandai-api.test.mjs`.
+3. Tanpa konfirmasi tidak ada proses Codex, lampiran tidak lebih dari 5: hitungan panggilan `test/fake-codex.mjs`.
+4. Data berbentuk data Ay (skema 9) dimuat tanpa ditulis ulang selama Tandai belum dipakai.
+5. Uji asli oleh Ay dari tombol di aplikasi: BELUM TERVERIFIKASI.
+
+## 9. Belum di paket ini
+
+- TD4: keterangan frame versi lama dan tombol "Pakai gambar aktif" di pemilih frame klip.
+- TD8: beberapa tanda per kirim.
+- Titik masuk Tandai dari Galeri dan dari dialog Gambar, build, dan pasang ke aplikasi Ay.
+- Model Topview untuk tandai, kotak tidak persegi, tanda tanpa karakter.
+
+## 10. needs-verification
+
+- `codex exec --image` dari aplikasi untuk mengedit potongan belum pernah dijalankan dengan Codex asli. Yang terbukti
+  baru lewat tab worker Codex (uji 26 Nov dan U1), dengan instruksi berbahasa Indonesia yang ditulis tangan.
+- Kalimat letak kotak dalam persen, terjemahan Inggris teks edit, dan seluruh teks cakupan `region` belum pernah diuji
+  lewat Codex.
+- `seamWarnMean` belum ditetapkan. `squareTolerance` 2% masih usulan rencana.
+- Angka `seam` server dihitung per saluran warna, sedangkan U1 mengukur selisih abu-abu dengan ImageMagick, jadi
+  keduanya tidak bisa dibandingkan angka demi angka.
+- Mutu skala (penyaring Catmull-Rom tulis sendiri, U1 memakai Lanczos ImageMagick) dinilai mata oleh Ay. Pada lima
+  kasus U1, angka `seam` server dan ukuran UKURAN.tsv berdekatan (misalnya kasus besar 5,62 / 156 terhadap 5,7 / 161).
+- Belum diuji di U1: wajah profil 90 derajat, kotak menempel tepi kiri atau bawah (di server keduanya hanya diuji
+  pada gambar sintetis).
+- Waktu satu tanda lewat aplikasi dengan Codex asli belum diukur. Bagian server (baca, potong, skala, tempel, tulis)
+  sekitar 1,5 sampai 1,8 detik pada gambar 1672 x 941 dan berjalan sinkron: selama itu server tidak menjawab
+  permintaan lain (diukur 26 Nov dengan Codex tiruan).
+- Hasil Codex yang tidak persegi (misalnya lanskap) ditolak, tidak dipotong tengah.
+
+## 11. Status bangun
+
+| Bagian | Status (26 Nov 2026, cabang `jalur/tandai`, belum di-commit) |
+|---|---|
+| Kontrak ini (TD0) | ditulis sebelum kode, lalu disesuaikan dengan angka U1 dan temuan tes (baris 5, 6b, 8 tabel perubahan) |
+| Olah gambar (TD1) | dibangun: `server/png.mjs`, `server/mark-image.mjs`; tes `test/tandai-gambar.test.mjs` |
+| Options, preview (TD2) | dibangun: `server/mark.mjs`, `server/mark-routes.mjs`; tes `test/tandai-rencana.test.mjs` |
+| Kirim, antrean, simpan, keputusan, hapus, `/mark-files/` (TD3) | dibangun: `server/codex-image.mjs`, `server/store.mjs`, `server/index.mjs`; tes `test/tandai-api.test.mjs` |
+| Tulis instruksi dengan Claude (TD6, bagian server) | dibangun: `server/mark.mjs` (`markTextRequest`), `server/claude-content.mjs`, `server/claude-jobs.mjs`, `server/claude-routes.mjs`; tes `test/tandai-claude.test.mjs`. Tombolnya bagian TD5 |
+| Tampilan (TD5) dan tombol tulis dengan Claude (TD6) | disalin dari jalur `tandai-ui` ke worktree ini dan dicocokkan (bagian "Perubahan saat integrasi tampilan"): `public/js/tandai.js`, `public/js/tandai-view.js`, `public/css/tandai.css`, dan tujuh berkas `public/` yang diubah; tes `test/tandai-ui.test.mjs` |
+| Integrasi (TD7, tanpa build dan tanpa pasang) | alur di browser dengan server ini, salinan data Ay, Codex tiruan, dan Claude tiruan sudah dijalankan. Gabung ke `jalur/tauri`, build, dan pasang belum |
+| Uji dengan Codex asli dan Claude asli | belum (dilakukan Ay dari tombol di aplikasi) |
+| e2e | belum dijalankan |
+
+Bukti dan keluaran tes: `~/.agents/evidence/2026-11-26-tia-tandai-server.md` (server) dan
+`~/.agents/evidence/2026-11-26-tia-tandai-ui.md` (tampilan dan integrasi).

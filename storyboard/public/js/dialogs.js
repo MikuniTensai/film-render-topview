@@ -20,6 +20,7 @@ import { VideoGenerateDialog } from './video-view.js';
 import { AddAssetDialog, AssetGalleryDialog, FaceCropDialog, GenerateAssets, MakeAssetDialog, PickAssetsDialog, makeAsset } from './aset-view.js';
 import { CostFact, CreditNotice } from './biaya-view.js';
 import { OutfitGalleryDialog, RedesignDialog } from './busana-view.js';
+import { MarkCompareDialog } from './tandai-view.js';
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -292,6 +293,7 @@ export function DialogHost() {
     return html`<${RedesignDialog} key=${dialog.outfitId} assetId=${dialog.assetId} outfitId=${dialog.outfitId} baseImageId=${dialog.baseImageId} />`;
   }
   if (dialog.type === 'outfit-gallery') return html`<${OutfitGalleryDialog} key=${dialog.outfitId} assetId=${dialog.assetId} outfitId=${dialog.outfitId} />`;
+  if (dialog.type === 'mark-compare') return html`<${MarkCompareDialog} key=${dialog.imageId} panelId=${dialog.panelId} imageId=${dialog.imageId} />`;
   if (dialog.type === 'confirm') {
     return html`<${ConfirmDialog}
       key=${dialog.title}

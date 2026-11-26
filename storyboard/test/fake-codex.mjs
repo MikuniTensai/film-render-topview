@@ -4,15 +4,23 @@
 //                     home: PNG hanya di $CODEX_HOME/generated_images/<thread_id>/ (cadangan pencarian)
 //                     slow: tunggu FAKE_CODEX_DELAY_MS (bawaan 5000) lalu seperti success
 //                     usage-limit, no-image, unauthorized
+//   FAKE_CODEX_RESULT berkas yang isinya dijadikan hasil (bawaan PNG 1 x 1); tes Tandai butuh hasil berukuran nyata
 //   FAKE_CODEX_AUTH   "logged-out": `login status` menjawab belum login
-//   FAKE_CODEX_LOG    berkas tempat mencatat { argv, stdin, cwd, pid } per panggilan exec
+//   FAKE_CODEX_LOG    berkas tempat mencatat { argv, images, sizes, stdin, cwd, pid } per panggilan exec
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const argv = process.argv.slice(2);
 const env = process.env;
+const PNG = env.FAKE_CODEX_RESULT
+  ? fs.readFileSync(env.FAKE_CODEX_RESULT)
+  : Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+// Lebar dan tinggi lampiran PNG dari kepala berkasnya; null untuk berkas lain.
+const pngSize = (file) => {
+  const bytes = fs.readFileSync(file);
+  return bytes.length > 24 && bytes.readUInt32BE(0) === 0x89504e47 ? [bytes.readUInt32BE(16), bytes.readUInt32BE(20)] : null;
+};
 
 if (argv[0] === 'login' && argv[1] === 'status') {
   if (env.FAKE_CODEX_AUTH === 'logged-out') {
@@ -35,7 +43,7 @@ const images = argv.flatMap((arg, index) => (arg === '--image' ? [argv[index + 1
 const stdin = fs.readFileSync(0, 'utf8');
 const threadId = `0199aaaa-bbbb-7ccc-8ddd-${String(process.pid).padStart(12, '0')}`;
 if (env.FAKE_CODEX_LOG) {
-  fs.appendFileSync(env.FAKE_CODEX_LOG, `${JSON.stringify({ argv, images, stdin, cwd: process.cwd(), pid: process.pid })}\n`);
+  fs.appendFileSync(env.FAKE_CODEX_LOG, `${JSON.stringify({ argv, images, sizes: images.map(pngSize), stdin, cwd: process.cwd(), pid: process.pid })}\n`);
 }
 const event = (item) => process.stdout.write(`${JSON.stringify(item)}\n`);
 const lastMessage = (text) => fs.writeFileSync(value('--output-last-message'), text);

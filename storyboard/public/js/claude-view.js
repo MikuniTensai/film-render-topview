@@ -59,12 +59,13 @@ function sceneName(sceneId) {
 
 // ---------- Galat ----------
 
-const TAIL = {
+export const TAIL = {
   survey: 'Jawaban survei tetap ada dan kamu bisa lanjut mengisi sendiri.',
   scene: 'Isian scene tidak berubah.',
   asset: 'Deskripsi aset tidak berubah.',
   busana: 'Isian busana tidak berubah.',
   lirik: 'Lirik tidak berubah.',
+  tandai: 'Instruksi tidak berubah.',
 };
 
 export function errorTitle(error, timeoutMs = 180000) {

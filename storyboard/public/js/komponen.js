@@ -19,6 +19,7 @@ import { Elapsed, cssAspect, pad2 } from './ui.js';
 import { Icon } from './icons.js';
 import { ClaudeStart, ClaudeStatus } from './claude-view.js';
 import { filterGroups, groupModels, matchesText } from './model-groups.js';
+import { isMarkJob, markFailure } from './tandai.js';
 
 /**
  * Pemilih model gambar atau video: kotak cari dengan daftar (pola ARIA combobox + listbox), bukan <select>,
@@ -379,12 +380,13 @@ const FAILED_STAGE = {
 
 /**
  * Bingkai satu panel. `image` bawaan gambar aktif; `onOpen` membuat gambar bisa diklik (Scene membuka dialog
- * Gambar, Galeri tidak memberi onOpen karena aksinya ada di pulau gambar).
+ * Gambar, Galeri tidak memberi onOpen karena aksinya ada di pulau gambar). `cover` menggantikan status job di atas
+ * gambar: selama job tandai, tab Scene menaruh kotak tandanya di sini dan statusnya ada di bawah deretan versi.
  */
-export function Frame({ scene, panel, ratio, image = activeImage(panel), onOpen }) {
+export function Frame({ scene, panel, ratio, image = activeImage(panel), onOpen, cover = null }) {
   // Disimpan per alamat berkas supaya ganti versi di panel yang sama tidak mewarisi tanda gagal.
   const [brokenSrc, setBrokenSrc] = useState(null);
-  const job = panel.job && panel.job.status !== 'failed' ? panel.job : null;
+  const job = !cover && panel.job && panel.job.status !== 'failed' ? panel.job : null;
   const src = image ? imageUrl(image) : null;
   const alt = `Gambar panel ${panel.title || 'tanpa judul'}, scene ${scene.title || 'tanpa judul'}`;
   const picture =
@@ -412,6 +414,7 @@ export function Frame({ scene, panel, ratio, image = activeImage(panel), onOpen 
     <div class=${image ? 'frame' : 'frame frame-empty'} style=${{ aspectRatio: cssAspect(ratio) }}>
       ${image && onOpen ? html`<button type="button" class="frame-open" onClick=${onOpen}>${picture}</button>` : null}
       ${image && !onOpen ? picture : null}
+      ${cover}
       ${status ? html`<div class=${image ? 'frame-overlay' : ''}>${status}</div>` : null}
       ${!image && !status
         ? html`
@@ -426,11 +429,24 @@ export function Frame({ scene, panel, ratio, image = activeImage(panel), onOpen 
   `;
 }
 
+/** Job tandai yang gagal (kontrak-tandai.md bagian 5). `inCard`: di kartu tanda, tombol Buat ulang ada di bawahnya. */
+export function MarkFailure({ job, inCard = false }) {
+  const failure = markFailure(job);
+  return html`
+    <div class="message message-error" role="alert">
+      <p class="message-title">${failure.title}</p>
+      <p>${job.error}</p>
+      <p class="job-hint">${failure.hint}${inCard && failure.retry ? ' Tekan Buat ulang di bawah untuk mencoba lagi.' : ''}</p>
+    </div>
+  `;
+}
+
 // Kegagalan ditampilkan di bawah bingkai, bukan di dalamnya: pesan dari Topview
 // bisa panjang dan bingkai 16:9 di layar HP terlalu pendek untuk memuatnya.
 export function JobError({ panel }) {
   const job = panel.job;
   if (!job || job.status !== 'failed') return null;
+  if (isMarkJob(job)) return html`<${MarkFailure} job=${job} />`;
   // Pesanan yang sudah diterima Topview bisa dilanjutkan tanpa membayar lagi.
   // Memesan gambar baru tetap lewat satu tombol Generate di samping, bukan dari sini.
   const resumable = job.nodeId && ['poll', 'download'].includes(job.stage);

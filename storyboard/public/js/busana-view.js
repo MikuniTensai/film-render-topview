@@ -30,7 +30,7 @@ import {
 } from './store.js';
 import { Dialog, Elapsed, pad2 } from './ui.js';
 import { Icon } from './icons.js';
-import { ClaudeError, RunBox } from './claude-view.js';
+import { ClaudeError, RunBox, TAIL } from './claude-view.js';
 import { GalleryPicker, RefLine, errorFromApi, uploadError } from './aset-view.js';
 import {
   CODEX_REFERENCE_MAX,
@@ -101,8 +101,9 @@ function PanelLinks({ list }) {
 /**
  * Tombol tulis satu isian dengan Claude. Hasilnya draf yang ditinjau dulu; "Pakai" hanya mengisi isian, yang
  * menyimpan tetap tombol Simpan atau Buat. `request()`: badan POST claude/outfit-text saat tombol ditekan.
+ * Tandai memakainya dengan `startJob` (POST claude/mark-text) dan `context` "tandai".
  */
-export function ClaudeFill({ what, request, onUse, savedBy, disabled = false }) {
+export function ClaudeFill({ what, request, onUse, savedBy, disabled = false, startJob = startOutfitTextJob, context = 'busana' }) {
   const { claudeJobs } = useStore();
   const [jobId, setJobId] = useState(null);
   const [problem, setProblem] = useState(null);
@@ -122,7 +123,7 @@ export function ClaudeFill({ what, request, onUse, savedBy, disabled = false }) 
   const start = () =>
     act(async () => {
       if (jobId) markJobSeen(jobId);
-      setJobId((await startOutfitTextJob(request())).id);
+      setJobId((await startJob(request())).id);
     });
   const close = () => {
     markJobSeen(jobId);
@@ -174,8 +175,8 @@ export function ClaudeFill({ what, request, onUse, savedBy, disabled = false }) 
     return html`
       <div class="claude-fill">
         ${job.status === 'cancelled'
-          ? html`<p class="message" role="status">Penulisan dibatalkan. Isian busana tidak berubah.</p><div class="button-row">${closeButton}</div>`
-          : html`<${ClaudeError} error=${job.error} context="busana" timeoutMs=${job.timeoutMs} onRetry=${start}>${closeButton}<//>`}
+          ? html`<p class="message" role="status">Penulisan dibatalkan. ${TAIL[context]}</p><div class="button-row">${closeButton}</div>`
+          : html`<${ClaudeError} error=${job.error} context=${context} timeoutMs=${job.timeoutMs} onRetry=${start}>${closeButton}<//>`}
       </div>
     `;
   }

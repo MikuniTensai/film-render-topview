@@ -11,6 +11,7 @@ import { assetImageFile, handleAssetApi, isUploadRequest } from './asset-routes.
 import { handleVideoApi, serveVideo } from './video-routes.mjs';
 import { resumeRunningClips } from './video.mjs';
 import { handleMusicApi, isMusicUpload, serveMusicFile } from './music-routes.mjs';
+import { handleMarkApi, markFile } from './mark-routes.mjs';
 
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([ORIGIN, `http://127.0.0.1:${PORT}`]);
@@ -241,6 +242,7 @@ async function handleApi(req, res, url) {
   if ((await handleAssetApi({ method, parts, body, req, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
   if ((await handleVideoApi({ method, parts, body, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
   if ((await handleMusicApi({ method, parts, body, req, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
+  if ((await handleMarkApi({ method, parts, body, url, send: (status, data) => sendJson(res, status, data) })) !== null) return;
 
   // --- daftar proyek ---
   if (route === 'GET /projects') {
@@ -359,6 +361,15 @@ async function handleRequest(req, res) {
     }
     if (pathname.startsWith('/asset-images/')) {
       const file = assetImageFile(pathname);
+      if (!file) {
+        sendJson(res, 400, { error: 'Path tidak valid.' });
+        return;
+      }
+      sendFile(res, file, 'max-age=31536000, immutable');
+      return;
+    }
+    if (pathname.startsWith('/mark-files/')) {
+      const file = markFile(pathname);
       if (!file) {
         sendJson(res, 400, { error: 'Path tidak valid.' });
         return;

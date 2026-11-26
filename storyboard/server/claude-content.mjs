@@ -1,6 +1,7 @@
 // Schema keluaran, validasi jawaban survei, dan teks prompt untuk Claude.
 // Kontrak: docs/kontrak-claude.md bagian 4.2, 4.4, dan 6.
 import { ALL_SINGERS } from './lyrics.mjs';
+import { MARK_LIMITS } from './mark-image.mjs';
 import {
   ASSET_KINDS,
   ASSET_LIMITS,
@@ -380,6 +381,44 @@ export function outfitTextPrompt(project, asset, outfit, { field, draft }) {
       ...(others.length ? others : ['(tidak ada)']),
       'Konsep scene:',
       ...(scenes.length ? scenes : ['(belum ada)']),
+    ]),
+  ].join('\n');
+}
+
+// ---------- Instruksi tambahan Tandai (docs/kontrak-tandai.md bagian 3.6) ----------
+// Draf untuk isian "Instruksi tambahan" sebuah tanda. Tidak disimpan di server; Ay yang menekan kirim.
+// Claude tidak melihat gambarnya, jadi bahannya teks saja: tanpa gambar, nama berkas, atau path berkas.
+
+export const MARK_TEXT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['text'],
+  properties: { text: text(MARK_LIMITS.instructionMax, 1) },
+};
+
+const MARK_SCOPE_TEXT = { face: 'wajah saja', region: 'wajah dan busana di dalam kotak tanda' };
+
+/** `asset`: Karakter sasaran tanda. `outfit`: setelan acuan busana untuk cakupan `region`, atau null. `draft`: catatan Ay. */
+export function markTextPrompt(project, asset, { scope, draft, outfit }) {
+  const wardrobe = outfit ? `${outfit.name}: ${orEmpty(outfit.description)}` : '(tidak ada setelan bernama, busana mengikuti gambar acuan karakter)';
+  return [
+    `Tulis text: instruksi tambahan untuk satu kali edit gambar yang membuat ulang bagian bertanda di sebuah gambar panel, bahasa Inggris, maksimal ${MARK_LIMITS.instructionMax} karakter.`,
+    '- Instruksi dasar edit itu sudah meminta wajah karakter sasaran disamakan dengan foto acuannya dan semua hal lain dipertahankan. Jangan mengulanginya; tulis hanya hal khusus yang perlu diperhatikan, satu sampai tiga kalimat.',
+    '- Bila catatan pengguna terisi, ubah catatan itu menjadi instruksi yang jelas tanpa menambah permintaan baru. Bila kosong, tulis ciri karakter sasaran yang paling perlu tepat, hanya dari bahan.',
+    '- Ikuti cakupan: pada "wajah saja" jangan meminta perubahan busana, penutup kepala, rambut, atau aksesori; pada "wajah dan busana" busana mengikuti setelan acuan di bahan.',
+    '- Kamu tidak melihat gambarnya. Jangan mengarang isi gambar (pose, latar, benda, orang lain) dan jangan meminta perubahan di luar kotak tanda.',
+    '- Aturan busana di gaya visual proyek (misalnya berkerudung, tertutup, lengan panjang) wajib dipatuhi. Jangan menulis instruksi yang melanggarnya.',
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      'Gaya visual proyek (aturan busananya wajib):',
+      orEmpty(project.settings.stylePrompt),
+      `Karakter sasaran: ${asset.name}`,
+      `Deskripsi karakter: ${orEmpty(asset.description)}`,
+      `Cakupan: ${MARK_SCOPE_TEXT[scope]}`,
+      ...(scope === 'region' ? [`Setelan acuan: ${wardrobe}`] : []),
+      'Catatan pengguna:',
+      orEmpty(draft),
     ]),
   ].join('\n');
 }

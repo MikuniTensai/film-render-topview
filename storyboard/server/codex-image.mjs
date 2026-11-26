@@ -5,8 +5,10 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CODEX_TIMEOUT_MS, assetsDir, imagesDir } from './config.mjs';
+import { CODEX_TIMEOUT_MS, assetsDir, imagesDir, marksDir, trashDir } from './config.mjs';
 import { log } from './bus.mjs';
+import { PngError, decodePng, encodePng } from './png.mjs';
+import { MarkImageError, boxProblem, cropForCodex, featherFor, pasteMark } from './mark-image.mjs';
 import {
   ConflictError,
   InputError,
@@ -110,6 +112,11 @@ const PURPOSE = {
     head: 'Create exactly one image with the image_gen tool: a full-body character turnaround sheet that fixes one wardrobe for a music video character.',
     keep: 'Keep the face, hair and body of the person from the identity and face references. Take clothing only from the wardrobe references.',
   },
+  // Tandai (docs/kontrak-tandai.md bagian 4.2): lampiran pertama potongan yang diedit, sisanya acuan.
+  mark: {
+    head: 'Edit exactly one image with the image_gen tool: redo one marked part of a music video still.',
+    keep: 'Attachment 1 is the image to edit. Every other attachment is a reference only: do not copy its pose, framing, background, or lighting.',
+  },
 };
 
 /** Teks yang dikirim ke Codex lewat stdin. `target` path hasil yang diminta. */
@@ -137,7 +144,7 @@ export function codexInstruction({ prompt, attachments, aspectRatio, target, pur
   return lines.join('\n');
 }
 
-const statusProblem = (status) => {
+export const statusProblem = (status) => {
   if (status.state === 'ready') return null;
   if (status.state === 'not-installed') return `${codexError('not-installed').message} Pasang Codex CLI, atau pilih model Topview.`;
   if (status.state === 'not-logged-in') return codexError('not-logged-in').message;
@@ -269,7 +276,8 @@ function panelLabel(scene, panel) {
   return `${scene.title} / ${panel.title}`;
 }
 
-function failCodex(panelId, job, error) {
+/** `stage`: "codex" untuk galat Codex, "mark" untuk galat potong dan tempel Tandai (kontrak-tandai.md bagian 5). */
+function failCodex(panelId, job, error, stage = 'codex') {
   let found;
   try {
     found = locatePanel(panelId);
@@ -277,21 +285,23 @@ function failCodex(panelId, job, error) {
     return; // panel sudah dihapus
   }
   const current = job || found.panel.job || {};
+  const isMark = current.kind === 'mark';
   if (error.code === 'cancelled') {
     setPanelJob(panelId, null);
-    log('info', `${panelLabel(found.scene, found.panel)}: generate Codex dibatalkan.`, { projectId: found.project.id });
+    log('info', `${panelLabel(found.scene, found.panel)}: ${isMark ? 'tandai' : 'generate Codex'} dibatalkan.`, { projectId: found.project.id });
     return;
   }
   const message = errorText(error);
-  setPanelJob(panelId, { ...current, status: 'failed', stage: 'codex', error: message, errorCode: error.code });
-  log('error', `${panelLabel(found.scene, found.panel)}: gagal (codex). ${message}`, { projectId: found.project.id, detail: { errorCode: error.code } });
+  setPanelJob(panelId, { ...current, status: 'failed', stage, error: message, errorCode: error.code });
+  log('error', `${panelLabel(found.scene, found.panel)}: ${isMark ? 'tandai gagal' : 'gagal'} (${stage}). ${message}`, { projectId: found.project.id, detail: { errorCode: error.code } });
 }
 
 /**
- * Status login, cek berkas acuan, lalu satu `codex exec` di folder sementara baru. Dipakai job panel dan setelan.
+ * Status login, cek berkas acuan, lalu satu `codex exec` di folder sementara baru. Dipakai job panel, setelan, dan
+ * tandai. `edit` ({ bytes, text }): gambar yang diedit, ditulis ke folder job dan dilampirkan pertama.
  * Hasil berbentuk runCodexImage; galat sebelum exec juga `{ ok: false, error }`.
  */
-async function execCodex(projectId, job, signal, { purpose, label, dialog }) {
+async function execCodex(projectId, job, signal, { purpose, label, dialog, edit = null }) {
   const status = await getCodexStatus();
   if (status.state !== 'ready') {
     const code = status.state === 'not-installed' ? 'not-installed' : status.state === 'not-logged-in' ? 'not-logged-in' : 'failed';
@@ -303,13 +313,23 @@ async function execCodex(projectId, job, signal, { purpose, label, dialog }) {
 
   // Folder kosong baru per job: Codex hanya boleh menulis di sini, bukan di folder data proyek.
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-'));
+  // Gambar yang diedit di folder tersendiri, bukan di folder job: pencari hasil mengambil gambar terbaru di folder
+  // job, jadi masukan di sana akan terbaca sebagai hasil saat Codex selesai tanpa gambar. Juga bukan di folder
+  // proyek, supaya job yang batal tidak meninggalkan berkas.
+  const editDir = edit ? fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-masuk-')) : null;
   let result;
   try {
-    const prompt = codexInstruction({ prompt: job.prompt, attachments: job.attachments, aspectRatio: job.parameters.aspectRatio, target: path.join(jobDir, RESULT_NAME), purpose });
+    const attachments = edit ? [{ text: edit.text }, ...job.attachments] : job.attachments;
+    if (edit) {
+      fs.writeFileSync(path.join(editDir, EDIT_NAME), edit.bytes);
+      files.unshift(path.join(editDir, EDIT_NAME));
+    }
+    const prompt = codexInstruction({ prompt: job.prompt, attachments, aspectRatio: job.parameters.aspectRatio, target: path.join(jobDir, RESULT_NAME), purpose });
     result = await runCodexImage({ prompt, images: files, jobDir, signal, timeoutMs: CODEX_TIMEOUT_MS });
   } finally {
     // Hasil sudah dibaca ke memori; folder sementara job dibuang supaya /tmp (RAM) tidak menumpuk PNG.
     await fsp.rm(jobDir, { recursive: true, force: true });
+    if (editDir) await fsp.rm(editDir, { recursive: true, force: true });
   }
   log(result.ok ? 'info' : 'warn', `Codex (${label}): ${result.ok ? `selesai, hasil dari ${result.source}` : result.error.message}`, {
     projectId,
@@ -326,6 +346,7 @@ async function runJob(panelId, signal) {
     return; // panel atau proyeknya dihapus saat antre
   }
   if (found.panel.job?.status !== 'queued') return;
+  if (found.panel.job.kind === 'mark') return runMarkJob(panelId, found, signal);
   const job = { ...found.panel.job, status: 'running', startedAt: new Date().toISOString() };
   setPanelJob(panelId, job);
   const projectId = found.project.id;
@@ -370,9 +391,146 @@ export function failInterruptedCodex(panel) {
     ...panel.job,
     status: 'failed',
     stage: 'codex',
-    error: 'Aplikasi ditutup sebelum Codex selesai. Tekan Generate lagi.',
+    error:
+      panel.job.kind === 'mark'
+        ? 'Aplikasi ditutup sebelum Codex selesai membuat ulang bagian yang ditandai. Buka Tandai lagi, tidak ada versi baru yang tersimpan.'
+        : 'Aplikasi ditutup sebelum Codex selesai. Tekan Generate lagi.',
     errorCode: 'interrupted',
   });
+}
+
+// --- Tandai: buat ulang satu bagian gambar panel (docs/kontrak-tandai.md bagian 5 dan 6) ---
+
+const EDIT_NAME = 'potongan.png';
+export const MARK_CROP_TEXT = 'The image to edit: a square crop of a music video still.';
+const SOURCE_MISSING = 'Gambar asal sudah dihapus, jadi bagian yang ditandai tidak bisa ditempel. Tidak ada versi baru.';
+
+/** Job tandai dari mark.mjs masuk antrean yang sama dengan gambar panel dan desain ulang setelan. */
+export function enqueueMark(projectId, panelId, job) {
+  const { scene, panel } = findPanel(projectId, panelId);
+  // Status login Codex dibaca lewat proses lain (await), jadi dua kiriman bisa sama-sama lolos pratinjau.
+  if (hasActiveJob(panel)) throw new InputError('Panel ini masih membuat gambar. Tunggu sampai selesai, atau batalkan.');
+  setPanelJob(panelId, job);
+  queue.push(panelId);
+  log('info', `${panelLabel(scene, panel)}: tandai masuk antrean Codex. Memakai jatah Codex di PC ini, bukan kredit Topview.`, { projectId });
+  pump();
+}
+
+async function runMarkJob(panelId, found, signal) {
+  const projectId = found.project.id;
+  const job = { ...found.panel.job, status: 'running', startedAt: new Date().toISOString() };
+  setPanelJob(panelId, job);
+  const fail = (code, message) => failCodex(panelId, job, { code, message, detail: null }, 'mark');
+  // Satu tanda per kirim (MARK_LIMITS.marksPerSend). TD8 mengulang langkah di bawah untuk tiap tanda.
+  const [mark] = job.marks;
+  const origin = found.panel.images.find((image) => image.id === job.fromImageId);
+  if (!origin) return fail('source-missing', SOURCE_MISSING);
+  let source;
+  try {
+    source = decodePng(await fsp.readFile(path.join(imagesDir(projectId), origin.file)));
+  } catch (err) {
+    return fail('bad-source', `Gambar asal tidak bisa dibaca lagi. ${err instanceof PngError ? err.message : 'Berkasnya tidak ada di folder proyek.'}`);
+  }
+  if (boxProblem(mark.box, source.width, source.height)) return fail('bad-source', 'Ukuran gambar asal berubah sejak pratinjau. Buka Tandai lagi.');
+  // shortcut: potong, skala, dan tulis PNG berjalan sinkron (sekitar 0,6 detik per langkah pada gambar 1672 x 941,
+  // diukur 26 Nov), jadi server diam selama itu; pindahkan ke worker thread bila terasa di layar.
+  const sent = encodePng(cropForCodex(source, mark.crop));
+  const result = await execCodex(projectId, { ...job, prompt: mark.prompt, attachments: mark.attachments }, signal, {
+    purpose: 'mark',
+    label: 'tandai',
+    dialog: 'Tandai',
+    edit: { bytes: sent, text: MARK_CROP_TEXT },
+  });
+  if (!result.ok) return failCodex(panelId, job, result.error);
+
+  let current;
+  try {
+    current = locatePanel(panelId);
+  } catch {
+    return; // panel dihapus selagi Codex bekerja
+  }
+  // Jatah Codex sudah terpakai, jadi hasil yang tidak bisa ditempel tetap disimpan. Di trash/ ia tidak butuh pemilik.
+  const reject = async (code, message) => {
+    const name = `${mark.id}-hasil-ditolak.${result.extension}`;
+    await fsp.mkdir(trashDir(projectId), { recursive: true });
+    await fsp.writeFile(path.join(trashDir(projectId), name), result.bytes);
+    fail(code, `${message} Hasil Codex disimpan di trash/${name}.`);
+  };
+  if (!current.panel.images.some((image) => image.id === job.fromImageId)) return reject('source-missing', SOURCE_MISSING);
+  if (result.extension !== 'png') return reject('not-png', 'Hasil Codex bukan PNG, jadi tidak ditempel.');
+  let picture;
+  let pasted;
+  try {
+    picture = decodePng(result.bytes);
+    pasted = pasteMark(source, picture, mark.box, mark.crop);
+  } catch (err) {
+    if (err instanceof MarkImageError) return reject(err.code, err.message);
+    if (err instanceof PngError) return reject('bad-result', `Hasil Codex tidak bisa dibaca. ${err.message}`);
+    throw err;
+  }
+
+  const imageId = newId('img');
+  const file = `${imageId}.png`;
+  // Ditulis tanpa chunk tambahan gambar asal: kredensial konten (caBX) terikat pada isi lama.
+  const bytes = encodePng(pasted.image);
+  const cropFile = `${mark.id}-potongan.png`;
+  const resultFile = `${mark.id}-hasil.png`;
+  await fsp.mkdir(marksDir(projectId), { recursive: true });
+  await fsp.writeFile(path.join(marksDir(projectId), cropFile), sent, { flag: 'wx' });
+  await fsp.writeFile(path.join(marksDir(projectId), resultFile), result.bytes, { flag: 'wx' });
+  await fsp.mkdir(imagesDir(projectId), { recursive: true });
+  await fsp.writeFile(path.join(imagesDir(projectId), file), bytes, { flag: 'wx' });
+  const { parameters, prompt, assetIds, outfitIds } = structuredClone(origin);
+  addPanelImage(
+    panelId,
+    {
+      id: imageId,
+      file,
+      bytes: bytes.length,
+      model: CODEX_MODEL,
+      modelName: CODEX_NAME,
+      taskType: job.taskType,
+      parameters,
+      prompt,
+      assetIds,
+      outfitIds,
+      referenceNodeIds: [],
+      // Selalu tanpa node walau gambar asalnya buatan Topview: isinya sudah berbeda dari node itu.
+      canvasId: null,
+      nodeId: null,
+      taskId: null,
+      createdAt: new Date().toISOString(),
+      cost: { quota: 'codex', estimate: null, actual: null },
+      mark: {
+        fromImageId: job.fromImageId,
+        decision: null,
+        decidedAt: null,
+        marks: [
+          {
+            id: mark.id,
+            box: mark.box,
+            crop: mark.crop,
+            feather: featherFor(mark.box.side),
+            assetId: mark.assetId,
+            assetName: mark.assetName,
+            scope: mark.scope,
+            instruction: mark.instruction,
+            outfitId: mark.outfitId,
+            prompt: mark.prompt,
+            references: mark.attachments.map(({ role, kind, imageId: id, file: name }) => ({ role, kind, imageId: id, file: name })),
+            cropFile,
+            resultFile,
+            resultSize: { width: picture.width, height: picture.height },
+            seam: pasted.seam,
+            ms: result.ms,
+            threadId: result.threadId,
+          },
+        ],
+      },
+    },
+    { activate: false },
+  );
+  log('info', `${panelLabel(current.scene, current.panel)}: versi hasil tandai tersimpan (${file}), belum dijadikan gambar aktif. Memakai jatah Codex, bukan kredit.`, { projectId });
 }
 
 // --- Desain ulang busana: lembar turnaround setelan lewat Codex (docs/kontrak-busana.md bagian 6) ---

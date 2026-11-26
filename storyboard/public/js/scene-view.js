@@ -28,6 +28,8 @@ import { PanelAssets, pickAssets } from './aset-view.js';
 import { MentionPrompt } from './mention-view.js';
 import { ClipFields, ClipViewer, DurationSummary, askDeleteClip } from './video-view.js';
 import { CODEX_MODEL, panelModelExtras } from './model-groups.js';
+import { FrameMarks, TandaiEntry, TandaiNote, TandaiView } from './tandai-view.js';
+import { activeMarkJob, markCaption } from './tandai.js';
 
 const PROMPT_LIMIT = 3500;
 const FALLBACK_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4'];
@@ -282,18 +284,21 @@ function PanelViewer({ scene, panel, index, ratio }) {
           panel=${panel}
           ratio=${ratio}
           onOpen=${() => openDialog({ type: 'image', panelId: panel.id, imageId: image.id })}
+          cover=${activeMarkJob(panel) ? html`<${FrameMarks} panel=${panel} image=${image} ratio=${ratio} />` : null}
         />
       </div>
       <${JobError} panel=${panel} />
+      <${TandaiNote} panel=${panel} />
       ${image
         ? html`
             <p class="frame-caption slate numeric">
-              <span>${image.modelName} · ${parametersLabel(image.parameters)}</span>
+              <span>${image.modelName} · ${parametersLabel(image.parameters)}${markCaption(panel, image)}</span>
               <span>${formatTime(image.createdAt)}</span>
             </p>
           `
         : null}
       <${Versions} panel=${panel} />
+      <${TandaiEntry} panel=${panel} />
     </section>
   `;
 }
@@ -397,7 +402,7 @@ function PanelFields({ project, scene, panel, ratio, defaultRatio, ratios, setti
 }
 
 export function SceneView() {
-  const { project, selectedSceneId, selectedPanelId, selectedClipId, topview, review, models, videoModels } = useStore();
+  const { project, selectedSceneId, selectedPanelId, selectedClipId, topview, review, models, videoModels, tandai } = useStore();
   const scenes = project.scenes;
 
   // Layar tinjau draf mengambil zona tengah sampai kolom kanan (mockup layar 9).
@@ -425,6 +430,9 @@ export function SceneView() {
   const ratio = panel?.aspectRatio || settings.aspectRatio;
   const clipIndex = (scene.clips || []).findIndex((item) => item.id === selectedClipId);
   const clip = clipIndex >= 0 ? scene.clips[clipIndex] : null;
+
+  // Mode Tandai mengambil zona tengah sampai kolom kanan, seperti layar tinjau draf (mockup Tandai v1, keputusan visual 1).
+  if (panel && !clip && tandai.open?.panelId === panel.id) return html`<${TandaiView} key=${panel.id} scene=${scene} panel=${panel} />`;
 
   return html`
     <div class="zones scene-zones">

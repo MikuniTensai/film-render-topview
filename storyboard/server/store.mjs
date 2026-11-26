@@ -12,6 +12,7 @@ import {
   PROJECT_ID_PATTERN,
   assetsDir,
   imagesDir,
+  marksDir,
   musicDir,
   projectDir,
   projectFile,
@@ -549,7 +550,7 @@ export async function deleteScene(projectId, sceneId) {
   if (scene.panels.some(hasActiveJob) || scene.clips.some(hasActiveJob)) {
     throw new InputError('Scene ini masih punya gambar atau klip yang sedang dibuat. Tunggu sampai selesai.');
   }
-  for (const panel of scene.panels) await trashImages(project, panel.images);
+  for (const panel of scene.panels) await trashPanelImages(project, panel.images);
   for (const clip of scene.clips) await trashImages(project, clip.videos, videosDir(project.id));
   project.scenes = project.scenes.filter((item) => item.id !== sceneId);
   return structureChanged(project);
@@ -583,8 +584,12 @@ export function updatePanel(projectId, panelId, patch) {
   Object.assign(panel, fields);
   if (assetIds) panel.assetIds = assetIds;
   if ('activeImageId' in patch) {
-    if (!panel.images.some((image) => image.id === patch.activeImageId)) throw new NotFoundError('Gambar');
-    panel.activeImageId = patch.activeImageId;
+    const image = panel.images.find((item) => item.id === patch.activeImageId);
+    if (!image) throw new NotFoundError('Gambar');
+    panel.activeImageId = image.id;
+    // Mengaktifkan versi hasil tandai berarti Ay memilih memakainya, juga bila sebelumnya ia memilih versi lama
+    // (kontrak-tandai.md bagian 6).
+    if (image.mark && image.mark.decision !== 'used') Object.assign(image.mark, { decision: 'used', decidedAt: new Date().toISOString() });
     emitPanel(project, panel);
   }
   save(project);
@@ -594,7 +599,7 @@ export function updatePanel(projectId, panelId, patch) {
 export async function deletePanel(projectId, panelId) {
   const { project, scene, panel } = findPanel(projectId, panelId);
   if (hasActiveJob(panel)) throw new InputError('Panel ini sedang membuat gambar. Tunggu sampai selesai.');
-  await trashImages(project, panel.images);
+  await trashPanelImages(project, panel.images);
   scene.panels = scene.panels.filter((item) => item.id !== panelId);
   return structureChanged(project);
 }
@@ -603,7 +608,7 @@ export async function deleteImage(projectId, panelId, imageId) {
   const { project, panel } = findPanel(projectId, panelId);
   const image = panel.images.find((item) => item.id === imageId);
   if (!image) throw new NotFoundError('Gambar');
-  await trashImages(project, [image]);
+  await trashPanelImages(project, [image]);
   panel.images = panel.images.filter((item) => item.id !== imageId);
   if (panel.activeImageId === imageId) {
     panel.activeImageId = panel.images.length ? panel.images[panel.images.length - 1].id : null;
@@ -629,6 +634,13 @@ async function trashImages(project, images, dir = imagesDir(project.id)) {
   }
 }
 
+// Versi hasil tandai membawa potongan dan hasil Codex di marks/ (kontrak-tandai.md bagian 7); keduanya ikut pindah.
+async function trashPanelImages(project, images) {
+  await trashImages(project, images);
+  const markFiles = images.flatMap((image) => (image.mark?.marks || []).flatMap((item) => [{ file: item.cropFile }, { file: item.resultFile }]));
+  await trashImages(project, markFiles, marksDir(project.id));
+}
+
 // ---------- Mutasi dari antrean generate ----------
 // Hanya bagian panel yang berubah yang dikirim ke klien, supaya teks yang
 // sedang diketik di sana tidak tertimpa.
@@ -651,14 +663,31 @@ export function setPanelJob(panelId, job) {
   return panel;
 }
 
-export function addPanelImage(panelId, image) {
+/** `activate: false` untuk versi hasil tandai: Ay yang memutuskan memakainya (keputusan no. 43). */
+export function addPanelImage(panelId, image, { activate = true } = {}) {
   const { project, panel } = locatePanel(panelId);
   panel.images.push(image);
-  panel.activeImageId = image.id;
+  if (activate) panel.activeImageId = image.id;
   panel.job = null;
   save(project);
   emitPanel(project, panel);
   emit('projects', null);
+  return panel;
+}
+
+const MARK_DECISIONS = ['used', 'kept'];
+
+/** Keputusan Ay atas versi hasil tandai (kontrak-tandai.md bagian 3.4). "used" sekaligus mengaktifkan versi itu. */
+export function decideMark(projectId, panelId, imageId, decision) {
+  const { project, panel } = findPanel(projectId, panelId);
+  const image = panel.images.find((item) => item.id === imageId);
+  if (!image) throw new NotFoundError('Gambar');
+  if (!image.mark) throw new InputError('Gambar ini bukan hasil tandai.');
+  if (!MARK_DECISIONS.includes(decision)) throw new InputError('Keputusan harus "used" atau "kept".');
+  Object.assign(image.mark, { decision, decidedAt: new Date().toISOString() });
+  if (decision === 'used') panel.activeImageId = image.id;
+  save(project);
+  emitPanel(project, panel);
   return panel;
 }
 

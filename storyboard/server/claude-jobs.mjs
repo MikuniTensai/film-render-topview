@@ -9,7 +9,9 @@ import { claudeError, getStatus, runClaude } from './claude-runner.mjs';
 import { SURVEY_KINDS, SURVEY_SCHEMAS, SYSTEM_PROMPT, checkAnswers, checkSceneRequest, checkSurveyKind, sceneSchema, scenePrompt, surveyPrompt } from './claude-content.mjs';
 import { ASSET_DESCRIPTION_SCHEMA, ASSET_PROPOSAL_SCHEMA, assetDescriptionPrompt, assetProposalPrompt, checkAssetInstruction } from './claude-content.mjs';
 import { checkOutfitTextRequest, outfitTextPrompt, outfitTextSchema } from './claude-content.mjs';
+import { MARK_TEXT_SCHEMA, markTextPrompt } from './claude-content.mjs';
 import { musicLyricsPrompt, musicLyricsSchema } from './claude-content.mjs';
+import { markTextRequest } from './mark.mjs';
 import { sectionsFromClaude } from './lyrics.mjs';
 
 const KEEP_FINISHED = 20;
@@ -260,11 +262,30 @@ export function startAssetDescription(projectId, body) {
   return snapshot(job);
 }
 
-// ---------- Teks Busana (keputusan Ay no. 38 butir 2) ----------
+// ---------- Draf satu isian teks (Busana dan Tandai) ----------
+
+/** Satu panggilan Claude yang hasilnya satu teks di `job.result.text`. Tidak ada yang disimpan di proyek. */
+function launchText(job, schema, prompt) {
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema,
+      systemPrompt: SYSTEM_PROMPT,
+      prompt,
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId: job.projectId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    job.result = { text: result.output.text.trim() };
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
 
 /**
- * Draf satu isian setelan (nama, deskripsi busana, instruksi desain ulang). Hasil hanya di `job.result.text`:
- * tidak ada yang tersimpan sampai Ay menyimpan isiannya. `outfitId` kosong = setelan yang sedang dibuat.
+ * Teks Busana (keputusan Ay no. 38 butir 2): draf satu isian setelan (nama, deskripsi busana, instruksi desain
+ * ulang). Tidak ada yang tersimpan sampai Ay menyimpan isiannya. `outfitId` kosong = setelan yang sedang dibuat.
  */
 export function startOutfitText(projectId, body) {
   const { project, asset } = store.findAsset(projectId, body.assetId);
@@ -274,21 +295,19 @@ export function startOutfitText(projectId, body) {
   const prompt = outfitTextPrompt(project, asset, outfit, request);
   const job = createJob('outfit-text', { projectId });
   Object.assign(job, { assetId: asset.id, outfitId: outfit?.id ?? null, field: request.field });
-  launch(job, async () => {
-    const check = await preflight();
-    if (check.error) return finish(job, 'failed', check.error);
-    const result = await runClaude({
-      schema: outfitTextSchema(request.field),
-      systemPrompt: SYSTEM_PROMPT,
-      prompt,
-      signal: job.controller.signal,
-      meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
-    });
-    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
-    job.result = { text: result.output.text.trim() };
-    finish(job, 'done');
-  });
-  return snapshot(job);
+  return launchText(job, outfitTextSchema(request.field), prompt);
+}
+
+/**
+ * Instruksi tambahan Tandai (docs/kontrak-tandai.md bagian 3.6): draf untuk isian instruksi sebuah tanda. Claude tidak
+ * diberi gambar; layar menaruh hasilnya di isian dan Ay yang menekan kirim.
+ */
+export function startMarkText(projectId, body) {
+  const request = markTextRequest(projectId, body);
+  const prompt = markTextPrompt(request.project, request.asset, request);
+  const job = createJob('mark-text', { projectId });
+  Object.assign(job, { panelId: request.panel.id, imageId: request.image.id, assetId: request.asset.id, scope: request.scope });
+  return launchText(job, MARK_TEXT_SCHEMA, prompt);
 }
 
 // ---------- Lirik lagu (docs/kontrak-musik.md bagian 4.6) ----------
