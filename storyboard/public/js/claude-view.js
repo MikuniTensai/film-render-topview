@@ -68,6 +68,7 @@ export const TAIL = {
   lirik: 'Lirik tidak berubah.',
   style: 'Style, Tema, dan Tag tidak berubah.',
   panel: 'Judul panel dan Prompt visual tidak berubah.',
+  klip: 'Prompt gerak tidak berubah.',
   adegan: 'Panel scene ini tidak berubah.',
   tandai: 'Instruksi tidak berubah.',
 };
@@ -84,6 +85,8 @@ export function errorTitle(error, timeoutMs = 180000) {
       return 'Batas pemakaian Claude sudah tercapai.';
     case 'invalid-output':
       return 'Jawaban Claude tidak bisa dibaca.';
+    case 'too-long':
+      return 'Tulisan Claude terlalu panjang.';
     case 'unreachable':
       return 'Status Claude Code tidak bisa diperiksa.';
     default:
@@ -107,6 +110,7 @@ const BODY = {
   'usage-limit':
     'Langganan Claude di profil yang sedang dipakai kena batas pemakaian. Aplikasi berhenti dan tidak mencoba ulang sendiri, supaya jatah untuk pekerjaan lain tidak ikut habis. Coba lagi setelah batasnya pulih, atau ganti profil Claude Code di bawah lalu coba lagi.',
   'invalid-output': 'Claude menjawab, tapi bentuknya bukan isian yang dikenali aplikasi, jadi tidak ada yang dipakai.',
+  'too-long': 'Claude menjawab, tapi prompt akhirnya tetap lebih panjang dari batas Topview walau sudah diminta menulis ulang lebih ringkas. Aplikasi tidak memotongnya diam-diam. Coba lagi, atau salin tulisannya di bawah dan sunting sendiri.',
 };
 
 /** Satu kotak galat untuk survei dan scene. `children`: tombol tambahan di samping Coba lagi. */

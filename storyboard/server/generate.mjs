@@ -32,21 +32,18 @@ import {
   composePrompt,
   faceLockCharsText,
   faceLockText,
-  faceNodeIds,
   findFreeSlot,
   outfitCountText,
-  outfitFields,
   outfitIdsOf,
-  outfitStatus,
   panelOutfits,
   referenceInputs,
-  referenceStatus,
   resolveParameters,
   shareFaces,
   sheetFramesProblem,
   sheetNotes,
   sheetOf,
   sheetRatio,
+  sortAssets,
   validatePrompt,
 } from './plan.mjs';
 import { refreshProjection } from './asset-topview.mjs';
@@ -65,49 +62,6 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function panelLabel(scene, panel) {
   return `${scene.title} / ${panel.title}`;
-}
-
-const TEXT_ONLY_REASON = {
-  style: 'Aset Gaya hanya dikirim sebagai teks.',
-  'no-image': 'Aset belum punya gambar, dikirim sebagai teks.',
-  webp: 'Gambar WebP tidak bisa diunggah ke Topview, aset dikirim sebagai teks.',
-};
-const ISSUE_MESSAGE = {
-  'not-mounted': 'belum terpasang di canvas. Pasang ke canvas dulu, atau kirim tanpa acuan.',
-  'no-primary': 'gambar utamanya belum dikirim ke kartu di canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
-  pending: 'menunggu Topview selesai memproses kartunya. Coba lagi sebentar, atau kirim tanpa acuan.',
-  'no-faces': 'punya detail wajah yang belum dikirim ke canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
-};
-// Kalimat sesudah `Setelan "<setelan>" milik <nama>` (kontrak-busana.md bagian 4).
-const OUTFIT_ISSUE = {
-  'outfit-not-mounted': 'belum dipasang ke canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
-  'outfit-pending': 'menunggu Topview selesai memproses kartunya. Coba lagi sebentar, atau kirim tanpa acuan.',
-  'outfit-no-primary': 'gambarnya belum dikirim ke kartu di canvas. Pasang ke canvas lagi, atau kirim tanpa acuan.',
-  'outfit-no-image': 'belum punya gambar. Buat atau unggah gambarnya, atau sebut karakternya tanpa setelan.',
-};
-
-/**
- * Aset panel dipilah: acuan yang siap dikirim, aset teks saja, dan aset yang
- * seharusnya jadi acuan tapi belum siap (kontrak-aset.md bagian 7.4). Karakter
- * bersetelan memakai kartu setelan; detail wajahnya tetap dari kartu aset.
- */
-function sortAssets(project, panel, canvasId, outfits) {
-  const references = [];
-  const textOnly = [];
-  const issues = [];
-  for (const id of panel.assetIds) {
-    const asset = project.assets.find((item) => item.id === id);
-    const worn = outfits.get(id);
-    const status = worn ? outfitStatus(asset, worn.outfit, canvasId) : referenceStatus(asset, canvasId);
-    const label = { assetId: asset.id, name: asset.name, kind: asset.kind, ...outfitFields(worn) };
-    if (status === 'ready') {
-      const mapping = (worn ? worn.outfit : asset).topview[canvasId];
-      references.push({ ...label, nodeId: mapping.nodeId, shortCode: mapping.shortCode, faceNodeIds: faceNodeIds(asset, asset.topview[canvasId]) });
-    } else if (TEXT_ONLY_REASON[status]) textOnly.push({ ...label, code: status, reason: TEXT_ONLY_REASON[status] });
-    else if (OUTFIT_ISSUE[status]) issues.push({ ...label, code: status, message: `Setelan "${worn.outfit.name}" milik ${asset.name} ${OUTFIT_ISSUE[status]}` });
-    else issues.push({ ...label, code: status, message: `Aset "${asset.name}" ${ISSUE_MESSAGE[status]}` });
-  }
-  return { references, textOnly, issues };
 }
 
 /**

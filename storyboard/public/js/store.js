@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { resolveSelection } from './selection.js';
 import { descendantIds } from './pohon.js';
 import { pad2 } from './ui.js';
+import { editTakesFaces } from './video-summary.js';
 
 const state = {
   // Halaman yang sedang dibuka: menu proyek, atau satu tab di dalam satu proyek.
@@ -654,10 +655,32 @@ export function setTandai(patch) {
 // ---------- Klip video (docs/kontrak-video.md) ----------
 
 export async function addClip(sceneId, body = {}) {
-  const result = await structural(() => api.post(`${base()}/scenes/${sceneId}/clips`, body));
+  // Server memilih frame dan modenya sekaligus; klien hanya memberi tahu apakah model video_edit menerima acuan wajah.
+  const faceMode = editTakesFaces(state.videoModels.list, { model: null }, state.project.settings);
+  const result = await structural(() => api.post(`${base()}/scenes/${sceneId}/clips`, { ...body, faceMode }));
   if (result?.clipId) selectClip(result.clipId);
   return result;
 }
+/**
+ * Satu klip per sub adegan lembar `panelId` (kontrak-video.md butir 15). Sub berkarakter memakai "Edit dengan acuan" bila
+ * model video_edit menerima gambar acuan, supaya wajah aset terkirim. Klip lama tidak dihapus; Ay diberi tahu.
+ */
+export async function addSubClips(sceneId, panelId) {
+  const faceMode = editTakesFaces(state.videoModels.list, { model: null }, state.project.settings);
+  const result = await structural(() => api.post(`${base()}/scenes/${sceneId}/sub-clips`, { panelId, faceMode }));
+  if (result?.clipIds?.length) selectClip(result.clipIds[0]);
+  const made = result?.clipIds?.length || 0;
+  const skipped = result?.skipped || [];
+  notify(
+    made ? 'info' : 'error',
+    [
+      made ? `${made} klip dibuat, satu per sub adegan. Klip lama scene ini tetap ada; hapus yang tidak dipakai lagi, misalnya klip yang memakai lembar storyboard sebagai frame.` : 'Tidak ada klip yang dibuat.',
+      ...skipped,
+    ].join(' '),
+  );
+  return result;
+}
+
 export const moveClip = (clipId, direction) => structural(() => api.post(`${base()}/clips/${clipId}/move`, { direction }));
 export const cancelQueuedClip = (clipId) => api.post(`${base()}/clips/${clipId}/cancel`);
 export const resumeClip = (clipId) => api.post(`${base()}/clips/${clipId}/resume`);
@@ -730,7 +753,8 @@ function putAsset(asset) {
 }
 
 // `rewrittenPrompts`: prompt panel yang sebutan aset ini diganti nama oleh server (kontrak-mention-wajah.md bagian 7).
-function dropAsset(assetId, rewrittenPrompts = []) {
+// `rewrittenClips`: Prompt gerak klip yang sebutannya diganti nama dengan cara yang sama.
+function dropAsset(assetId, rewrittenPrompts = [], rewrittenClips = []) {
   state.project.assets = state.project.assets.filter((asset) => asset.id !== assetId);
   for (const scene of state.project.scenes) {
     for (const panel of scene.panels) panel.assetIds = (panel.assetIds || []).filter((id) => id !== assetId);
@@ -738,6 +762,10 @@ function dropAsset(assetId, rewrittenPrompts = []) {
   for (const { panelId, prompt } of rewrittenPrompts) {
     const found = findPanel(panelId);
     if (found) found.panel.prompt = prompt;
+  }
+  for (const { clipId, prompt, scenePrompt } of rewrittenClips) {
+    const found = findClip(clipId);
+    if (found) Object.assign(found.clip, { prompt, ...(scenePrompt === undefined ? {} : { scenePrompt }) });
   }
   if (state.selectedAssetId === assetId) state.selectedAssetId = null;
   changed();
@@ -1281,6 +1309,19 @@ export async function startPanelPolishJob(panelId) {
   return job;
 }
 
+/** Draf Prompt gerak klip dari Claude. Ketikan yang belum terkirim disimpan dulu supaya Claude membaca teks yang tampil. */
+export async function startClipPolishJob(clipId) {
+  await flushSaves();
+  const { job } = await api.post(`${base()}/claude/clip-polish`, { clipId });
+  trackJob(job);
+  return job;
+}
+
+/** Job sempurnakan klip terakhir untuk klip ini, atau null. */
+export function clipPolishJob(clipId) {
+  return Object.values(state.claudeJobs).filter((job) => job.kind === 'clip-polish' && job.clipId === clipId).at(-1) || null;
+}
+
 /** Draf adegan baru dari Claude untuk satu scene. Ketikan yang belum terkirim disimpan dulu supaya Claude membaca teks yang tampil. */
 export async function startScenePanelsJob(sceneId, count, parentId = null) {
   await flushSaves();
@@ -1478,7 +1519,7 @@ export function connectEvents() {
       // Hapus setelan yang dipakai juga membawa prompt panel yang ditulis ulang (kontrak-busana 2.2).
       applyRewrittenPrompts(data.rewrittenPrompts);
       putAsset(data.asset);
-    } else dropAsset(data.id, data.rewrittenPrompts);
+    } else dropAsset(data.id, data.rewrittenPrompts, data.rewrittenClips);
     // Deskripsi suara Karakter ikut di penanda penyanyi lirik terkirim (kontrak 4.4).
     if (state.compiled.status !== 'idle') refreshCompiled();
   });

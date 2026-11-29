@@ -31,6 +31,12 @@ import { ClaudeFill } from './busana-view.js';
 import { MarkFailure, ModelPicker } from './komponen.js';
 import {
   MARK_LIMITS,
+  addStrokePoint,
+  brushStart,
+  brushText,
+  draftMode,
+  maskBoxFor,
+  strokeLimitProblem,
   creditText,
   isTopviewChoice,
   markCostText,
@@ -151,11 +157,89 @@ async function stopMark(panel, queued) {
 
 // ---------- Bagian bersama ----------
 
-/** Kotak tanda yang tidak bisa diubah: di bingkai panel, selama dibuat, dan di hasil. `state`: "dibuat" atau "antre". */
-function LockedMark({ mark, natural, state = null }) {
+let overlayCount = 0;
+
+/** Satu goresan sebagai bentuk SVG. Titik adalah piksel, jadi pusatnya di tengah piksel (+0,5). */
+function StrokeShape({ stroke }) {
+  const color = stroke.erase ? 'black' : 'white';
+  const [first] = stroke.points;
+  if (stroke.points.length === 1) return html`<circle cx=${first[0] + 0.5} cy=${first[1] + 0.5} r=${stroke.radius} fill=${color} />`;
+  return html`<polyline
+    points=${stroke.points.map(([x, y]) => `${x + 0.5},${y + 0.5}`).join(' ')}
+    fill="none"
+    stroke=${color}
+    stroke-width=${stroke.radius * 2}
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />`;
+}
+
+/**
+ * Coretan di atas gambar (bagian 14.4). Penghapus memakai mask SVG supaya urutannya sama dengan server. Tepi area
+ * berupa dua garis, gelap menempel di luar coretan lalu terang di luarnya, supaya salah satunya selalu kontras dengan
+ * gambar terang maupun gelap; isiannya arsir supaya isi gambar tetap terlihat. Tebal garis dan jarak arsir dihitung dalam
+ * piksel layar dari lebar overlay yang tampil. `view`: bagian gambar yang tampil ({ x, y, w, h }), bawaannya seluruh gambar.
+ */
+function MaskOverlay({ strokes, natural, view = null, quiet = false }) {
+  const id = useMemo(() => `coretan-${(overlayCount += 1)}`, []);
+  const { x, y, w, h } = view || { x: 0, y: 0, w: natural.w, h: natural.h };
+  const ref = useRef(null);
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => setShown(element.getBoundingClientRect().width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  // Satuan gambar per piksel layar; sebelum terukur dianggap overlay selebar 600 px.
+  const unit = w / (shown || 600);
+  const area = { x: 0, y: 0, width: natural.w, height: natural.h };
+  return html`
+    <svg
+      ref=${ref}
+      class=${quiet ? 'mask-overlay is-quiet' : 'mask-overlay'}
+      viewBox=${`${x} ${y} ${w} ${h}`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <defs>
+        <mask id=${`${id}-m`} maskUnits="userSpaceOnUse" ...${area}>
+          ${strokes.map((stroke, index) => html`<${StrokeShape} key=${index} stroke=${stroke} />`)}
+        </mask>
+        <pattern id=${`${id}-p`} patternUnits="userSpaceOnUse" width=${6 * unit} height=${6 * unit} patternTransform="rotate(45)">
+          <rect class="mask-hatch" width=${2 * unit} height=${6 * unit} />
+        </pattern>
+        <filter id=${`${id}-e`} filterUnits="userSpaceOnUse" ...${area} color-interpolation-filters="sRGB">
+          <feMorphology in="SourceAlpha" operator="dilate" radius=${1.5 * unit} result="near" />
+          <feMorphology in="SourceAlpha" operator="dilate" radius=${3 * unit} result="far" />
+          <feFlood class="mask-edge-dark" result="dark" />
+          <feComposite in="dark" in2="near" operator="in" result="darkNear" />
+          <feComposite in="darkNear" in2="SourceAlpha" operator="out" result="darkRing" />
+          <feFlood class="mask-edge-light" result="light" />
+          <feComposite in="light" in2="far" operator="in" result="lightFar" />
+          <feComposite in="lightFar" in2="near" operator="out" result="lightRing" />
+          <feMerge><feMergeNode in="lightRing" /><feMergeNode in="darkRing" /></feMerge>
+        </filter>
+      </defs>
+      <rect class="mask-fill" width=${natural.w} height=${natural.h} fill=${`url(#${id}-p)`} mask=${`url(#${id}-m)`} />
+      <g filter=${`url(#${id}-e)`}>
+        <rect width=${natural.w} height=${natural.h} fill="#fff" mask=${`url(#${id}-m)`} />
+      </g>
+    </svg>
+  `;
+}
+
+/**
+ * Kotak tanda yang tidak bisa diubah: di bingkai panel, selama dibuat, dan di hasil. `state`: "dibuat" atau "antre".
+ * `quiet`: coretan lebih samar, untuk layar hasil yang isinya sedang dinilai.
+ */
+function LockedMark({ mark, natural, state = null, quiet = false }) {
   const tone = state === 'dibuat' ? ' is-busy' : state === 'antre' ? ' is-queued' : '';
   return html`
-    <div class=${`mark is-locked${tone}`} aria-hidden="true" style=${boxStyle(mark.box, natural)}>
+    ${mark.mask ? html`<${MaskOverlay} strokes=${mark.mask.strokes} natural=${natural} quiet=${quiet} />` : null}
+    <div class=${`mark is-locked${tone}${mark.mask ? ' is-brush' : ''}`} aria-hidden="true" style=${boxStyle(mark.box, natural)}>
       <span class="mark-tag"><span>1</span><span class="mark-tag-name">${state || mark.assetName}</span></span>
       ${state === 'dibuat' ? html`<span class="progress-line"></span>` : null}
     </div>
@@ -187,7 +271,8 @@ export function FrameMarks({ panel, image, ratio }) {
   `;
 }
 
-function MarkThumb({ box, natural, src, label = null }) {
+/** Isi kotak tanda sebagai gambar kecil; `mask` menampilkan coretannya di atasnya. */
+function MarkThumb({ box, natural, src, label = null, mask = null }) {
   return html`
     <span
       class="mark-thumb"
@@ -195,7 +280,9 @@ function MarkThumb({ box, natural, src, label = null }) {
       aria-label=${label}
       aria-hidden=${label ? null : 'true'}
       style=${natural ? thumbStyle(box, natural, src) : null}
-    ></span>
+    >
+      ${natural && mask ? html`<${MaskOverlay} strokes=${mask.strokes} natural=${natural} view=${{ x: box.x, y: box.y, w: box.side, h: box.side }} />` : null}
+    </span>
   `;
 }
 
@@ -372,6 +459,14 @@ function TandaiEdit({ scene, panel, draft }) {
   const [live, setLive] = useState(null); // kotak selama tanda diseret atau diubah ukurannya
   const [ghost, setGhost] = useState(null); // kotak sementara selama menggambar tanda
   const [said, setSaid] = useState('');
+  // Coretan (kontrak bagian 14): alat, jari-jari kuas (null = bawaan dari ukuran gambar), goresan yang sedang
+  // digambar, letak kursor kuas, pesan batas, dan riwayat coretan untuk Urungkan.
+  const [tool, setTool] = useState('kuas');
+  const [radius, setRadius] = useState(null);
+  const [stroke, setStroke] = useState(null);
+  const [cursor, setCursor] = useState(null);
+  const [paintNote, setPaintNote] = useState(null);
+  const history = useRef([]);
   const stageRef = useRef(null);
   const drag = useRef(null);
   useFocusIfLost('tandai-kotak', 'tandai-tambah', 'tandai-tutup');
@@ -400,7 +495,14 @@ function TandaiEdit({ scene, panel, draft }) {
   const chosen = mark && !isObject ? characters.find((item) => item.assetId === mark.assetId) || null : null;
   const chosenObject = isObject ? objects.find((item) => item.assetId === mark.assetId) || null : null;
   const picked = chosen || chosenObject;
-  const box = mark ? live || mark.box : null;
+  const mode = draftMode(draft);
+  const painting = mode === 'coretan';
+  const strokes = mark?.mask?.strokes || [];
+  const brush = radius ?? (natural ? brushStart(natural, limits) : limits.brushRadiusMin);
+  // Kotak pelingkup coretan dihitung ulang dari goresan, dengan rumus yang sama dengan server.
+  const masked = painting && mark?.mask && natural && range ? maskBoxFor(strokes, natural, range, limits) : null;
+  const maskIssue = masked?.problem || null;
+  const box = mark ? (painting ? masked?.box || mark.box : live || mark.box) : null;
   const busyPanel = Boolean(panel.job && panel.job.status !== 'failed');
   const failed = failedMarkJob(panel);
   const nextVersion = panel.images.length + 1;
@@ -417,12 +519,14 @@ function TandaiEdit({ scene, panel, draft }) {
   // Tanda yang digambar dengan batas cadangan disesuaikan begitu batas dari server tiba.
   useEffect(() => {
     if (!mark || !canEdit) return;
-    const fitted = fitBox(mark.box, natural, range);
-    if (fitted.x !== mark.box.x || fitted.y !== mark.box.y || fitted.side !== mark.box.side) putMark(panel.id, { box: fitted });
-  }, [canEdit, range?.min, range?.max, natural?.w, natural?.h]);
+    const fitted = painting && mark.mask ? maskBoxFor(mark.mask.strokes, natural, range, limits).box : fitBox(mark.box, natural, range);
+    if (fitted && (fitted.x !== mark.box.x || fitted.y !== mark.box.y || fitted.side !== mark.box.side)) putMark(panel.id, { box: fitted });
+  }, [canEdit, range?.min, range?.max, natural?.w, natural?.h, painting]);
 
-  // Pratinjau dihitung server tiap isian tanda berubah; ketikan dan geseran keyboard ditunggu sebentar.
-  const body = canEdit && mark?.assetId && (!topviewOn || model) ? markBody(image.id, mark, model) : null;
+  // Pratinjau dihitung server tiap isian tanda berubah; ketikan dan geseran keyboard ditunggu sebentar. Mode Kotak
+  // mengirim kotaknya walau coretan masih disimpan di draf (pindah mode tidak membuang coretan).
+  const outgoing = painting ? (mark?.mask && !maskIssue ? mark : null) : mark && { ...mark, mask: null };
+  const body = canEdit && outgoing?.assetId && (!topviewOn || model) ? markBody(image.id, outgoing, model) : null;
   const key = body ? `${JSON.stringify(body)} ${busyPanel} ${round}` : '';
   // Pratinjau untuk isian lama tidak pernah dipakai: tombol kirim baru hidup lagi sesudah server menghitung isian ini.
   const plan = planned?.key === key ? planned.plan : null;
@@ -451,6 +555,7 @@ function TandaiEdit({ scene, panel, draft }) {
     drag.current = null;
     setGhost(null);
     setLive(null);
+    setStroke(null);
   };
   useEffect(() => {
     const onKey = (event) => {
@@ -491,7 +596,50 @@ function TandaiEdit({ scene, panel, draft }) {
     say('Tanda 1 dikembalikan.');
   };
 
-  // Seret di area kosong menggambar tanda, di badan tanda memindahnya, di pegangan sudut mengubah ukurannya.
+  // ---------- Coretan ----------
+
+  /** Coretan baru (null = tanpa coretan). `remember`: coretan sekarang masuk riwayat Urungkan. */
+  const setMask = (next, remember = true) => {
+    if (remember) history.current.push(mark?.mask ?? null);
+    const placed = next ? maskBoxFor(next.strokes, natural, range, limits) : null;
+    const base = mark || { ...NEW_MARK, box: null };
+    putDraft(panel.id, {
+      mark: { ...base, mask: next, box: placed?.box || base.box || defaultBox(natural, range), note: null },
+      undo: null,
+      notice: null,
+    });
+    setPaintNote(null);
+  };
+  const commitStroke = (done) => {
+    if (done.erase && !strokes.length) return say('Belum ada coretan untuk dihapus.');
+    const limit = strokeLimitProblem(strokes, done, limits);
+    if (limit) {
+      setPaintNote(limit);
+      return say(limit);
+    }
+    setMask({ strokes: [...strokes, done] });
+    return say(`${done.erase ? 'Sebagian coretan dihapus' : 'Goresan ditambahkan'}. Coretan berisi ${strokes.length + 1} goresan.`);
+  };
+  // Riwayat kosong (coretan dari "Tandai lagi") tetap bisa diurungkan per goresan.
+  const undoStroke = () => {
+    if (!strokes.length && !history.current.length) return;
+    const previous = history.current.length ? history.current.pop() : { strokes: strokes.slice(0, -1) };
+    setMask(previous?.strokes.length ? previous : null, false);
+    say(previous?.strokes.length ? `Diurungkan. Coretan berisi ${previous.strokes.length} goresan.` : 'Diurungkan. Belum ada coretan.');
+  };
+  const clearStrokes = () => {
+    setMask(null);
+    say('Coretan dihapus. Tekan Urungkan untuk mengembalikannya.');
+  };
+  const switchMode = (next) => {
+    cancelDrag();
+    putDraft(panel.id, { mode: next });
+    say(next === 'coretan' ? 'Mode Coretan: coret bagian yang mau diubah.' : 'Mode Kotak: tanda berupa kotak persegi.');
+    if (next === 'kotak') focusOn('tandai-kotak', 'tandai-tambah');
+  };
+
+  // Seret di area kosong menggambar tanda, di badan tanda memindahnya, di pegangan sudut mengubah ukurannya. Di mode
+  // Coretan, seretan menggores dengan kuas atau penghapus.
   const pointAt = (event) => {
     const rect = stageRef.current.getBoundingClientRect();
     const scale = natural.w / rect.width;
@@ -501,6 +649,14 @@ function TandaiEdit({ scene, panel, draft }) {
     if (!canEdit || event.button !== 0) return;
     const from = pointAt(event);
     event.currentTarget.setPointerCapture(event.pointerId);
+    if (painting) {
+      // Mencegah gulir halaman dan pilihan teks; touch-action di CSS mencegah gulir sentuh sebelum event ini.
+      event.preventDefault();
+      const started = addStrokePoint({ points: [], radius: brush, ...(tool === 'hapus' ? { erase: true } : {}) }, from, natural);
+      drag.current = { type: 'paint', stroke: started };
+      setStroke(started);
+      return;
+    }
     if (event.target.closest('.mark')) {
       drag.current = { type: event.target.closest('.mark-handle') ? 'resize' : 'move', from, start: mark.box, box: null };
     } else {
@@ -510,8 +666,17 @@ function TandaiEdit({ scene, panel, draft }) {
   };
   const onPointerMove = (event) => {
     const current = drag.current;
+    if (painting && canEdit) setCursor(pointAt(event));
     if (!current) return;
     const point = pointAt(event);
+    if (current.type === 'paint') {
+      const next = addStrokePoint(current.stroke, point, natural);
+      if (next !== current.stroke) {
+        current.stroke = next;
+        setStroke(next);
+      }
+      return;
+    }
     if (current.type === 'draw') {
       current.box = drawnBox(current.from, point, natural);
       setGhost(current.box);
@@ -527,6 +692,7 @@ function TandaiEdit({ scene, panel, draft }) {
     const current = drag.current;
     if (!current) return;
     cancelDrag();
+    if (current.type === 'paint') return commitStroke(current.stroke);
     if (!current.box) return;
     if (current.type === 'draw') {
       // Seretan lebih pendek dari 24 px layar dianggap klik, bukan tanda.
@@ -552,7 +718,7 @@ function TandaiEdit({ scene, panel, draft }) {
 
   const problems = [
     ...(options.status === 'error' ? [`Batas dan daftar karakter tidak bisa dibaca: ${options.error}`] : []),
-    ...(canEdit ? draftProblems(mark) : []),
+    ...(canEdit ? draftProblems(mark, mode, maskIssue) : []),
     ...(topviewOn && !model ? ['Pilih model gambar Topview dulu, atau pilih Codex.'] : []),
     ...(plan?.problems || []),
     ...(planError ? [planError] : []),
@@ -590,9 +756,9 @@ function TandaiEdit({ scene, panel, draft }) {
         <li class="mark-card is-current">
           <div class="mark-card-head">
             <div class="mark-toggle">
-              <${MarkThumb} box=${box} natural=${natural} src=${src} />
+              <${MarkThumb} box=${box} natural=${natural} src=${src} mask=${painting ? mark.mask : null} />
               <span class="mark-title">
-                <span class="slate">Tanda 1</span>
+                <span class="slate">${painting ? 'Tanda 1 · coretan' : 'Tanda 1'}</span>
                 ${picked
                   ? html`<span class="mark-name">${picked.name} · ${scopeText(scope)}</span>`
                   : html`<span class="mark-name is-open-need"><${Icon} name="warning" /><span>Belum pilih karakter atau aset</span></span>`}
@@ -604,14 +770,21 @@ function TandaiEdit({ scene, panel, draft }) {
           </div>
           <div class="mark-card-body">
             ${failed && failed.fromImageId === image.id ? html`<${MarkFailure} job=${failed} panelId=${panel.id} inCard=${true} />` : null}
-            ${mark.note && range
+            ${mark.note && range && !painting
               ? html`<p class="message" role="status">
                   ${mark.note.kind === 'kecil'
                     ? `Tanda yang kamu seret ${sizeText(mark.note.drawn)}, di bawah ukuran terkecil. Tanda diperbesar ke ${sizeText(range.min)}. Geser bila letaknya kurang pas.`
                     : `Tanda yang kamu seret ${sizeText(mark.note.drawn)}, lebih dari ${maxSideText(natural, limits)}. Tanda diperkecil ke ${sizeText(range.max)}. Untuk bagian sebesar itu, Generate versi baru di tab Scene lebih pas.`}
                 </p>`
               : null}
-            ${canEdit
+            ${canEdit && painting
+              ? html`<p class="meta">
+                  ${mark.mask && !maskIssue
+                    ? `Kotak pelingkup dihitung dari coretan: ${sizeText(box.side)}. Yang dibuat ulang hanya area coretan, bagian lain di kotak tetap.`
+                    : 'Kotak pelingkup dihitung otomatis dari coretan. Yang dibuat ulang hanya area coretan.'}
+                </p>`
+              : null}
+            ${canEdit && !painting
               ? html`
                   <div class="field">
                     <div class="field-head">
@@ -825,7 +998,14 @@ function TandaiEdit({ scene, panel, draft }) {
                 context="tandai"
                 startJob=${startMarkTextJob}
                 disabled=${!picked}
-                request=${() => ({ panelId: panel.id, imageId: image.id, assetId: mark.assetId, scope, draft: mark.instruction })}
+                request=${() => ({
+                  panelId: panel.id,
+                  imageId: image.id,
+                  assetId: mark.assetId,
+                  scope,
+                  draft: mark.instruction,
+                  ...(painting && mark.mask && !maskIssue ? { mask: mark.mask } : {}),
+                })}
                 onUse=${(text) => putMark(panel.id, { instruction: text.slice(0, limits.instructionMax) })}
                 savedBy="Pakai mengganti isi instruksi di atas."
               />
@@ -881,8 +1061,9 @@ function TandaiEdit({ scene, panel, draft }) {
           : html`
               <div class="empty">
                 <p class="prose">
-                  Belum ada tanda. Seret di atas gambar, tepat di wajah atau bagian yang meleset. Dengan keyboard, tekan Tambah
-                  tanda di bawah gambar.
+                  ${painting
+                    ? 'Belum ada coretan. Coret di atas gambar, tepat di bagian yang mau diubah, misalnya mata atau sisi rambut.'
+                    : 'Belum ada tanda. Seret di atas gambar, tepat di wajah atau bagian yang meleset. Dengan keyboard, tekan Tambah tanda di bawah gambar.'}
                 </p>
               </div>
             `}
@@ -928,14 +1109,31 @@ function TandaiEdit({ scene, panel, draft }) {
         <div class="mark-stage-clip">
           <div
             ref=${stageRef}
-            class=${canEdit ? 'mark-stage is-edit' : 'mark-stage'}
+            class=${canEdit ? `mark-stage is-edit${painting ? ' is-paint' : ''}` : 'mark-stage'}
+            data-testid="tandai-panggung"
             onPointerDown=${onPointerDown}
             onPointerMove=${onPointerMove}
             onPointerUp=${onPointerUp}
             onPointerCancel=${cancelDrag}
+            onPointerLeave=${() => setCursor(null)}
           >
             <img src=${src} alt=${`${altOf(scene, panel)}, versi ${version}`} draggable=${false} onLoad=${onLoad} />
-            ${box && natural
+            ${painting && natural && (strokes.length || stroke)
+              ? html`<${MaskOverlay} strokes=${stroke ? [...strokes, stroke] : strokes} natural=${natural} />`
+              : null}
+            ${painting && box && natural && mark?.mask
+              ? html`<div class=${`mark is-locked is-brush${maskIssue ? ' is-problem' : ''}`} aria-hidden="true" style=${boxStyle(box, natural)}>
+                  <span class="mark-tag"><span>1</span>${picked ? html`<span class="mark-tag-name">${picked.name}</span>` : null}</span>
+                </div>`
+              : null}
+            ${painting && cursor && canEdit
+              ? html`<div
+                  class=${tool === 'hapus' ? 'brush-cursor is-erase' : 'brush-cursor'}
+                  aria-hidden="true"
+                  style=${{ left: `${(cursor.x / natural.w) * 100}%`, top: `${(cursor.y / natural.h) * 100}%`, width: `${((brush * 2) / natural.w) * 100}%` }}
+                ></div>`
+              : null}
+            ${box && natural && !painting
               ? html`
                   <button
                     type="button"
@@ -956,18 +1154,72 @@ function TandaiEdit({ scene, panel, draft }) {
         </div>
       </div>
       <div class="tandai-tools">
-        ${canEdit && !mark
+        ${canEdit
+          ? html`
+              <div class="seg" role="group" aria-label="Cara menandai">
+                <button type="button" class="button" data-fokus="tandai-mode-kotak" aria-pressed=${painting ? 'false' : 'true'} onClick=${() => switchMode('kotak')}>
+                  Kotak
+                </button>
+                <button type="button" class="button" aria-pressed=${painting ? 'true' : 'false'} onClick=${() => switchMode('coretan')}>Coretan</button>
+              </div>
+            `
+          : null}
+        ${canEdit && !mark && !painting
           ? html`<button type="button" class="button" data-fokus="tandai-tambah" onClick=${() => place({ box: defaultBox(natural, range), note: null })}>
               <${Icon} name="plus" />Tambah tanda
             </button>`
           : null}
-        ${blocked
+        ${blocked || painting
           ? null
           : html`<p class="meta">
               Seret di atas gambar untuk membuat tanda. Seret tanda untuk memindahnya, seret sudut kanan bawahnya untuk mengubah
               ukuran. Dengan keyboard: Tab ke tanda, panah menggeser (Shift lebih jauh), + dan - mengubah ukuran, Delete menghapus.
             </p>`}
       </div>
+      ${canEdit && painting
+        ? html`
+            <div class="tandai-tools brush-tools">
+              <div class="seg" role="group" aria-label="Alat coretan">
+                <button type="button" class="button" aria-pressed=${tool === 'kuas' ? 'true' : 'false'} onClick=${() => setTool('kuas')}>Kuas</button>
+                <button type="button" class="button" aria-pressed=${tool === 'hapus' ? 'true' : 'false'} onClick=${() => setTool('hapus')}>Penghapus</button>
+              </div>
+              <div class="field brush-size">
+                <div class="field-head">
+                  <label class="field-label" for="tandai-kuas">Ukuran kuas</label>
+                  <span class="meta numeric">${brushText(brush)}</span>
+                </div>
+                <input
+                  id="tandai-kuas"
+                  class="crop-size"
+                  type="range"
+                  min=${limits.brushRadiusMin}
+                  max=${limits.brushRadiusMax}
+                  step="1"
+                  value=${brush}
+                  aria-valuetext=${`Garis tengah ${brushText(brush)}`}
+                  onInput=${(event) => setRadius(Number(event.target.value))}
+                />
+              </div>
+              <div class="button-row">
+                <button type="button" class="button" disabled=${!strokes.length && !history.current.length} onClick=${undoStroke}>
+                  Urungkan goresan
+                </button>
+                <button type="button" class="button" disabled=${!strokes.length} onClick=${clearStrokes}>
+                  <${Icon} name="trash" />Hapus coretan
+                </button>
+              </div>
+              ${paintNote ? html`<p class="message" role="status">${paintNote}</p>` : null}
+              <p class="meta">
+                Coret tepat di bagian yang mau diubah; yang dibuat ulang hanya area coretan. Penghapus mengurangi coretan. Coretan butuh
+                mouse, pena, atau sentuhan.
+              </p>
+              <div class="message brush-keyboard">
+                <span>Memakai keyboard? Mode Kotak bisa dipakai sepenuhnya tanpa mouse.</span>
+                <button type="button" class="button" onClick=${() => switchMode('kotak')}>Pindah ke Kotak</button>
+              </div>
+            </div>
+          `
+        : null}
       <p class="visually-hidden" role="status">${said}</p>
     <//>
   `;
@@ -1097,7 +1349,7 @@ function TandaiRun({ scene, panel, job }) {
       <ol class="mark-list">
         <li class="mark-card">
           <div class="mark-toggle">
-            <${MarkThumb} box=${mark.box} natural=${natural} src=${src} />
+            <${MarkThumb} box=${mark.box} natural=${natural} src=${src} mask=${mark.mask} />
             <span class="mark-title">
               <span class="slate">Tanda 1</span>
               <span class="mark-name">${mark.assetName} · ${scopeText(mark.scope)}</span>
@@ -1184,7 +1436,7 @@ function TandaiResult({ scene, panel, result }) {
       <ol class="mark-list">
         <li class="mark-card">
           <div class="mark-toggle">
-            <${MarkThumb} box=${mark.box} natural=${natural} src=${afterSrc} />
+            <${MarkThumb} box=${mark.box} natural=${natural} src=${afterSrc} mask=${mark.mask} />
             <span class="mark-title">
               <span class="slate">Tanda 1</span>
               <span class="mark-name">${mark.assetName} · ${scopeText(mark.scope)}</span>
@@ -1255,7 +1507,7 @@ function TandaiResult({ scene, panel, result }) {
             draggable=${false}
             onLoad=${onLoad}
           />
-          ${natural ? html`<${LockedMark} mark=${mark} natural=${natural} />` : null}
+          ${natural ? html`<${LockedMark} mark=${mark} natural=${natural} quiet=${true} />` : null}
         </div>
       </div>
       <div class="tandai-tools">
@@ -1312,7 +1564,7 @@ export function MarkCompareDialog({ panelId, imageId }) {
       </div>
       <p class="meta">
         ${mark.scope === 'object' ? 'Kecocokan dengan acuan' : 'Kemiripan wajah'} kamu yang menilai. Potongan memuat sedikit ruang di sekeliling tanda; yang ditempel ke gambar hanya
-        bagian di dalam tanda.
+        ${mark.mask ? 'area coretan' : 'bagian di dalam tanda'}.
       </p>
     <//>
   `;

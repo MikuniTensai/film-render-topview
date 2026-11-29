@@ -47,6 +47,11 @@ export const SEED = {
   panahAktif: 'Uji Panah Varian Aktif',
   panahFokusAktif: 'Uji Panah Fokus Aktif',
   kunciVarian: 'Uji Kunci Wajah Varian',
+  // Putaran 10 (29 Nov 2026): prompt panel, tag wajah, dan kunci wajah di klip video (kontrak-video.md butir 10).
+  // Lihat seedKlipWajah di bawah.
+  klipWajah: 'Uji Klip Tag Wajah',
+  // Tandai coretan (kontrak-tandai.md bagian 14). Lihat seedTandaiCoretan di bawah.
+  tandaiCoretan: 'Uji Tandai Coretan',
 };
 
 /** Prompt dasar kelompok berarahan di proyek panah. */
@@ -251,6 +256,8 @@ export async function seed(appDir) {
   seedRound7({ store, addImage, newProject, newScene, newPanel });
   await seedRound8({ store, imagesDir, addImage, newProject, newScene, newPanel });
   await seedRound9({ store, addImage, newProject, newScene, newPanel, plan: await load('plan.mjs') });
+  await seedKlipWajah({ store, addImage, newProject, newScene, newPanel, encodePng });
+  await seedTandaiCoretan({ store, addImage, newProject, newScene, newPanel, encodePng });
 
   // Proyek kaya untuk bug bash: dua scene, satu dengan gaya khusus, induk berempat sub bergambar,
   // aset karakter dengan nama kembar, dan panel bergambar untuk Galeri dan Tandai.
@@ -695,4 +702,71 @@ async function seedRound9({ store, addImage, newProject, newScene, newPanel, pla
       job = store.nextVariant(parent.id, job);
     }
   }
+}
+
+/** Kanvas dan prompt proyek Uji Klip Tag Wajah, dipakai tes e2e klip-tag-wajah. */
+export const KLIP_WAJAH = {
+  canvasId: 'canvas_uji_ktw',
+  heroPrompt: (vinka, afris) => `@{${vinka}} raises her fist next to @{${afris}} in the hall.`,
+  motion: (vinka) => `@{${vinka}} turns her head quickly.`,
+  style: 'GAYA-KTW: warna datar, garis tegas.',
+};
+
+/**
+ * Proyek klip video dengan Karakter yang kartunya `ready` di canvas uji (kontrak-video.md butir 10): Vinka (2 detail
+ * wajah) dan Afris (1 detail wajah), panel "Pose Hero" bergambar di canvas itu, panel "Aula kosong" tanpa Karakter, dan
+ * tiga klip: 01 gambar ke video, 02 edit dengan acuan, 03 teks ke video. Tidak ada Topview: node dan shortCode sintetis.
+ */
+async function seedKlipWajah({ store, addImage, newProject, newScene, newPanel, encodePng }) {
+  const { canvasId } = KLIP_WAJAH;
+  const project = newProject(SEED.klipWajah, KLIP_WAJAH.style);
+  store.updateSettings(project.id, { canvasId, canvasName: 'Canvas uji klip' });
+  const png = (n) => encodePng(stripedPicture(64, 64, COLORS[n % COLORS.length], n));
+  const character = async (name, code, faces, shade) => {
+    const asset = await store.createAsset(project.id, { kind: 'character', name, description: `${name} short black hair.` });
+    const withImage = await store.addAssetUpload(project.id, asset.id, png(shade), `${name}.png`);
+    let current = withImage;
+    for (let n = 0; n < faces; n += 1) current = await store.addFaceUpload(project.id, asset.id, png(shade + n + 1), `${name}-wajah-${n + 1}.png`);
+    store.setAssetTopview(project.id, asset.id, canvasId, {
+      nodeId: `node_card_${code}`,
+      shortCode: code,
+      consistencyStatus: 'projected',
+      primaryImageId: current.activeImageId,
+      faceNodes: Object.fromEntries(current.faceImages.map((face, index) => [face.id, `node_face_${code}_${index + 1}`])),
+    });
+    return asset.id;
+  };
+  const vinka = await character('Vinka', 'chr_vinka', 2, 1);
+  const afris = await character('Afris', 'chr_afris', 1, 4);
+  const scene = newScene(project.id, { title: 'Scene Klip Wajah' });
+  const hero = newPanel(project.id, scene.id, 'Pose Hero', KLIP_WAJAH.heroPrompt(vinka, afris));
+  store.updatePanel(project.id, hero.id, { assetIds: [vinka, afris] });
+  const heroImage = addImage(project.id, hero.id, 1, 'klip wajah hero', { extra: { canvasId, nodeId: 'node_gen_ktw_hero' } });
+  const empty = newPanel(project.id, scene.id, 'Aula kosong', 'Empty hall at dawn.');
+  addImage(project.id, empty.id, 2, 'klip wajah aula', { extra: { canvasId, nodeId: 'node_gen_ktw_aula' } });
+  const startFrame = { panelId: hero.id, imageId: heroImage };
+  for (const [title, mode] of [['Klip gambar', 'image_to_video'], ['Klip edit', 'video_edit'], ['Klip teks', 'text_to_video']]) {
+    const clip = store.addClip(project.id, scene.id, { mode });
+    store.updateClip(project.id, clip.id, {
+      title,
+      prompt: KLIP_WAJAH.motion(vinka),
+      params: { duration: 4, resolution: 480 },
+      ...(mode === 'text_to_video' ? { startFrame: null } : { startFrame }),
+    });
+  }
+}
+
+/**
+ * Tandai coretan (kontrak-tandai.md bagian 14): satu panel bergambar 640 x 360 (cukup besar untuk tanda: sisi 120 sampai
+ * 180 px) dan Karakter Rani bergambar utama dan detail wajah. Tes hanya menggambar dan meminta pratinjau; tidak ada
+ * kiriman, jadi satu proyek cukup untuk semua tes coretan.
+ */
+async function seedTandaiCoretan({ store, addImage, newProject, newScene, newPanel, encodePng }) {
+  const project = newProject(SEED.tandaiCoretan);
+  const rani = await store.createAsset(project.id, { kind: 'character', name: 'Rani', description: 'Penari utama berkerudung biru.' });
+  await store.addAssetUpload(project.id, rani.id, encodePng(stripedPicture(64, 64, COLORS[1], 1)), 'Rani.png');
+  await store.addFaceUpload(project.id, rani.id, encodePng(stripedPicture(64, 64, COLORS[2], 2)), 'Rani-wajah.png');
+  const scene = newScene(project.id, { title: 'Scene Coretan' });
+  const panel = newPanel(project.id, scene.id, 'Panel coretan', 'Close-up wajah Rani.');
+  addImage(project.id, panel.id, 3, 'tandai coretan', { picture: stripedPicture(640, 360, COLORS[3], 3) });
 }

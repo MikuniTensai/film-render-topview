@@ -1799,8 +1799,15 @@ export async function deleteAsset(projectId, assetId, { confirm = false } = {}) 
       .filter((panel) => panel.assetIds.includes(assetId) || mentioned(panel))
       .map((panel) => ({ sceneId: scene.id, panelId: panel.id, sceneTitle: scene.title, panelTitle: panel.title })),
   );
-  if (users.length && !confirm) {
-    throw new ConflictError('asset-in-use', 'Aset ini dipakai di panel. Hapus lagi dengan konfirmasi untuk melepasnya dari panel itu.', { panels: users });
+  // Prompt gerak dan Prompt adegan klip juga memegang token sejak Sempurnakan klip (kontrak-claude.md bagian 4.8).
+  const clipMentions = (clip) => parseMentions(`${clip.prompt}\n${clip.scenePrompt || ''}`).includes(assetId);
+  const clipUsers = project.scenes.flatMap((scene) =>
+    (scene.clips || [])
+      .filter(clipMentions)
+      .map((clip) => ({ sceneId: scene.id, clipId: clip.id, sceneTitle: scene.title, clipTitle: clip.title })),
+  );
+  if ((users.length || clipUsers.length) && !confirm) {
+    throw new ConflictError('asset-in-use', 'Aset ini dipakai di panel atau klip. Hapus lagi dengan konfirmasi untuk melepasnya.', { panels: users, clips: clipUsers });
   }
   // Sebutan @ aset yang dihapus, dengan atau tanpa setelan, menjadi nama aset biasa supaya kalimat prompt tetap utuh.
   const rewrittenPrompts = [];
@@ -1812,13 +1819,23 @@ export async function deleteAsset(projectId, assetId, { confirm = false } = {}) 
       rewrittenPrompts.push({ panelId: panel.id, prompt: panel.prompt });
     }
   }
+  const rewrittenClips = [];
+  for (const scene of project.scenes) {
+    for (const clip of scene.clips || []) {
+      if (!clipUsers.some((user) => user.clipId === clip.id)) continue;
+      const named = (text) => text.replace(MENTION_PATTERN, (token, id) => (id === assetId ? asset.name : token));
+      clip.prompt = named(clip.prompt);
+      clip.scenePrompt = named(clip.scenePrompt || '');
+      rewrittenClips.push({ clipId: clip.id, prompt: clip.prompt, scenePrompt: clip.scenePrompt });
+    }
+  }
   const outfitImages = asset.outfits.flatMap((outfit) => outfit.images);
   await trashImages(project, [...asset.images, ...asset.faceImages, ...outfitImages, ...(asset.voice?.audio ? [asset.voice.audio] : [])], assetsDir(project.id));
   project.assets = project.assets.filter((item) => item.id !== assetId);
   const lipSyncSceneIds = project.scenes.filter((scene) => scene.lipSync[assetId]).map((scene) => scene.id);
   const sections = detachSinger(project, assetId);
   save(project);
-  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId), rewrittenPrompts, lipSyncSceneIds });
+  emit('asset', { projectId, id: assetId, asset: null, detachedPanelIds: users.map((user) => user.panelId), rewrittenPrompts, rewrittenClips, lipSyncSceneIds });
   log('info', `Aset "${asset.name}" dihapus.`, { projectId });
   if (sections === null) return;
   emit('music', { projectId, changed: 'lyrics', music: project.music });
@@ -2186,7 +2203,8 @@ export function applyAssetDraft(projectId, assetId, input) {
 
 export const CLIP_MODES = ['image_to_video', 'text_to_video', 'video_edit'];
 export const CLIP_PURPOSES = ['produksi', 'uji-lipsync'];
-export const CLIP_LIMITS = { title: 120, prompt: 3500, model: 160 };
+export const CLIP_TEMPOS = ['normal', 'lambat'];
+export const CLIP_LIMITS = { title: 120, prompt: 3500, scenePrompt: 3500, model: 160 };
 export const MAX_SCENE_CLIPS = 20;
 export const MAX_CLIP_REFERENCES = 32;
 
@@ -2258,8 +2276,14 @@ export function addClip(projectId, sceneId, input = {}) {
   if (scene.clips.length >= MAX_SCENE_CLIPS) throw new InputError(`Maksimal ${MAX_SCENE_CLIPS} klip per scene.`);
   const purpose = input.purpose ?? 'produksi';
   if (!CLIP_PURPOSES.includes(purpose)) throw new InputError('Tujuan klip harus produksi atau uji-lipsync.');
-  const framed = scene.panels.find((panel) => panel.activeImageId);
-  const mode = input.mode ?? (framed ? 'image_to_video' : 'text_to_video');
+  // Lembar storyboard (grid beberapa frame) tidak pernah jadi frame klip baru: video akan mulai dari gambar grid
+  // (laporan Ay 29 Nov 2026). Untuk lembar ada "Buat klip per sub" (addSubClips).
+  const withImage = scene.panels.filter((panel) => panel.activeImageId && !isSheetPanel(panel));
+  // Panel berikutnya yang belum jadi frame klip scene ini, supaya klip kedua tidak mengulang panel pertama.
+  const framed = withImage.find((panel) => !scene.clips.some((clip) => clip.startFrame?.panelId === panel.id)) || withImage[0];
+  // Mode dihitung dari frame yang sama (butir 14): wajah aset hanya terkirim di video_edit. `faceMode` dari klien.
+  const faceMode = input.faceMode === true && framed && panelHasCharacter(project, framed);
+  const mode = input.mode ?? (framed ? (faceMode ? 'video_edit' : 'image_to_video') : 'text_to_video');
   if (!CLIP_MODES.includes(mode)) throw new InputError(`Mode klip harus salah satu dari ${CLIP_MODES.join(', ')}.`);
   const clip = {
     id: newId('vc'),
@@ -2268,6 +2292,10 @@ export function addClip(projectId, sceneId, input = {}) {
     purpose,
     model: null,
     prompt: '',
+    // Prompt adegan klip (Sempurnakan klip): bila terisi, menggantikan prompt panel frame dan deskripsi karakter.
+    scenePrompt: '',
+    // Tempo klip (kontrak-video.md butir 15): 'normal' (kecepatan nyata) atau 'lambat'.
+    tempo: CLIP_TEMPOS.includes(input.tempo) ? input.tempo : 'normal',
     startFrame: mode !== 'text_to_video' && framed ? { panelId: framed.id, imageId: framed.activeImageId } : null,
     endFrame: null,
     references: [],
@@ -2282,13 +2310,73 @@ export function addClip(projectId, sceneId, input = {}) {
   return clip;
 }
 
+/**
+ * Satu klip per sub adegan lembar storyboard `panelId` (permintaan Ay 29 Nov 2026: "seharusnya dijalankan per scene"),
+ * urut frame lembar. Judul = judul sub, frame awal = gambar aktif sub. `faceMode`: model video_edit menerima gambar
+ * acuan (dihitung klien dari daftar model), jadi sub yang punya Karakter memakai `video_edit` supaya wajah aset
+ * terkirim; selain itu `image_to_video`. Sub tanpa gambar dan sub di atas batas klip per scene dilewati dan disebut.
+ * Klip lama tidak dihapus. Durasi tidak diisi: rencana memakai rekomendasi durasi (kontrak-video.md butir 15).
+ */
+export function addSubClips(projectId, sceneId, { panelId, faceMode = false } = {}) {
+  const { project, scene } = findScene(projectId, sceneId);
+  const sheetPanel = scene.panels.find((panel) => panel.id === panelId);
+  if (!sheetPanel) throw new NotFoundError('Panel lembar');
+  const sheet = sheetPanel.images.find((image) => image.id === sheetPanel.activeImageId)?.storyboard;
+  const ids = sheet?.panelIds?.length ? sheet.panelIds : scene.panels.filter((panel) => panel.parentId === sheetPanel.id).map((panel) => panel.id);
+  const subs = ids.map((id) => scene.panels.find((panel) => panel.id === id)).filter(Boolean);
+  if (!subs.length) throw new InputError('Panel ini tidak punya sub adegan untuk dijadikan klip.');
+  const made = [];
+  const skipped = [];
+  for (const sub of subs) {
+    const label = sub.title || 'Tanpa judul';
+    if (!sub.activeImageId) {
+      skipped.push(`Sub "${label}" belum punya gambar, jadi dilewati.`);
+      continue;
+    }
+    if (scene.clips.length >= MAX_SCENE_CLIPS) {
+      skipped.push(`Sub "${label}" dilewati: scene sudah punya ${MAX_SCENE_CLIPS} klip (batas per scene).`);
+      continue;
+    }
+    const clip = {
+      id: newId('vc'),
+      title: label.slice(0, CLIP_LIMITS.title),
+      mode: faceMode && panelHasCharacter(project, sub) ? 'video_edit' : 'image_to_video',
+      purpose: 'produksi',
+      model: null,
+      prompt: '',
+      scenePrompt: '',
+      tempo: 'normal',
+      startFrame: { panelId: sub.id, imageId: sub.activeImageId },
+      endFrame: null,
+      references: [],
+      params: {},
+      videos: [],
+      activeVideoId: null,
+      job: null,
+      lipSync: null,
+    };
+    scene.clips.push(clip);
+    made.push(clip.id);
+  }
+  if (made.length) structureChanged(project);
+  return { clipIds: made, skipped };
+}
+
+/** Panel yang gambar aktifnya lembar storyboard (grid beberapa frame). */
+const isSheetPanel = (panel) => Boolean(panel.images.find((image) => image.id === panel.activeImageId)?.storyboard);
+const panelHasCharacter = (project, panel) => (panel.assetIds || []).some((id) => project.assets.find((asset) => asset.id === id)?.kind === 'character');
+
 export function updateClip(projectId, clipId, patch) {
   const { project, scene, clip } = findClip(projectId, clipId);
   checkObject(patch, 'klip');
-  const allowed = ['title', 'mode', 'purpose', 'model', 'prompt', 'startFrame', 'endFrame', 'references', 'params', 'activeVideoId'];
+  const allowed = ['title', 'mode', 'purpose', 'model', 'prompt', 'scenePrompt', 'tempo', 'startFrame', 'endFrame', 'references', 'params', 'activeVideoId'];
   const extra = Object.keys(patch).filter((key) => !allowed.includes(key));
   if (extra.length) throw new InputError(`Isian klip tidak dikenal: ${extra.join(', ')}.`);
-  const next = pickStrings(patch, ['title', 'prompt', 'model'], CLIP_LIMITS);
+  const next = pickStrings(patch, ['title', 'prompt', 'scenePrompt', 'model'], CLIP_LIMITS);
+  if ('tempo' in patch) {
+    if (!CLIP_TEMPOS.includes(patch.tempo)) throw new InputError('Tempo klip harus normal atau lambat.');
+    next.tempo = patch.tempo;
+  }
   if ('model' in next) next.model = next.model?.trim() || null;
   if ('mode' in patch) {
     if (!CLIP_MODES.includes(patch.mode)) throw new InputError(`Mode klip harus salah satu dari ${CLIP_MODES.join(', ')}.`);

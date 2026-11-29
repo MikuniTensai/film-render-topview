@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DOWNLOAD_HOST, startFakeTopview } from './fake-topview.mjs';
+import { DOWNLOAD_HOST, UPLOAD_HOST, startFakeTopview } from './fake-topview.mjs';
 import { freePort } from './free-port.mjs';
 
 const PORT = await freePort();
@@ -88,6 +88,7 @@ before(async () => {
   process.env.STORYBOARD_POLL_MS = '30';
   globalThis.fetch = (input, init) => {
     const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith(UPLOAD_HOST)) return Promise.resolve(fake.handlePut(url, init));
     if (url.startsWith(DOWNLOAD_HOST)) {
       const video = /\.mp4\?/.test(url);
       return Promise.resolve(new Response(video ? fakeVideoBody : PNG, { status: 200, headers: { 'Content-Type': video ? 'video/mp4' : 'image/png' } }));
@@ -281,6 +282,46 @@ test('uji lip sync: audio dari canvas, video_edit dengan omniReferenceTaskType a
   assert.equal(sent.taskType, 'video_edit');
   assert.deepEqual(sent.inputs.map((input) => input.role), ['reference_image', 'reference_audio']);
   assert.match(sent.prompt, /Audio reference <<@aud_1>>\./);
+});
+
+test('edit dengan acuan: kartu Karakter panel frame ikut sebagai acuan wajah setelah Topview selesai memproses kartunya', async () => {
+  const created = (await api('POST', inProject('/assets'), { kind: 'character', name: 'Vinka', description: 'Short black hair.' })).data.asset;
+  await realFetch(`${BASE}${inProject(`/assets/${created.id}/images`)}?name=vinka.png`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: PNG });
+  fake.state.assetProjection = 'pending_projection';
+  const mounted = await api('POST', inProject(`/assets/${created.id}/topview`));
+  assert.equal(mounted.status, 200, JSON.stringify(mounted.data));
+  const mapping = mounted.data.asset.topview.canvas_lama;
+  fake.state.assetProjection = 'projected';
+  const panel = (await project()).scenes[4].panels[0];
+  await api('PATCH', inProject(`/panels/${panel.id}`), { assetIds: [created.id], prompt: `@{${created.id}} dances in the hall.` });
+  const added = (await api('POST', inProject(`/scenes/${sceneId}/clips`), { mode: 'video_edit' })).data.clipId;
+  await api('PATCH', inProject(`/clips/${added}`), {
+    prompt: 'She spins once.',
+    params: { duration: 4, resolution: 480 },
+    startFrame: { panelId: panel.id, imageId: panel.activeImageId },
+  });
+
+  const waiting = (await api('POST', inProject('/video/preview'), { clipIds: [added] })).data.items[0];
+  assert.deepEqual(waiting.problems, []);
+  assert.match(waiting.notes.join(' '), /Acuan wajah tidak ikut: Aset "Vinka" menunggu Topview selesai memproses kartunya\./);
+  assert.match(waiting.prompt, /Vinka dances in the hall\./);
+
+  // Topview selesai memproyeksikan: pratinjau berikutnya membaca status kartu lewat node details (baca saja).
+  const node = fake.state.nodes.find((item) => item.id === mapping.nodeId);
+  Object.assign(node, { consistencyStatus: 'projected', shortCode: node.code });
+  const { data } = await api('POST', inProject('/video/preview'), { clipIds: [added] });
+  const [item] = data.items;
+  assert.deepEqual(item.problems, []);
+  assert.deepEqual(item.inputDetails.filter((input) => input.face).map((input) => input.title), ['Wajah Vinka']);
+  assert.match(item.prompt, new RegExp(`<<@${node.code}>> dances in the hall\\.`));
+  assert.doesNotMatch(item.prompt, /@\{/);
+  assert.match(item.prompt, /in every frame of the video/);
+  await api('POST', inProject('/video/generate'), { clipIds: [added], previewId: data.previewId });
+  await waitFor(() => clipOf(added), (clip) => clip.videos.length === 1, 'klip acuan wajah jadi');
+  const sent = submits().at(-1).args;
+  // Acuan wajah di depan sejak 29 Nov 2026 (kontrak-video.md butir 14); aset tanpa gambar wajah: kartunya acuan utama.
+  assert.deepEqual(sent.inputs[0], { role: 'reference_image', source: { kind: 'canvas_node', nodeId: mapping.nodeId, selection: 'primary' }, mention: { shortCode: node.code } });
+  assert.equal(sent.prompt, item.prompt);
 });
 
 test('job aktif mengunci klip; menghapus klip tidak pernah menghapus node di canvas Topview', async () => {

@@ -40,9 +40,9 @@ export function outfitMentions(text) {
  * dikirim sebagai acuan (`mentions`: id aset -> shortCode) menjadi `<<@shortCode>>`;
  * sebutan berikutnya dan aset yang belum jadi acuan menjadi nama aset. Satu token
  * per acuan, supaya jumlah token sama dengan jumlah input bermention.
+ * `used`: id aset yang tokennya sudah keluar di bagian prompt lain (prompt klip menggabungkan beberapa teks).
  */
-export function renderMentions(project, text, mentions = null) {
-  const used = new Set();
+export function renderMentions(project, text, mentions = null, used = new Set()) {
   return text.replace(MENTION_PATTERN, (_, id) => {
     const asset = (project.assets || []).find((item) => item.id === id);
     if (!asset) return '';
@@ -175,6 +175,19 @@ export function composePrompt(project, scene, panel, mentions = null, faces = nu
     .join('\n\n');
 }
 
+/**
+ * Jenis gambar panel yang dibuat di PC ini, bukan di canvas Topview: Codex, hasil tandai, lembar gabungan dari gambar
+ * sub (`taskType: 'compose'`), dan potongan lembar (`cropOf`). Gambar seperti ini baru diunggah ke canvas saat dipakai
+ * sebagai frame klip (codex-image.mjs placeCodexFrames). null untuk gambar Topview biasa.
+ */
+export function localImageKind(image) {
+  if (image.model === 'codex') return 'buatan Codex';
+  if (image.mark) return 'hasil tandai';
+  if (image.taskType === 'compose') return 'lembar gabungan';
+  if (image.cropOf) return 'potongan lembar';
+  return null;
+}
+
 // --- Kunci struktur wajah (docs/kontrak-kunci-wajah.md). Salinan di public/js/aset.js. ---
 
 /** Setelan kunci wajah proyek. Tanpa isian berarti menyala, jadi proyek lama ikut bawaan. */
@@ -182,8 +195,25 @@ export const faceLockOn = (settings) => settings.faceLock ?? true;
 
 // Paling akhir di prompt dan menyebut dirinya menang atas arahan kamera dan "Alternate take" (variantPrompt di
 // store.mjs), yang ditaruh paling depan. Ekspresi tetap boleh berubah: varian 4 meminta ekspresi baru.
-export const FACE_LOCK_TEXT =
-  'Face lock, overriding any camera, pose, light or alternate-take direction: every referenced character keeps the exact face structure of their reference images. Do not change skull or jaw shape, eyes, nose, lips, brows, ears, hairline, proportions, skin tone or age. The face matches the references from every angle; the left and right profiles of a 3-in-1 face sheet, when given, set the side view. Expressions may change, face structure may not.';
+const FACE_RULE = 'Do not change skull or jaw shape, eyes, nose, lips, brows, ears, hairline, proportions, skin tone or age.';
+const FACE_SIDES = 'The face matches the references from every angle; the left and right profiles of a 3-in-1 face sheet, when given, set the side view.';
+const FACE_END = 'Expressions may change, face structure may not.';
+export const FACE_LOCK_TEXT = `Face lock, overriding any camera, pose, light or alternate-take direction: every referenced character keeps the exact face structure of their reference images. ${FACE_RULE} ${FACE_SIDES} ${FACE_END}`;
+
+/**
+ * Paragraf kunci wajah klip video (kontrak-video.md butir 10), dari bagian kalimat yang sama dengan FACE_LOCK_TEXT.
+ * `frame`: nama gambar panel di prompt klip ('start frame' atau 'visual reference') sebagai patokan wajah bila tidak ada
+ * gambar acuan Karakter yang ikut terkirim (`referenced` false). `assetFaces`: gambar wajah aset terkirim sebagai acuan
+ * utama (kontrak-video.md butir 14), jadi wajah di frame storyboard disebut bukan patokan.
+ */
+export function videoFaceLockText(referenced, frame, assetFaces = false) {
+  const anchor = assetFaces
+    ? "every character keeps the exact face structure of their own character face reference, not the faces drawn in the scene or storyboard frames,"
+    : referenced
+      ? 'every referenced character keeps the exact face structure of their reference images'
+      : `every character keeps the exact face structure shown in the ${frame}`;
+  return `Face lock, overriding any camera, motion or light direction: ${anchor} in every frame of the video, including head turns and fast motion. ${FACE_RULE} ${referenced ? `${FACE_SIDES} ` : ''}${FACE_END}`;
+}
 
 /** Paragraf kunci wajah, atau '' bila setelannya mati atau tidak ada Karakter panel yang dikirim sebagai gambar acuan (`mentions`). */
 export function faceLockText(project, panel, mentions) {
@@ -283,6 +313,55 @@ export function outfitStatus(asset, outfit, canvasId) {
 export function faceNodeIds(asset, mapping) {
   if (asset.kind !== 'character') return [];
   return (asset.faceImages || []).map((face) => mapping?.faceNodes?.[face.id]);
+}
+
+const TEXT_ONLY_REASON = {
+  style: 'Aset Gaya hanya dikirim sebagai teks.',
+  'no-image': 'Aset belum punya gambar, dikirim sebagai teks.',
+  webp: 'Gambar WebP tidak bisa diunggah ke Topview, aset dikirim sebagai teks.',
+};
+// [sebab, jalan keluar]: klip video memakai sebabnya saja, karena jalan keluar "kirim tanpa acuan" milik dialog gambar.
+const ISSUE_TEXT = {
+  'not-mounted': ['belum terpasang di canvas', 'Pasang ke canvas dulu, atau kirim tanpa acuan.'],
+  'no-primary': ['gambar utamanya belum dikirim ke kartu di canvas', 'Pasang ke canvas lagi, atau kirim tanpa acuan.'],
+  pending: ['menunggu Topview selesai memproses kartunya', 'Coba lagi sebentar, atau kirim tanpa acuan.'],
+  'no-faces': ['punya detail wajah yang belum dikirim ke canvas', 'Pasang ke canvas lagi, atau kirim tanpa acuan.'],
+};
+// Sesudah `Setelan "<setelan>" milik <nama>` (kontrak-busana.md bagian 4).
+const OUTFIT_ISSUE_TEXT = {
+  'outfit-not-mounted': ['belum dipasang ke canvas', 'Pasang ke canvas lagi, atau kirim tanpa acuan.'],
+  'outfit-pending': ['menunggu Topview selesai memproses kartunya', 'Coba lagi sebentar, atau kirim tanpa acuan.'],
+  'outfit-no-primary': ['gambarnya belum dikirim ke kartu di canvas', 'Pasang ke canvas lagi, atau kirim tanpa acuan.'],
+  'outfit-no-image': ['belum punya gambar', 'Buat atau unggah gambarnya, atau sebut karakternya tanpa setelan.'],
+};
+
+/**
+ * Aset panel dipilah: acuan yang siap dikirim, aset teks saja, dan aset yang
+ * seharusnya jadi acuan tapi belum siap (kontrak-aset.md bagian 7.4). Karakter
+ * bersetelan memakai kartu setelan; detail wajahnya tetap dari kartu aset.
+ * Masalah membawa `message` (dialog gambar) dan `reason` (sebab saja, kalimat lengkap dengan subjek).
+ */
+export function sortAssets(project, panel, canvasId, outfits) {
+  const references = [];
+  const textOnly = [];
+  const issues = [];
+  for (const id of panel.assetIds) {
+    const asset = project.assets.find((item) => item.id === id);
+    const worn = outfits.get(id);
+    const status = worn ? outfitStatus(asset, worn.outfit, canvasId) : referenceStatus(asset, canvasId);
+    const label = { assetId: asset.id, name: asset.name, kind: asset.kind, ...outfitFields(worn) };
+    if (status === 'ready') {
+      const mapping = (worn ? worn.outfit : asset).topview[canvasId];
+      references.push({ ...label, nodeId: mapping.nodeId, shortCode: mapping.shortCode, faceNodeIds: faceNodeIds(asset, asset.topview[canvasId]) });
+    } else if (TEXT_ONLY_REASON[status]) textOnly.push({ ...label, code: status, reason: TEXT_ONLY_REASON[status] });
+    else {
+      const outfitIssue = OUTFIT_ISSUE_TEXT[status];
+      const subject = outfitIssue ? `Setelan "${worn.outfit.name}" milik ${asset.name}` : `Aset "${asset.name}"`;
+      const [reason, fix] = outfitIssue || ISSUE_TEXT[status];
+      issues.push({ ...label, code: status, message: `${subject} ${reason}. ${fix}`, reason: `${subject} ${reason}.` });
+    }
+  }
+  return { references, textOnly, issues };
 }
 
 /**

@@ -4,6 +4,7 @@ import { html, useEffect, useState } from '/vendor/preact-htm.js';
 import {
   addClip,
   addScene,
+  addSubClips,
   attempt,
   cancelQueued,
   imageUrl,
@@ -22,7 +23,7 @@ import { filterGroups, groupModels, matchesText } from './model-groups.js';
 import { isMarkJob, markFailure } from './tandai.js';
 import { ArrangeNote, useSceneTimes } from './scene-lagu-view.js';
 import { timeText } from './scene-lagu.js';
-import { panelTree, visibleRows } from './pohon.js';
+import { panelCode, panelTree, visibleRows } from './pohon.js';
 
 /**
  * Pemilih model gambar atau video: kotak cari dengan daftar (pola ARIA combobox + listbox), bukan <select>,
@@ -353,6 +354,23 @@ export function SceneList() {
                                 <span class="tree-title">Tambah klip</span>
                               </button>
                             </li>
+                            ${scene.panels
+                              .filter((panel) => panel.images.find((image) => image.id === panel.activeImageId)?.storyboard)
+                              .map(
+                                (panel) => html`<li key=${`sub-${panel.id}`}>
+                                  <button
+                                    type="button"
+                                    class="tree-panel"
+                                    onClick=${async () => {
+                                      await attempt(() => addSubClips(scene.id, panel.id));
+                                      openScene();
+                                    }}
+                                  >
+                                    <${Icon} name="stack" />
+                                    <span class="tree-title">Buat klip per sub: Panel ${panelCode(scene.panels, panel.id)}</span>
+                                  </button>
+                                </li>`,
+                              )}
                           </ul>
                         `
                       : null}

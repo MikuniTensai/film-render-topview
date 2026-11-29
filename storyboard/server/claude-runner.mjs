@@ -34,6 +34,8 @@ const MESSAGES = {
   timeout: 'Claude belum selesai dalam batas waktu.',
   'usage-limit': 'Batas pemakaian Claude sudah tercapai.',
   'invalid-output': 'Jawaban Claude tidak bisa dibaca.',
+  // Jawaban terbaca, tetapi prompt akhirnya lewat batas Topview (Sempurnakan klip, sesudah satu kali tulis ulang).
+  'too-long': 'Tulisan Claude terlalu panjang.',
   cancelled: 'Dibatalkan.',
   failed: 'Claude Code berhenti dengan galat.',
 };
@@ -57,14 +59,30 @@ export function isExecutable(file) {
 }
 
 /**
+ * Windows: spawn tanpa shell hanya bisa menjalankan .exe (skrip tanpa ekstensi: ENOENT, .cmd: EINVAL), jadi skrip
+ * `name` dan shim .cmd/.ps1 tidak pernah dipilih. Urutan: `name.exe` di direktori PATH, lalu `preferred` (path utuh),
+ * lalu biner asli di sebelah shim npm (`npmExes`, relatif ke direktori PATH yang berisi `name.cmd`), lalu
+ * ~/.local/bin/`name.exe`. Dipakai juga codex-runner.mjs.
+ */
+export function findWindowsExe(name, { npmExes = [], preferred = [] } = {}) {
+  const dirs = (process.env.PATH || '').split(';').filter(Boolean);
+  const onPath = dirs.map((dir) => path.join(dir, `${name}.exe`));
+  const npm = dirs.filter((dir) => isExecutable(path.join(dir, `${name}.cmd`))).flatMap((dir) => npmExes.map((rel) => path.join(dir, rel)));
+  return [...onPath, ...preferred, ...npm, path.join(os.homedir(), '.local', 'bin', `${name}.exe`)].find(isExecutable) || null;
+}
+
+/**
  * STORYBOARD_CLAUDE_BIN, lalu PATH, lalu ~/.local/bin/claude. Aplikasi yang dibuka
  * dari menu desktop sering tidak mewarisi PATH terminal, karena itu urutan terakhir.
  * Variabel yang diisi tapi salah tidak dilewati diam-diam ke PATH.
+ * Windows mencari claude.exe (findWindowsExe); `platform` hanya untuk tes.
  */
-export function resolveBin() {
+export function resolveBin(platform = process.platform) {
   const fromEnv = process.env.STORYBOARD_CLAUDE_BIN;
   if (fromEnv) return isExecutable(fromEnv) ? fromEnv : null;
-  // shortcut: hanya mencari berkas bernama "claude" (Linux dan macOS), tambah PATHEXT bila aplikasi dipakai di Windows.
+  if (platform === 'win32') {
+    return findWindowsExe('claude', { npmExes: [path.join('node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')] });
+  }
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (dir && isExecutable(path.join(dir, 'claude'))) return path.join(dir, 'claude');
   }

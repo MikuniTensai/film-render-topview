@@ -22,12 +22,13 @@ test('selesai dan belum dibuat per scene dan total; klip uji lip sync tidak dihi
   const summary = summarizeDurations(project(180), models, { b: 15, c: null });
   assert.deepEqual(summary.scenes[0].done, { seconds: 15, count: 1, unknown: 0 });
   assert.deepEqual(summary.scenes[0].pending, { seconds: 10, count: 1, unknown: 0 });
-  // c memakai bawaan Topview (30 detik); d selesai tanpa durasi hasil memakai durasi rencana.
-  assert.deepEqual(summary.scenes[1].pending, { seconds: 30, count: 1, unknown: 0 });
+  // c tanpa durasi memakai rekomendasi (1 beat aksi 3 detik, dijepit ke 4), bukan bawaan Topview 30 (kontrak-video.md
+  // butir 15); d selesai tanpa durasi hasil memakai durasi rencana.
+  assert.deepEqual(summary.scenes[1].pending, { seconds: 4, count: 1, unknown: 0 });
   assert.deepEqual(summary.scenes[1].done, { seconds: 6, count: 1, unknown: 0 });
   assert.deepEqual(summary.scenes[2].done, { seconds: 0, count: 0, unknown: 0 });
-  assert.equal(summary.planned, 61);
-  assert.equal(summary.gap, 119);
+  assert.equal(summary.planned, 35);
+  assert.equal(summary.gap, 145);
 });
 
 test('kredit: hanya klip belum jadi; perkiraan yang tidak ada dihitung jumlahnya, bukan nol', () => {
@@ -42,7 +43,7 @@ test('tanpa panjang lagu: selisih null; tanpa daftar model: durasi tak diketahui
 });
 
 test('klip lebih panjang dari lagu memberi selisih negatif', () => {
-  assert.equal(summarizeDurations(project(40), models).gap, -21);
+  assert.equal(summarizeDurations(project(30), models).gap, -5);
 });
 
 test('model klip: pilihan klip, default proyek bila mendukung mode, lalu preferred Topview', () => {
@@ -50,7 +51,8 @@ test('model klip: pilihan klip, default proyek bila mendukung mode, lalu preferr
   assert.equal(clipModel(models, clip('x'), { videoModel: 'topview-t1' }).entry.model, 'topview-t1');
   assert.equal(clipModel(models, clip('x', { mode: 'text_to_video' }), { videoModel: 'topview-t1' }).entry.model, 'seedance-2.5');
   assert.equal(clipModel(models, clip('x', { model: 'hilang' }), {}).entry, null);
-  assert.equal(plannedSeconds(clip('x', { model: 'veo-uji' }), models, {}), 8);
+  // Tanpa scene: cadangan 5 detik dijepit ke pilihan veo-uji [4, 6, 8], bukan bawaan Topview 8.
+  assert.equal(plannedSeconds(clip('x', { model: 'veo-uji' }), models, {}), 6);
 });
 
 test('panjang lagu diketik m:dd atau detik', () => {

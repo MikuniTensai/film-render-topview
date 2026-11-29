@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { VIDEO_MODELS } from './fake-topview.mjs';
 import { normalizeVideoCapabilities } from '../server/topview.mjs';
-import { durationOptions, estimateRequest, planClip, planFingerprint, videoPlanStillValid } from '../server/clip-plan.mjs';
+import { TEMPO_TEXT, durationOptions, estimateRequest, planClip, planFingerprint, videoPlanStillValid } from '../server/clip-plan.mjs';
 
 const caps = (models = VIDEO_MODELS) =>
   normalizeVideoCapabilities({ capabilityVersion: `sha256:${'b'.repeat(64)}`, capabilities: structuredClone(models) });
@@ -57,9 +57,10 @@ test('gambar ke video: model preferred, bawaan Topview, start_frame bertipe deng
   assert.equal(p.model, 'seedance-2.5');
   assert.equal(p.modelSource, 'topview');
   assert.equal(p.taskType, 'image_to_video');
-  assert.deepEqual(p.parameters, { duration: 30, resolution: 720, nativeAudio: false });
+  // Klip tanpa durasi memakai rekomendasi (1 beat aksi = 3 detik, dijepit ke 4), bukan bawaan Topview 30 (butir 15).
+  assert.deepEqual(p.parameters, { duration: 4, resolution: 720, nativeAudio: false });
   assert.deepEqual(p.inputs, [{ role: 'start_frame', source: { kind: 'canvas_node', nodeId: 'node_gen_1' }, mention: { shortCode: 'img_1' } }]);
-  assert.equal(p.prompt, 'Start frame <<@img_1>>.\n\nShe turns her wrist.\n\nGAYA');
+  assert.equal(p.prompt, `Start frame <<@img_1>>.\n\nShe turns her wrist.\n\n${TEMPO_TEXT.normal}\n\nGAYA`);
   assert.doesNotMatch(p.prompt, /30|720|detik|seconds/);
 });
 
@@ -111,9 +112,16 @@ test('model tanpa frame akhir dan tanpa suara bawaan: frame akhir ditahan, suara
   assert.equal(p.parameters.aspectRatio, '16:9');
 });
 
-test('frame tanpa node di canvas proyek ditahan: canvas lain, node hilang, gambar terhapus', () => {
-  assert.match(plan({ startFrame: { panelId: 'pn_3', imageId: 'img_3' } }).problems.join(), /tidak dibuat di canvas proyek ini/);
-  assert.match(plan({}, { nodes: new Map() }).problems.join(), /sudah tidak ada di canvas Topview/);
+test('frame tanpa node di canvas proyek: berkas lokal diunggah saat dikirim; tanpa berkas ditahan; gambar terhapus', () => {
+  // Diubah 29 Nov 2026 (laporan Ay node unggahan "sudah tidak ada di canvas"): canvas lain dan node hilang tidak lagi
+  // ditahan bila berkas gambarnya ada di PC ini.
+  const other = plan({ startFrame: { panelId: 'pn_3', imageId: 'img_3' } });
+  assert.deepEqual(other.problems, []);
+  assert.equal(other.inputs[0].source.kind, 'codex_upload');
+  assert.match(other.notes.join(), /ada di canvas lain; gambarnya di PC ini diunggah ke canvas proyek saat klip dikirim/);
+  const gone = plan({}, { nodes: new Map() });
+  assert.deepEqual(gone.problems, []);
+  assert.match(gone.notes.join(), /tidak terbaca lagi di canvas Topview \(mungkin dihapus atau diarsipkan\); gambarnya di PC ini diunggah ulang/);
   assert.match(plan({ startFrame: { panelId: 'pn_1', imageId: 'img_hilang' } }).problems.join(), /gambar panel tidak ada lagi/);
   assert.match(plan({ startFrame: null }).problems.join(), /Frame awal wajib diisi/);
 });
@@ -178,7 +186,8 @@ test('capabilities berganti (model baru, durasi 4 sampai 15) mengubah pilihan ta
   assert.deepEqual(durationOptions(fresh.tasks.image_to_video), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
   const p = plan({}, { models: changed });
   assert.equal(p.model, 'model-baru');
-  assert.deepEqual(p.parameters, { duration: 8, resolution: 720 });
+  // Rekomendasi dijepit ke enum model baru, bukan default Topview-nya (8).
+  assert.deepEqual(p.parameters, { duration: 4, resolution: 720 });
   assert.match(plan({ params: { duration: 20 } }, { models: changed }).problems.join(), /4 sampai 15 detik/);
 });
 

@@ -494,6 +494,21 @@ dan seterusnya diberi arahan variasi (bagian 13.2), karena varian berprompt sama
 - Perkiraan di dialog: Codex `N job, 108 sampai 135 detik per job` (angka dari log lembar Codex Ay 28 Nov, tertulis di
   `CODEX_SHEET_SECONDS`), jadi 12 varian kira-kira 21,6 sampai 27 menit dan memakai jatah Codex 12 kali. Topview:
   `N x biaya satu gambar`; lama per gambar belum pernah diukur.
+- Perkiraan itu hanya benar bila Codex tidak punya job lain. Varian beberapa lembar yang berjalan bersamaan dikerjakan
+  **bergiliran**: sesudah satu varian tersimpan, varian berikutnya masuk ke ujung antrean, di belakang job lembar lain.
+  Contoh dari log Ay 29 Nov: 6 varian di 5 lembar dikerjakan L1v1, L2v1, …, L5v1, L1v2, dan seterusnya, jadi sesudah 15
+  menit baru 7 yang jadi. Sejak 29 Nov dialog menghitung job Codex lain di proyek ini, termasuk sisa varian yang belum
+  masuk antrean (`codexLanes`, `codexTurns`, `codexWaitText` di `public/js/antrean.js`, kontrak-antrean.md bagian 5).
+  Bila ada, kalimat waktu di atas dibuang dari ringkasan `role="status"` dan kalimat antrean tampil di baris sendiri di
+  bawahnya (`#gen-varian-antrean`, `data-testid="varian-antrean"`, ikut `aria-describedby` pilihan jumlah) di luar
+  wilayah live, karena kalimat itu berubah tiap job Codex lain maju dan akan dibacakan ulang tiap kali. Ringkasan hanya
+  berubah saat jumlah varian diganti atau saat Codex jadi kosong. Contoh lembar kelima x 6 varian sesudah 4 lembar lain masuk:
+  ringkasan `6 varian berarti 6 job Codex, dikerjakan satu per satu karena antrean Codex hanya menjalankan satu proses. Memakai jatah Codex 6 kali. Varian tidak dipotong …`,
+  lalu `Codex masih punya 24 job lain dari 4 lembar, termasuk 20 varian yang belum masuk antrean. Varian ini dikerjakan bergiliran dengan job itu, satu job tiap giliran, jadi varian terakhirnya kira-kira selesai dalam 54 sampai 67,5 menit (108 sampai 135 detik per lembar, menurut log lembar Codex 28 Nov).`
+  Dengan 1 varian kalimat antrean yang sama tampil di bawah "Satu lembar, seperti biasa: …" ("Lembar ini … jadi lembarnya …"). Dialog
+  Generate Codex yang bukan lembar bervarian menampilkannya sebagai paragraf sendiri (`data-testid="codex-antrean"`,
+  "Panel ini" atau "Kiriman ini"). Ada jalur selain lembar: jumlah tetap disebut, waktu tidak, karena belum pernah
+  diukur. Tanpa job Codex lain semua kalimat sama seperti sebelumnya. Topview tidak diubah.
 - `job.variant = { batchId, index, total, directed }`. `panel.variants = { batchId, total, done: [index], failed: [{ index, error }], cancelled? }`
   mencatat kelompok terakhir; ikut dikirim di event `panel`.
 - Gagal:
@@ -544,6 +559,12 @@ dan seterusnya diberi arahan variasi (bagian 13.2), karena varian berprompt sama
   varian yang belum berjalan" (Topview) atau "Hentikan Codex dan batalkan sisa varian", dan "Hapus varian lain" dengan
   dialog konfirmasi. Panel lembar bersub yang belum punya varian menampilkan satu kalimat petunjuk. Ubin kelompok
   berarahan (`directed`) menampilkan label arahannya ("Prompt apa adanya" untuk varian 1).
+- Kelompok yang sedang dikerjakan Codex (29 Nov 2026) mendapat satu kalimat di bawah ringkasan
+  (`codexGroupText`, `data-testid="varian-codex-giliran"`), supaya "Menunggu" tidak terbaca sebagai macet. Contoh
+  lembar 1 di kasus Ay: `Codex bergiliran dengan 19 job dari 4 lembar lain, termasuk 15 varian yang belum masuk antrean, satu job tiap giliran, jadi varian berikutnya di sini menunggu giliran job itu. Sisa 4 varian lembar ini kira-kira selesai dalam 34,2 sampai 42,8 menit (108 sampai 135 detik per lembar, menurut log lembar Codex 28 Nov).`
+  Tanpa lembar lain: `Codex mengerjakan varian satu per satu. Sisa <n> varian lembar ini kira-kira selesai dalam …`.
+  Kelompok di varian terakhirnya, atau yang sisanya dibatalkan, tidak punya varian berikutnya, jadi kalimat giliran
+  diganti: `Varian terakhir lembar ini kira-kira selesai dalam …` (jalur selain lembar: kalimat belum diukur). Ringkasan `role="status"` tidak berubah.
 - Deretan versi: varian bertanda "Varian <i>". Bingkai panel dan Antrean menyebut "Varian <i> dari <n>".
 - Dialog Gambar untuk varian lembar (29 Nov 2026, `data-testid="varian-nav"`): panah kiri dan kanan, atau tombol
   "Varian sebelumnya" dan "Varian berikutnya" (tinggi minimal 44px juga untuk mouse), pindah ke varian selesai
@@ -568,7 +589,8 @@ dan seterusnya diberi arahan variasi (bagian 13.2), karena varian berprompt sama
   memuat arahannya dengan sisa prompt utuh, pesanan Topview dan gambar memakai prompt variannya, batas 4000 per varian
   menahan pratinjau dan kirim, `nextVariant` untuk kelompok baru dan lama, dan label klien sama dengan server.
   `test/varian-panah.test.mjs`: urutan pindah varian di dialog Gambar (gagal dan berjalan dilewati, berhenti di ujung,
-  kelompok lain tidak tercampur, teks posisi).
+  kelompok lain tidak tercampur, teks posisi). `test/antrean-codex.test.mjs`: giliran Codex dan kalimat dialog,
+  antrean, dan kelompok varian (kontrak-antrean.md bagian 5).
 - Belum terbukti: generate asli, lama satu lembar di Topview, dan apakah arahan variasi benar-benar membuat Codex atau
   Topview mengubah kamera, pose, dan cahaya tanpa mengubah wajah dan busana.
 

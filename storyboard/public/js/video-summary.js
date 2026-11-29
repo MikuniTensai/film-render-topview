@@ -1,5 +1,6 @@
 // Tanpa impor browser supaya bisa diuji dengan node --test (pola selection.js).
 // Aturan pilih model dan durasi sama dengan server/clip-plan.mjs; angka pastinya tetap dari pratinjau server.
+import { DURATION_RULES, recommendDuration } from './durasi-klip.js';
 
 /** Durasi yang bisa dipilih: bilangan bulat positif dari enum capabilities. */
 export function durationOptions(task) {
@@ -20,12 +21,15 @@ export function clipModel(models, clip, settings) {
 }
 
 /** Durasi rencana klip dalam detik, atau null bila belum bisa ditentukan (daftar model belum terbaca). */
-export function plannedSeconds(clip, models, settings) {
+export function plannedSeconds(clip, models, settings, scene = null) {
   if (Number.isInteger(clip.params?.duration)) return clip.params.duration;
   const task = clipModel(models, clip, settings).entry?.tasks[clip.mode];
   const options = durationOptions(task);
   if (!options.length) return null;
-  return options.includes(task.defaults?.duration) ? task.defaults.duration : options[0];
+  // Sama dengan resolveVideoParams di server: rekomendasi durasi, atau cadangan 5 detik dijepit ke pilihan model.
+  const sound = typeof clip.params?.nativeAudio === 'boolean' ? clip.params.nativeAudio : clip.purpose === 'uji-lipsync';
+  if (scene) return recommendDuration({ scene, clip, options, soundOn: sound && ('nativeAudio' in task.enums || 'nativeAudio' in task.defaults) }).seconds;
+  return options.find((value) => value >= DURATION_RULES.fallback) ?? options[options.length - 1];
 }
 
 const activeVideo = (clip) => clip.videos.find((video) => video.id === clip.activeVideoId) || null;
@@ -50,11 +54,11 @@ export function summarizeDurations(project, models = [], estimates = {}, song = 
       if (clip.purpose !== 'produksi') continue;
       const video = activeVideo(clip);
       if (video) {
-        const seconds = Number.isFinite(video.durationSec) ? video.durationSec : plannedSeconds(clip, models, project.settings);
+        const seconds = Number.isFinite(video.durationSec) ? video.durationSec : plannedSeconds(clip, models, project.settings, scene);
         add(row.done, seconds);
         add(total.done, seconds);
       } else {
-        const seconds = plannedSeconds(clip, models, project.settings);
+        const seconds = plannedSeconds(clip, models, project.settings, scene);
         add(row.pending, seconds);
         add(total.pending, seconds);
         if (Number.isFinite(estimates[clip.id])) {
@@ -89,4 +93,10 @@ export function parseSongLength(text) {
   const match = /^(\d{1,3}):([0-5]\d)$/.exec(value) || /^()(\d{1,4})$/.exec(value);
   if (!match) return NaN;
   return Number(match[1] || 0) * 60 + Number(match[2]);
+}
+
+/** Model `video_edit` yang akan dipakai klip ini menerima gambar acuan, jadi wajah aset bisa dikirim. */
+export function editTakesFaces(models, clip, settings) {
+  const entry = clipModel(models, { ...clip, mode: 'video_edit' }, settings).entry;
+  return Boolean(entry?.tasks.video_edit?.roles.some((role) => role.role === 'reference_image' && role.max > 0));
 }

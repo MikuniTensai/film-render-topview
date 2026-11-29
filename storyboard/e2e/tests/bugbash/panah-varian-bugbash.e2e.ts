@@ -24,11 +24,19 @@ describe('bug bash: dialog Gambar varian', { tags: ['bugbash'] }, () => {
     await expect(dialog.getByText('Gambar aktif panel ini')).toBeVisible();
 
     expect((await api.panelByTitle(projectId, 'Induk panah')).activeImageId).toBe(variant1.id);
-    const focused = await browser.evaluate(() => {
-      const node = document.activeElement as HTMLElement;
-      return { tag: node.tagName, insideDialog: Boolean(node.closest('dialog[open]')) };
-    });
-    expect(focused, 'elemen yang fokus sesudah Jadikan gambar aktif').toMatchObject({ insideDialog: true });
+    // Fokus dipindah useEffect sesudah render, beberapa milidetik sesudah teks status tampil; selama itu fokus memang di
+    // BODY (diukur Vinka 29 Nov: 4 sampai 9 ms, juga di HEAD). Satu kali baca langsung sesudah toBeVisible membuat tes
+    // ini gagal acak saat mesin sibuk, jadi dibaca berulang. Fokus yang tetap di BODY masih gagal setelah batas waktu.
+    await expect
+      .poll(
+        () =>
+          browser.evaluate(() => {
+            const node = document.activeElement as HTMLElement;
+            return { tag: node.tagName, insideDialog: Boolean(node.closest('dialog[open]')) };
+          }),
+        { message: 'elemen yang fokus sesudah Jadikan gambar aktif' },
+      )
+      .toEqual({ tag: 'DD', insideDialog: true });
   });
 
   test('B7: dua panah kanan beruntun dari varian 1 sampai ke varian 4', async ({ app, screen, browser }) => {

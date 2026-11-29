@@ -4,7 +4,7 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact-htm.js';
 import { assetImageUrl, editPanel, modelForPanel, notify, projectAssets, projectHref, useStore } from './store.js';
 import { ASSET_KINDS, PANEL_ASSETS_MAX, activeOutfitImage, codexMentions, faceImagesOf, mainOutfit, panelMentions, refState } from './aset.js';
-import { mentionAt, mentionOptions, mentionQuery, outfitConflicts, shiftMentions, syncAssetIds, toDisplay, toStored } from './mention.js';
+import { mentionAt, mentionHistory, mentionOptions, mentionQuery, outfitConflicts, syncAssetIds, toDisplay, toStored } from './mention.js';
 import { AssetThumb, RefLine, refContext } from './aset-view.js';
 import { CODEX_MODEL } from './model-groups.js';
 import { Icon } from './icons.js';
@@ -55,7 +55,12 @@ export function MentionPrompt({ project, panel, id, limit }) {
   const popRef = useRef(null);
   // `live` memegang isi terbaru di antara dua render (perintah edit memicu input secara sinkron).
   const live = useRef(null);
-  if (!live.current) live.current = toDisplay(panel.prompt, assets);
+  const history = useRef(null);
+  if (!history.current) history.current = mentionHistory();
+  if (!live.current) {
+    live.current = toDisplay(panel.prompt, assets);
+    history.current.remember(live.current);
+  }
   const [, setVersion] = useState(0);
   const sent = useRef(panel.prompt);
   const inserting = useRef(null);
@@ -67,6 +72,7 @@ export function MentionPrompt({ project, panel, id, limit }) {
 
   const setLive = (next) => {
     live.current = next;
+    history.current.remember(next);
     setVersion((n) => n + 1);
   };
 
@@ -140,7 +146,7 @@ export function MentionPrompt({ project, panel, id, limit }) {
   const onInput = (event) => {
     const el = event.currentTarget;
     const before = live.current;
-    let next = shiftMentions(before.mentions, before.text, el.value);
+    let next = history.current.next(before, el.value, event.inputType);
     if (inserting.current) {
       next = [...next, inserting.current];
       inserting.current = null;

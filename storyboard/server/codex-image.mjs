@@ -40,6 +40,7 @@ import {
   cinemaSentence,
   composePrompt,
   findFreeSlot,
+  localImageKind,
   outfitCountText,
   outfitFields,
   outfitIdsOf,
@@ -409,15 +410,16 @@ function failCodex(panelId, job, error, stage = 'codex') {
  * Status login, cek berkas acuan, lalu satu `codex exec` di folder sementara baru. Dipakai job panel, setelan, dan
  * tandai. `edit` ({ bytes, text }): gambar yang diedit, ditulis ke folder masukan dan dilampirkan pertama. Lampiran
  * ber-`layout` (pola tata letak lembar) digambar ke folder masukan yang sama saat itu juga, tidak disimpan di proyek.
+ * Lampiran ber-`role: "mask"` (petunjuk area tanda coretan) ditulis dari `mask` (PNG) ke folder masukan itu juga.
  * Hasil berbentuk runCodexImage; galat sebelum exec juga `{ ok: false, error }`.
  */
-async function execCodex(projectId, job, signal, { purpose, label, dialog, edit = null }) {
+async function execCodex(projectId, job, signal, { purpose, label, dialog, edit = null, mask = null }) {
   const status = await getCodexStatus();
   if (status.state !== 'ready') {
     const code = status.state === 'not-installed' ? 'not-installed' : status.state === 'not-logged-in' ? 'not-logged-in' : 'failed';
     return { ok: false, error: codexError(code, status.detail) };
   }
-  const assets = job.attachments.filter((item) => !item.layout).map((item) => path.join(assetsDir(projectId), item.file));
+  const assets = job.attachments.filter((item) => item.file).map((item) => path.join(assetsDir(projectId), item.file));
   const missing = assets.find((file) => !fs.existsSync(file));
   if (missing) return { ok: false, error: codexError('failed', `Gambar acuan ${path.basename(missing)} sudah tidak ada. Buka dialog ${dialog} lagi.`) };
 
@@ -426,10 +428,16 @@ async function execCodex(projectId, job, signal, { purpose, label, dialog, edit 
   // Gambar yang diedit dan pola tata letak di folder tersendiri, bukan di folder job: pencari hasil mengambil gambar
   // terbaru di folder job, jadi masukan di sana akan terbaca sebagai hasil saat Codex selesai tanpa gambar. Juga bukan
   // di folder proyek, supaya job yang batal tidak meninggalkan berkas.
-  const editDir = edit || job.attachments.some((item) => item.layout) ? fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-masuk-')) : null;
+  const editDir = edit || job.attachments.some((item) => !item.file) ? fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-masuk-')) : null;
   let result;
   try {
-    const files = job.attachments.map((item) => (item.layout ? path.join(editDir, GUIDE_NAME) : path.join(assetsDir(projectId), item.file)));
+    const inputPath = (item) => {
+      if (item.layout) return path.join(editDir, GUIDE_NAME);
+      if (item.role === 'mask') return path.join(editDir, MASK_NAME);
+      return path.join(assetsDir(projectId), item.file);
+    };
+    const files = job.attachments.map(inputPath);
+    if (mask) fs.writeFileSync(path.join(editDir, MASK_NAME), mask);
     const layout = job.attachments.find((item) => item.layout)?.layout;
     if (layout) {
       const { width, height, columns, rows, frameRatio, frames } = layout;
@@ -550,7 +558,11 @@ export function failInterruptedCodex(panel) {
 
 const EDIT_NAME = 'potongan.png';
 const GUIDE_NAME = 'pola-tata-letak.png';
+const MASK_NAME = 'area-coretan.png';
 export const MARK_CROP_TEXT = 'The image to edit: a square crop of a music video still.';
+// Lampiran terakhir tanda coretan (kontrak-tandai.md bagian 14.3), dibuat dari coretan saat job berjalan.
+export const MARK_MASK_TEXT =
+  'Edit area guide: a black-and-white mask of attachment 1 at the same framing, white where the brushed strokes are. It is a guide only, not a picture to draw.';
 
 /** Job tandai dari mark.mjs masuk antrean yang sama dengan gambar panel dan desain ulang setelan. */
 export function enqueueMark(projectId, panelId, job) {
@@ -577,6 +589,7 @@ async function runMarkJob(panelId, found, signal) {
     label: 'tandai',
     dialog: 'Tandai',
     edit: { bytes: read.sent, text: MARK_CROP_TEXT },
+    mask: read.guide ?? null,
   });
   if (!result.ok) return failCodex(panelId, job, result.error);
   // Jatah Codex sudah terpakai, jadi hasil yang tidak bisa ditempel tetap disimpan (storeMarkResult).
@@ -813,34 +826,41 @@ export function failInterruptedOutfits(project) {
 // --- Frame klip: gambar Codex diunggah ke canvas proyek seperti gambar aset (tanpa kredit) ---
 
 /**
- * Gambar Codex yang dipakai sebagai frame klip belum ada di canvas Topview. Diunggah sekali per canvas
- * (prepare, PUT, media node), lalu nodeId disimpan di gambar, jadi clip-plan memperlakukannya seperti
- * gambar Topview. Dipanggil sebelum node frame dibaca.
+ * Frame klip yang rencananya `codex_upload` (`targets`: `{ panelId, imageId }` dari planClip): gambar buatan PC ini,
+ * gambar yang node-nya sudah tidak terbaca di canvas, atau gambar dari canvas lain. Diunggah dari berkas lokal
+ * (prepare, PUT, media node, tanpa kredit), lalu nodeId disimpan di gambar, jadi clip-plan memperlakukannya seperti
+ * gambar Topview. Satu gambar diunggah sekali walau dipakai beberapa klip. Unggahan yang sudah berhasil tetap tersimpan
+ * bila unggahan berikutnya gagal. Hasil: Map nodeId -> identitas dari jawaban pembuatan node.
  */
-export async function placeCodexFrames(project, clips) {
+export async function placeCodexFrames(project, clips, targets) {
   const canvasId = project.settings.canvasId;
-  for (const { scene, clip } of clips) {
-    for (const frame of [clip.startFrame, clip.endFrame].filter(Boolean)) {
-      const panel = scene.panels.find((item) => item.id === frame.panelId);
-      const image = panel?.images.find((item) => item.id === frame.imageId);
-      // Versi hasil tandai Topview juga hanya ada di PC ini (kontrak-tandai.md 13.5).
-      if (!image || (image.model !== CODEX_MODEL && !image.mark) || (image.nodeId && image.canvasId === canvasId)) continue;
-      try {
-        const bytes = await fsp.readFile(path.join(imagesDir(project.id), image.file));
-        const mime = image.file.endsWith('.png') ? 'image/png' : 'image/jpeg';
-        const objectKey = await topview.uploadImage({ canvasId, fileName: image.file, bytes, mime });
-        const size = cardSize(image.parameters?.aspectRatio);
-        const slot = findFreeSlot(await topview.getCanvasNodeBoxes(canvasId), Math.max(0, project.scenes.indexOf(scene)), size);
-        const what = image.model === CODEX_MODEL ? 'Codex' : 'hasil tandai';
-        const media = await topview.createMediaNode({ canvasId, url: objectKey, mimeType: mime, title: `${scene.title} / ${panel.title} (${what})`, ...slot });
-        setPanelImageNode(panel.id, image.id, { canvasId, nodeId: media.nodeId });
-        log('info', `${scene.title} / ${panel.title}: gambar ${what} diunggah ke canvas sebagai frame klip (tanpa kredit).`, { projectId: project.id });
-      } catch (err) {
-        throw new topview.TopviewError(`Gambar Codex panel "${panel.title || 'Tanpa judul'}" gagal diunggah ke canvas Topview: ${err.message}`, {
-          code: err.code,
-          status: err.status || 502,
-        });
-      }
+  const created = new Map();
+  const done = new Set();
+  for (const { panelId, imageId } of targets) {
+    if (done.has(imageId)) continue;
+    done.add(imageId);
+    const scene = clips.map((item) => item.scene).find((item) => item.panels.some((panel) => panel.id === panelId));
+    const panel = scene?.panels.find((item) => item.id === panelId);
+    const image = panel?.images.find((item) => item.id === imageId);
+    if (!image?.file) continue;
+    const what = localImageKind(image) || 'hasil Topview';
+    try {
+      const bytes = await fsp.readFile(path.join(imagesDir(project.id), image.file));
+      const mime = image.file.endsWith('.png') ? 'image/png' : 'image/jpeg';
+      const objectKey = await topview.uploadImage({ canvasId, fileName: image.file, bytes, mime });
+      const size = cardSize(image.parameters?.aspectRatio);
+      const slot = findFreeSlot(await topview.getCanvasNodeBoxes(canvasId), Math.max(0, project.scenes.indexOf(scene)), size);
+      const media = await topview.createMediaNode({ canvasId, url: objectKey, mimeType: mime, title: `${scene.title} / ${panel.title} (${what})`, ...slot });
+      setPanelImageNode(panel.id, image.id, { canvasId, nodeId: media.nodeId });
+      created.set(media.nodeId, media);
+      log('info', `${scene.title} / ${panel.title}: gambar ${what} diunggah ke canvas sebagai frame klip (tanpa kredit).`, { projectId: project.id });
+    } catch (err) {
+      const saved = created.size ? ` ${created.size} gambar lain sudah terunggah dan tersimpan, jadi tidak diunggah ulang.` : '';
+      throw new topview.TopviewError(
+        `Gambar ${what} panel "${panel.title || 'Tanpa judul'}" gagal diunggah ke canvas Topview: ${err.message}. Belum ada klip yang dikirim dan tidak ada kredit terpakai.${saved}`,
+        { code: err.code, status: err.status || 502 },
+      );
     }
   }
+  return created;
 }

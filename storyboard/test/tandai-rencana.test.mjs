@@ -77,6 +77,8 @@ test('options: semua angka batas dari satu tempat, ukuran gambar, dan rentang si
   assert.deepEqual(data.limits, {
     minSide: 120, maxSideRatio: 0.5, contextRatio: 0.15, featherRatio: 0.07, featherMin: 6,
     sendSize: 1024, squareTolerance: 0.02, seamWarnMean: null, instructionMax: 600, marksPerSend: 1,
+    // Coretan (kontrak bagian 14, 29 Nov): usulan, belum diuji dengan Codex atau Topview asli.
+    brushRadiusMin: 8, brushRadiusMax: 96, maskFeather: 6, maskStrokesMax: 100, maskPointsMax: 4000,
   });
   assert.equal(data.referenceMax, 5);
   assert.deepEqual(data.image, { id: seed.images.source.id, width: 400, height: 300, side: { min: 120, max: 150 } });

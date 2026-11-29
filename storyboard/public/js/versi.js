@@ -59,12 +59,19 @@ const minutesText = (seconds) => String(Math.round(seconds / 6) / 10).replace('.
 export const codexVariantTime = (count) =>
   `${minutesText(count * CODEX_SHEET_SECONDS.min)} sampai ${minutesText(count * CODEX_SHEET_SECONDS.max)} menit`;
 
-/** Kalimat perkiraan `count` varian di dialog Generate. `credit`: biaya satu gambar Topview yang sudah diformat, atau null. */
-export function variantEstimateText(engine, count, credit = null, totalCredit = null) {
+/**
+ * Kalimat perkiraan `count` varian di dialog Generate. `credit`: biaya satu gambar Topview yang sudah diformat, atau null.
+ * `queued`: Codex punya job lain; perkiraan waktu panel ini saja dibuang, karena kalimat antreannya (codexWaitText di
+ * antrean.js) tampil terpisah di luar `role="status"` supaya tidak dibacakan ulang tiap job lain maju.
+ */
+export function variantEstimateText(engine, count, credit = null, totalCredit = null, queued = false) {
   if (count < 2) return 'Satu lembar, seperti biasa: langsung dipotong ke sub adegan.';
   const kept = 'Varian tidak dipotong ke sub adegan dan tidak mengganti gambar aktif sampai kamu menekan "Pakai lembar ini".';
   if (engine === 'codex') {
-    return `${count} varian berarti ${count} job Codex, dikerjakan satu per satu karena antrean Codex hanya menjalankan satu proses. Menurut log lembar Codex 28 Nov (${CODEX_SHEET_SECONDS.min} sampai ${CODEX_SHEET_SECONDS.max} detik per job) butuh kira-kira ${codexVariantTime(count)}, dan memakai jatah Codex ${count} kali. ${kept}`;
+    const time = queued
+      ? `Memakai jatah Codex ${count} kali.`
+      : `Menurut log lembar Codex 28 Nov (${CODEX_SHEET_SECONDS.min} sampai ${CODEX_SHEET_SECONDS.max} detik per job) butuh kira-kira ${codexVariantTime(count)}, dan memakai jatah Codex ${count} kali.`;
+    return `${count} varian berarti ${count} job Codex, dikerjakan satu per satu karena antrean Codex hanya menjalankan satu proses. ${time} ${kept}`;
   }
   const cost = credit ? ` Perkiraan ${count} x ${credit} = ${totalCredit} kredit.` : '';
   return `${count} varian berarti ${count} pesanan Topview, dikirim satu per satu.${cost} Lama per gambar di Topview belum pernah diukur di aplikasi ini. ${kept}`;

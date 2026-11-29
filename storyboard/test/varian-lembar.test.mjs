@@ -442,7 +442,8 @@ test('gagal sebagian: varian yang gagal di Topview dicatat, sisanya tetap jalan,
   const proj = (job, variants, images) => ({ id: 'pr_x', scenes: [{ id: 's', panels: [{ id: 'p', title: 'Induk', images, job, variants }] }], assets: [] });
   const job2 = { status: 'running', queuedAt: '2026-11-28T10:00:02.000Z', startedAt: '2026-11-28T10:00:03.000Z', storyboard: {}, variant: { batchId: 'vb_1', index: 2, total: 3 } };
   let step = advance(emptyMemo('pr_x'), collectJobs({ project: proj(job2, { batchId: 'vb_1', total: 3, done: [1], failed: [] }, [{}]) }), '2026-11-28T10:00:04.000Z');
-  assert.equal(step.memo.known.values().next().value.detail, 'Varian 2 dari 3 · Induk');
+  // Sisa varian yang belum masuk antrean ikut disebut (kontrak-antrean.md bagian 5).
+  assert.equal(step.memo.known.values().next().value.detail, 'Varian 2 dari 3, 1 menunggu giliran · Induk');
   const job3 = { ...job2, status: 'queued', queuedAt: '2026-11-28T10:00:09.000Z', startedAt: undefined, variant: { batchId: 'vb_1', index: 3, total: 3 } };
   step = advance(step.memo, collectJobs({ project: proj(job3, { batchId: 'vb_1', total: 3, done: [1], failed: [{ index: 2, error: 'Konten ditolak oleh model' }] }, [{}]) }), '2026-11-28T10:00:10.000Z');
   assert.deepEqual(step.fresh.map((entry) => [entry.status, entry.error]), [['failed', 'Konten ditolak oleh model']]);

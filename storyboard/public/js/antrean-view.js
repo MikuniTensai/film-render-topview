@@ -13,7 +13,18 @@ import {
   useStore,
 } from './store.js';
 import { Icon } from './icons.js';
-import { STATUS_TEXT, advance, announcement, clearHistory, collectJobs, elapsed, emptyMemo, queueView } from './antrean.js';
+import {
+  STATUS_TEXT,
+  advance,
+  announcement,
+  clearHistory,
+  codexLanes,
+  codexQueueText,
+  collectJobs,
+  elapsed,
+  emptyMemo,
+  queueView,
+} from './antrean.js';
 
 const OPEN_KEY = 'antrean-terbuka';
 
@@ -176,9 +187,16 @@ export function AntreanDock() {
   };
 
   const extra = [unseen.done ? `${unseen.done} baru selesai` : '', unseen.failed ? `${unseen.failed} baru gagal` : ''].filter(Boolean);
-  const label = `Antrean generate: ${active.length ? `${active.length} berjalan atau antre` : 'tidak ada yang berjalan'}${extra.length ? `, ${extra.join(', ')}` : ''}`;
+  // Varian yang belum masuk antrean tetap job yang tersisa (kontrak-antrean.md bagian 5), jadi ikut di lencana.
+  const waiting = active.reduce((total, entry) => total + (entry.pending || 0), 0);
+  const left = active.length + waiting;
+  const activeText = waiting
+    ? `${left} job tersisa (${active.length} berjalan atau antre, ${waiting} varian menunggu giliran)`
+    : `${active.length} berjalan atau antre`;
+  const label = `Antrean generate: ${active.length ? activeText : 'tidak ada yang berjalan'}${extra.length ? `, ${extra.join(', ')}` : ''}`;
+  const codexText = codexQueueText(codexLanes(project));
   const badge = active.length
-    ? { tone: 'active', text: active.length }
+    ? { tone: 'active', text: left }
     : unseen.failed
       ? { tone: 'failed', text: unseen.failed + unseen.done }
       : unseen.done
@@ -214,6 +232,7 @@ export function AntreanDock() {
                   `
                 : html`
                     <h3 class="label-caps">Sedang berjalan (${active.length})</h3>
+                    ${codexText ? html`<p class="meta" data-testid="antrean-codex">${codexText}</p>` : null}
                     ${active.length
                       ? html`<ul class="antrean-list">${active.map((entry) => html`<${Row} key=${entry.id} ...${rowProps(entry)} />`)}</ul>`
                       : html`<p class="meta">Tidak ada yang sedang berjalan.</p>`}

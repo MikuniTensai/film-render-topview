@@ -1,6 +1,7 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.js';
 import {
   addClip,
+  addSubClips,
   addPanel,
   addPanelsFromClaude,
   addScene,
@@ -200,6 +201,13 @@ function PanelSwitch({ scene, panelId, clipId }) {
         `,
       )}
       <button type="button" class="button" onClick=${() => attempt(() => addClip(scene.id))}><${Icon} name="plus" />Tambah klip</button>
+      ${scene.panels
+        .filter((panel) => panel.images.find((image) => image.id === panel.activeImageId)?.storyboard)
+        .map(
+          (panel) => html`<button key=${`sub-${panel.id}`} type="button" class="button" onClick=${() => attempt(() => addSubClips(scene.id, panel.id))}>
+            <${Icon} name="stack" />Buat klip per sub: Panel ${panelCode(scene.panels, panel.id)}
+          </button>`,
+        )}
     </div>
   `;
 }
@@ -408,11 +416,19 @@ function PanelClaude({ scene, panel }) {
       if (job) markJobSeen(job.id);
       await startPanelPolishJob(panel.id);
     });
-  const close = () => markJobSeen(job.id);
+  const startId = `panel-claude-${panel.id}-mulai`;
+  // Tombol yang ditekan hilang bersama bagian tinjau. Tombol Sempurnakan dan isian Prompt visual tetap elemen yang sama
+  // sesudah digambar ulang, jadi fokus dipindah sebelum bagian tinjau ditutup.
+  const focusOn = (id) => (document.getElementById(id) || document.getElementById(`panel-prompt-${panel.id}`))?.focus();
+  const close = () => {
+    focusOn(startId);
+    markJobSeen(job.id);
+  };
   const shown = (stored) => toDisplay(stored, projectAssets()).text;
   const use = () => {
     const { title, prompt } = job.result;
     // Sama dengan isian Prompt visual: aset yang baru disebut langsung tampil di daftar aset panel.
+    focusOn(`panel-prompt-${panel.id}`);
     panel.assetIds = syncAssetIds(panel.assetIds, panel.prompt, prompt);
     editPanel(panel.id, { title, prompt });
     markJobSeen(job.id);
@@ -446,7 +462,7 @@ function PanelClaude({ scene, panel }) {
     return html`
       <div class="lirik-claude">
         <${RunBox} title="Claude sedang menyempurnakan judul dan prompt" since=${job.startedAt}>
-          <p class="meta">Isian sekarang tidak berubah selama Claude menulis. Batas waktu ${Math.round(job.timeoutMs / 60000)} menit.</p>
+          <p class="meta">Claude membaca isian saat tombol ditekan. Bila kamu mengetik selama menunggu, draf tidak bisa dipakai tanpa menulis ulang. Batas waktu ${Math.round(job.timeoutMs / 60000)} menit.</p>
         <//>
         <div class="button-row">
           <button type="button" class="button" disabled=${busy} onClick=${() => act(() => cancelJob(job.id))}>
@@ -461,6 +477,8 @@ function PanelClaude({ scene, panel }) {
 
   const fresh = job && !claudeSeen[job.id] ? job : null;
   const drafted = fresh?.status === 'done' ? fresh.result : null;
+  // Ketikan selama Claude menulis tidak ditimpa diam-diam; pola sama dengan ClipClaude di video-view.js.
+  const stale = Boolean(drafted) && drafted.basePrompt !== undefined && (drafted.basePrompt !== panel.prompt || drafted.baseTitle !== panel.title);
   const tagged = drafted ? drafted.added.map((id) => projectAssets().find((asset) => asset.id === id)?.name).filter(Boolean) : [];
   const review = drafted
     ? html`
@@ -476,10 +494,12 @@ function PanelClaude({ scene, panel }) {
             ? html`<p class="meta">Claude menandai ${tagged.map((name) => `@${name}`).join(', ')}. Asetnya ikut dipilih di panel ini saat draf dipakai.</p>`
             : null}
           ${drafted.notes.map((note) => html`<p class="ref-state" key=${note}><${Icon} name="warning" /><span>${note}</span></p>`)}
-          <p class="meta">Memakai draf mengganti kedua isian sekaligus. Aplikasi tidak menyimpan teks lamanya.</p>
+          ${stale
+            ? html`<p class="message" role="status">Judul panel atau Prompt visual sudah berubah sejak Claude mulai menulis, jadi draf ini tidak bisa dipakai tanpa menimpa ketikanmu. Tulis ulang dengan Claude, atau buang draf.</p>`
+            : html`<p class="meta">Memakai draf mengganti kedua isian sekaligus. Aplikasi tidak menyimpan teks lamanya.</p>`}
           <div class="button-row">
             <button type="button" class="button" disabled=${busy} onClick=${close}>Buang draf</button>
-            <button type="button" class="button" disabled=${busy} onClick=${use}>Pakai tulisan Claude</button>
+            <button type="button" class="button" disabled=${busy || stale} onClick=${use}>Pakai tulisan Claude</button>
           </div>
         </section>
       `
@@ -499,7 +519,7 @@ function PanelClaude({ scene, panel }) {
       ${review}
       ${finished}
       <div class="button-row">
-        <button type="button" class="button" disabled=${busy || empty} aria-describedby=${hintId} onClick=${start}>
+        <button id=${startId} type="button" class="button" disabled=${busy || empty} aria-describedby=${hintId} onClick=${start}>
           ${busy ? 'Memulai…' : drafted ? 'Tulis ulang dengan Claude' : 'Sempurnakan dengan Claude'}
         </button>
         <button

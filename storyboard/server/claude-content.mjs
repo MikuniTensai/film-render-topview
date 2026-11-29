@@ -3,10 +3,13 @@
 import { ALL_SINGERS, nameIn } from './lyrics.mjs';
 import { MARK_LIMITS } from './mark-image.mjs';
 import { stylesToSend } from './music-topview.mjs';
-import { MENTION_PATTERN, SHEET_FRAMES_MAX, mentionToken, outfitToken, panelCode, renderMentions } from './plan.mjs';
+import { MENTION_PATTERN, SHEET_FRAMES_MAX, faceLockOn, mentionToken, outfitToken, panelCode, panelOutfits, renderMentions } from './plan.mjs';
+import { frameSheetsOf, frameSourcePanelsOf, sceneRoom } from './clip-plan.mjs';
+import { PROMPT_MAX } from './config.mjs';
 import {
   ASSET_KINDS,
   ASSET_LIMITS,
+  CLIP_LIMITS,
   InputError,
   LYRICS_LIMITS,
   MAX_CLAUDE_SCENES,
@@ -406,14 +409,21 @@ const MARK_SCOPE_TEXT = { face: 'wajah saja', region: 'wajah dan busana di dalam
 
 const MARK_OBJECT_KIND = { prop: 'Prop (benda)', environment: 'Lokasi', custom: 'Lainnya' };
 
+// Tanda coretan (kontrak-tandai.md bagian 14.5): Claude hanya diberi letak relatif, bukan nama bagian wajah atau tubuh.
+const BRUSH_RULE =
+  '- Bila bentuk tanda coretan kuas, yang diubah hanya area coretan. Tulis instruksi untuk area itu saja, dan jangan menebak bagian wajah atau tubuh dari letak coretan; sebut bagiannya hanya bila catatan pengguna menyebutnya.';
+const brushShape = (brush) =>
+  `Bentuk tanda: coretan kuas, ${brush.strokes} goresan di bagian ${brush.places.join(', ')} kotak tanda, sebarannya ${brush.spread}, menutupi sekitar ${brush.share}% kotak. Kotak tanda ada di ${brush.where} gambar.`;
+
 /** Cakupan `object` (kontrak-tandai.md bagian 12.4): sasaran Prop, Lokasi, atau Lainnya, bukan wajah orang. */
-function markObjectTextPrompt(project, asset, draft) {
+function markObjectTextPrompt(project, asset, draft, brush) {
   return [
     `Tulis text: instruksi tambahan untuk satu kali edit gambar yang membuat ulang bagian bertanda di sebuah gambar panel, bahasa Inggris, maksimal ${MARK_LIMITS.instructionMax} karakter.`,
     '- Instruksi dasar edit itu sudah meminta isi kotak tanda diganti dengan aset sasaran mengikuti gambar acuannya dan deskripsinya, orang di dalam maupun di luar kotak tidak diubah, dan semua di luar kotak dipertahankan. Jangan mengulanginya; tulis hanya hal khusus yang perlu diperhatikan, satu sampai tiga kalimat.',
     '- Bila catatan pengguna terisi, ubah catatan itu menjadi instruksi yang jelas tanpa menambah permintaan baru. Bila kosong, tulis ciri aset sasaran yang paling perlu tepat, hanya dari bahan: untuk benda bentuk, bahan, warna, dan ukuran relatifnya; untuk lokasi arsitektur, bahan, dan suasananya.',
     '- Kamu tidak melihat gambarnya. Jangan mengarang isi gambar (pose, orang, benda lain) dan jangan meminta perubahan pada orang atau di luar kotak tanda.',
     '- Jangan menulis instruksi yang melanggar gaya visual proyek.',
+    ...(brush ? [BRUSH_RULE] : []),
     '',
     bahan([
       `Nama proyek: ${project.title}`,
@@ -423,6 +433,7 @@ function markObjectTextPrompt(project, asset, draft) {
       `Aset sasaran: ${asset.name}`,
       `Deskripsi aset: ${orEmpty(asset.description)}`,
       'Cakupan: isi kotak tanda diganti dengan aset ini',
+      ...(brush ? [brushShape(brush)] : []),
       'Catatan pengguna:',
       orEmpty(draft),
     ]),
@@ -431,10 +442,11 @@ function markObjectTextPrompt(project, asset, draft) {
 
 /**
  * `asset`: aset sasaran tanda (Karakter, atau Prop/Lokasi/Lainnya untuk cakupan `object`). `outfit`: setelan acuan
- * busana untuk cakupan `region`, atau null. `draft`: catatan Ay.
+ * busana untuk cakupan `region`, atau null. `draft`: catatan Ay. `brush`: ringkasan tanda coretan (brushPlace di
+ * mark.mjs), atau null.
  */
-export function markTextPrompt(project, asset, { scope, draft, outfit }) {
-  if (scope === 'object') return markObjectTextPrompt(project, asset, draft);
+export function markTextPrompt(project, asset, { scope, draft, outfit, brush = null }) {
+  if (scope === 'object') return markObjectTextPrompt(project, asset, draft, brush);
   const wardrobe = outfit ? `${outfit.name}: ${orEmpty(outfit.description)}` : '(tidak ada setelan bernama, busana mengikuti gambar acuan karakter)';
   return [
     `Tulis text: instruksi tambahan untuk satu kali edit gambar yang membuat ulang bagian bertanda di sebuah gambar panel, bahasa Inggris, maksimal ${MARK_LIMITS.instructionMax} karakter.`,
@@ -443,6 +455,7 @@ export function markTextPrompt(project, asset, { scope, draft, outfit }) {
     '- Ikuti cakupan: pada "wajah saja" jangan meminta perubahan busana, penutup kepala, rambut, atau aksesori; pada "wajah dan busana" busana mengikuti setelan acuan di bahan.',
     '- Kamu tidak melihat gambarnya. Jangan mengarang isi gambar (pose, latar, benda, orang lain) dan jangan meminta perubahan di luar kotak tanda.',
     '- Aturan busana di gaya visual proyek (misalnya berkerudung, tertutup, lengan panjang) wajib dipatuhi. Jangan menulis instruksi yang melanggarnya.',
+    ...(brush ? [BRUSH_RULE] : []),
     '',
     bahan([
       `Nama proyek: ${project.title}`,
@@ -452,6 +465,7 @@ export function markTextPrompt(project, asset, { scope, draft, outfit }) {
       `Deskripsi karakter: ${orEmpty(asset.description)}`,
       `Cakupan: ${MARK_SCOPE_TEXT[scope]}`,
       ...(scope === 'region' ? [`Setelan acuan: ${wardrobe}`] : []),
+      ...(brush ? [brushShape(brush)] : []),
       'Catatan pengguna:',
       orEmpty(draft),
     ]),
@@ -1119,4 +1133,286 @@ export function sceneCommandFromClaude(output, { project, scene, openId = null }
   const order = named.length ? [...named, ...scene.panels.map((panel) => panel.id).filter((id) => !named.includes(id))] : null;
   const moved = order && order.some((id, i) => id !== scene.panels[i].id) ? order : null;
   return { draft: { summary: output.summary.trim(), operations, order: moved, notes } };
+}
+
+// ---------- Sempurnakan Prompt gerak klip (docs/kontrak-claude.md bagian 4.8, docs/kontrak-video.md butir 11) ----------
+// Draf tidak disimpan di server: layar klip menampilkan sebelum dan sesudah, lalu Ay yang menyimpan lewat PATCH clips/<cid>.
+
+const CLIP_NOTES_MAX = 400;
+
+export const CLIP_POLISH_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['scenePrompt', 'prompt'],
+  // Batas mentah isian klip. Jatah prompt akhir dihitung setelah token jadi nama, jadi dicek clipPolishFromClaude.
+  properties: { scenePrompt: text(CLIP_LIMITS.scenePrompt, 1), prompt: text(CLIP_LIMITS.prompt, 1), notes: text(CLIP_NOTES_MAX) },
+};
+
+const CLIP_MODE_TEXT = { image_to_video: 'dari gambar panel', text_to_video: 'dari teks', video_edit: 'edit dengan acuan' };
+
+/**
+ * Karakter yang boleh ditulis sebagai token di Prompt gerak: Karakter panel frame (dengan sub adegan bila framenya lembar
+ * storyboard); tanpa frame, semua Karakter proyek.
+ */
+export function clipCharacterIds(project, scene, clip) {
+  const panels = frameSourcePanelsOf(scene, clip);
+  const characters = project.assets.filter((asset) => asset.kind === 'character');
+  if (!panels.length) return characters.map((asset) => asset.id);
+  const ids = new Set(panels.flatMap((panel) => panel.assetIds || []));
+  return characters.filter((asset) => ids.has(asset.id)).map((asset) => asset.id);
+}
+
+/**
+ * Jatah gabungan Prompt adegan dan Prompt gerak dari rencana `probe` (video.mjs clipPlanner dengan Prompt adegan satu
+ * karakter dan Prompt gerak kosong), lihat sceneRoom di clip-plan.mjs. `{ fixed, room, parts }`.
+ */
+export const clipPolishRoom = (probe) => sceneRoom(probe);
+
+// Claude tidak menghitung karakter dengan tepat (laporan Ay 29 Nov 2026: draf 222 karakter di atas jatah), jadi yang
+// diminta 85% jatah nyata, dalam karakter yang Claude tulis (token @{…} 18 karakter, biasanya lebih panjang dari hasil
+// renderMentions). Sepertiga untuk Prompt gerak, sisanya Prompt adegan.
+const CLIP_TARGET_SHARE = 0.85;
+
+/** Batas per isian yang diminta dari Claude, dalam karakter tulisan (token dihitung 18 karakter). */
+export function clipPolishTargets(room) {
+  const total = Math.max(2, Math.floor(room * CLIP_TARGET_SHARE));
+  const prompt = Math.max(1, Math.min(CLIP_LIMITS.prompt, Math.round(total / 3)));
+  return { scenePrompt: Math.max(1, Math.min(CLIP_LIMITS.scenePrompt, total - prompt)), prompt };
+}
+
+/**
+ * Permintaan ulang sesudah draf pertama membuat prompt akhir lebih dari PROMPT_MAX: bahan yang sama ditambah draf itu,
+ * panjang akhirnya, dan berapa yang harus dikurangi (lebih dari selisihnya, karena Claude tidak menghitung tepat).
+ */
+export function clipPolishRetryPrompt(prompt, overflow) {
+  const excess = overflow.chars - overflow.limit;
+  const cut = Math.ceil(excess * 1.5) + 100;
+  const slow = overflow.slow || [];
+  return [
+    prompt,
+    '',
+    ...(excess > 0
+      ? [`PERCOBAAN KEDUA: draf sebelumnya membuat prompt akhir ${overflow.chars.toLocaleString('id-ID')} karakter, lebih ${excess.toLocaleString('id-ID')} dari batas ${overflow.limit.toLocaleString('id-ID')}. Tulis ulang lebih ringkas: kurangi gabungan scenePrompt dan prompt minimal ${cut.toLocaleString('id-ID')} karakter dari draf sebelumnya. Pertahankan token, siapa, di mana, urutan beat, dan aksi utama; buang pengulangan dan detail kecil.`]
+      : []),
+    ...(slow.length
+      ? [`${excess > 0 ? '' : 'PERCOBAAN KEDUA: '}draf sebelumnya memakai kata ${slow.map((word) => `"${word}"`).join(', ')}, padahal tempo klip normal. Tulis ulang tanpa kata itu dan tanpa padanannya, juga untuk gerak kamera: gerak dan bicara berjalan dengan kecepatan nyata.`]
+      : []),
+    bahan(['Draf sebelumnya, scenePrompt:', overflow.scenePrompt, 'Draf sebelumnya, prompt:', overflow.prompt]),
+  ].join('\n');
+}
+
+// Kata yang membuat generator memperlambat gerak (laporan Ay 29 Nov 2026: semua adegan jadi slow motion).
+const SLOW_WORDS = /\b(?:slow(?:ly|er|est|-?mo(?:tion)?)?|slo-?mo|lambat|perlahan(?:-lahan)?)\b/gi;
+
+/** Kata lambat di teks, huruf kecil dan unik, urut kemunculan. */
+export const slowWordsIn = (text) => [...new Set((text.match(SLOW_WORDS) || []).map((word) => word.toLowerCase()))];
+
+const PART_LABEL = (part) => `${part.label} ${part.chars.toLocaleString('id-ID')}`;
+
+// Token di bahan ditulis bersama namanya, supaya Claude tahu siapa yang disebut panel frame.
+const namedTokens = (project, value) =>
+  (value || '').replace(MENTION_PATTERN, (token, id) => {
+    const asset = project.assets.find((item) => item.id === id);
+    return asset ? `${asset.name} (${token})` : '';
+  });
+
+/**
+ * `base`: planClip dengan Prompt adegan satu karakter dan Prompt gerak kosong, dari data Topview pratinjau (video.mjs
+ * clipPlanner). Darinya diambil model, jatah gabungan, bagian tetap, dan acuan wajah yang benar-benar ikut terkirim.
+ * Claude menyusun ulang klip dari struktur cerita scene (permintaan Ay 29 Nov 2026), jadi semua panel scene ikut.
+ * `advice`: durationAdvice rencana klip dengan isian aslinya (base memakai Prompt gerak kosong, jadi beat teksnya hilang).
+ */
+export function clipPolishPrompt(project, scene, clip, base, advice = base.durationAdvice) {
+  const { room, parts } = clipPolishRoom(base);
+  const target = clipPolishTargets(room);
+  const details = base.inputDetails || [];
+  // `face`: gambar wajah aset sebagai acuan utama (kontrak-video.md butir 14); `card`: kartu aset (acuan utama bila
+  // wajah aset tidak bermention, atau acuan busana di sampingnya).
+  const faces = new Set(details.filter((input) => input.face === 'face').map((input) => input.assetId));
+  const cards = new Set(details.filter((input) => input.face === 'card' || input.face === 'face').map((input) => input.assetId));
+  const faceDetails = (id) => details.filter((input) => input.face === 'detail' && input.assetId === id).length;
+  const ids = clipCharacterIds(project, scene, clip);
+  const outfits = new Map();
+  for (const panel of frameSourcePanelsOf(scene, clip)) for (const [id, worn] of panelOutfits(project, panel)) if (!outfits.has(id)) outfits.set(id, worn);
+  const anchor =
+    clip.mode === 'text_to_video'
+      ? 'tanpa frame dan tanpa acuan wajah, jadi wajah karakter tidak dijamin sama'
+      : faces.size
+        ? 'gambar wajah aset Karakter ikut dikirim sebagai acuan wajah utama; wajah tiap karakter mengikuti gambar wajah asetnya, bukan wajah di frame scene atau lembar storyboard (frame hanya acuan komposisi, aksi, dan latar)'
+        : cards.size
+          ? 'gambar acuan wajah (kartu aset Karakter di canvas Topview) ikut dikirim; wajah dikunci ke acuan itu'
+        : clip.mode === 'image_to_video'
+          ? 'tidak ada gambar acuan wajah yang dikirim; wajah dikunci ke frame awal'
+          : 'kartu wajah tidak ikut dikirim; wajah dijaga lewat gambar acuan frame';
+  const characterLines = ids.map((id) => {
+    const asset = project.assets.find((item) => item.id === id);
+    const worn = outfits.get(id);
+    const status =
+      clip.mode === 'text_to_video'
+        ? 'tanpa acuan wajah'
+        : faces.has(id)
+          ? `gambar wajah aset dikirim sebagai acuan wajah utama${details.some((input) => input.face === 'card' && input.assetId === id) ? ', kartu aset sebagai acuan busana' : ''}, bersama ${faceDetails(id)} detail wajah lain`
+          : cards.has(id)
+            ? `kartu siap di Topview, dikirim sebagai acuan wajah bersama ${faceDetails(id)} detail wajah`
+            : 'tidak dikirim sebagai acuan wajah';
+    const wardrobe = worn ? ` Setelan ${worn.outfit.name}: ${orEmpty(worn.outfit.description)}.` : '';
+    return `${mentionToken(id)} = ${asset.name}: ${orEmpty(asset.description)}${wardrobe} [${status}]`;
+  });
+  // Posisi frame klip di struktur scene: panel frame, dan bila lembar storyboard, urutan sub di gambar grid itu.
+  const marks = new Map();
+  const mark = (id, text) => marks.set(id, [...(marks.get(id) || []), text]);
+  [
+    [clip.mode === 'text_to_video' ? null : clip.startFrame, clip.mode === 'video_edit' ? 'gambar acuan klip' : 'frame awal klip'],
+    [clip.mode === 'image_to_video' ? clip.endFrame : null, 'frame akhir klip'],
+  ].forEach(([frame, label]) => {
+    if (!frame) return;
+    const sheet = frameSheetsOf(scene, { mode: 'image_to_video', startFrame: frame })[0];
+    if (!sheet) return;
+    mark(sheet.panel.id, sheet.subs.length ? `${label}, lembar storyboard ${sheet.subs.length} frame` : label);
+    sheet.subs.forEach((sub, index) => mark(sub.id, `frame ${index + 1} di lembar ${label}`));
+  });
+  const storyRows = scene.panels.map((panel) => {
+    const code = panelCode(scene.panels, panel);
+    const indent = '  '.repeat(code.split('.').length - 1);
+    const where = marks.has(panel.id) ? ` [${marks.get(panel.id).join('; ')}]` : '';
+    return `${indent}- ${panel.parentId ? 'Sub' : 'Panel'} ${code} "${orEmpty(panel.title)}"${where}: ${orEmpty(namedTokens(project, panel.prompt))}`;
+  });
+  const faceNotes = base.notes.filter((note) => /wajah/i.test(note));
+  const style = (scene.styleOverride || '').trim() || (project.settings.stylePrompt || '').trim();
+  const lock = faceLockOn(project.settings) && clip.mode !== 'text_to_video' && ids.length > 0;
+  const soundOn = base.parameters?.nativeAudio === true;
+  const slowTempo = clip.tempo === 'lambat';
+  const seconds = advice ? (advice.chosen ?? advice.recommended) : base.parameters?.duration;
+  return [
+    'Susun ulang isi KLIP SASARAN dari struktur cerita scene, dalam bentuk JSON sesuai schema: Prompt adegan dan Prompt gerak.',
+    'Keduanya dikirim ke generator video AI lewat Topview. Prompt adegan MENGGANTIKAN prompt panel frame dan deskripsi karakter yang biasanya ditambahkan otomatis; gaya visual, kunci wajah, dan paragraf Audio tetap ditambahkan otomatis (lihat "Bagian tetap" di bahan). Tulis seperti sutradara memberi arahan satu shot kepada kameramen dan pemain.',
+    `- Panjang: scenePrompt paling banyak ${target.scenePrompt.toLocaleString('id-ID')} karakter dan prompt paling banyak ${target.prompt.toLocaleString('id-ID')} karakter, dihitung seperti yang kamu tulis (satu token @{...} = 18 karakter). Batas ini keras: tulisan yang membuat prompt akhir lebih dari ${PROMPT_MAX.toLocaleString('id-ID')} karakter ditolak aplikasi. Lebih baik ringkas dan lengkap daripada panjang.`,
+    '- scenePrompt: ringkasan adegan yang setia pada struktur cerita scene di bahan: siapa, di mana, dan urutan beat sesuai frame klip (bila framenya lembar storyboard, urut frame/sub di lembar itu), ditambah ciri identitas penting tiap karakter yang tampil secara ringkas (rambut, busana, tubuh dari deskripsi dan setelannya). Jangan mengarang kejadian di luar struktur cerita.',
+    '- Wajah: bila bahan menyebut gambar wajah aset dikirim sebagai acuan wajah utama, wajah tiap karakter mengikuti gambar wajah asetnya. Panel, sub, dan lembar storyboard hanya pendukung apa yang dilakukan karakter (komposisi, aksi, latar), bukan patokan wajah. Jangan menulis ciri wajah yang tidak ada di deskripsi aset atau yang bertentangan dengannya (bentuk wajah, mata, hidung, usia, warna kulit).',
+    '- prompt: satu paragraf arahan gerak. Urutannya: satu aksi utama; satu gerak kamera dengan framing yang konkret (misalnya "dolly-in from medium shot to medium close-up" atau "static wide shot, locked off"); aksi mikro di tubuh (napas, kedip, jari, bahu); cahaya atau suasana hanya bila berubah selama klip; beat akhir yang jelas (posisi dan ekspresi di detik terakhir).',
+    `- Durasi: ${seconds ? `klip ini ${seconds} detik` : 'durasi klip belum diketahui'}${advice ? `, rekomendasi aplikasi ${advice.recommended} detik (${advice.reason})` : ''}. Satu klip = satu beat utama, paling banyak dua, yang muat wajar dalam durasi itu. Bila frame klip memuat lebih banyak beat (misalnya lembar storyboard), ambil yang muat dan sebut di notes bahwa sisanya lebih baik jadi klip sendiri ("Buat klip per sub"). Jangan mengubah durasi; bila durasi lain lebih pas, usulkan di notes, misalnya "Durasi usulan: 4 detik, karena ...".`,
+    slowTempo
+      ? '- Tempo: lambat. Slow motion disengaja dan kalimat tempo sudah ditambahkan otomatis; tulis sedikit aksi supaya muat dalam durasi.'
+      : '- Tempo: normal. Gerak dan bicara berjalan dengan kecepatan nyata, seperti orang biasa bergerak dan mengobrol; kalimat tempo sudah ditambahkan otomatis. Jangan menulis slow, slowly, slow motion, slow-mo, lambat, atau perlahan, termasuk untuk gerak kamera.',
+    `- notes: boleh kosong. Satu atau dua kalimat untuk Ay bila ada yang perlu ia periksa, misalnya sudut wajah yang berisiko atau beat yang dipangkas supaya muat. Bukan ringkasan prompt. Maksimal ${CLIP_NOTES_MAX} karakter.`,
+    '- Bahasa: ikuti bahasa Prompt gerak sekarang; bila kosong, ikuti bahasa prompt panel di struktur scene. Jangan menerjemahkan.',
+    '- Bila Prompt gerak atau Prompt adegan sekarang terisi, pertahankan maksud dan aksinya, perjelas yang samar, buang yang bertentangan dengan frame. Bila kosong, usulkan dari struktur scene: gerak wajar yang bermula dari frame awal (dan berakhir di frame akhir bila ada).',
+    '- Tanpa kata sifat kosong (epic, cinematic, beautiful, stunning, masterpiece). Tulis hal yang terlihat di layar.',
+    '- Jangan menulis teks, tulisan, logo, atau subtitle di video.',
+    soundOn
+      ? '- Suara bawaan model NYALA: model membuat suara sendiri. Paragraf "Audio:" (kutipan dialog dengan penuturnya, lirik atau dialog scene, suasana suara) sudah ditambahkan otomatis. Di scenePrompt dan prompt, tulis siapa yang berbicara atau bernyanyi dan kapan, dengan token penuturnya, misalnya "@{…} turns to the camera and says the line, lips clearly visible". Jangan mengarang kalimat ucapan baru di luar bahan, dan jangan menulis musik latar.'
+      : '- Suara bawaan model MATI: video tanpa suara. Jangan menulis dialog atau lirik yang harus diucapkan, suara, atau musik; gerak bibir hanya bila jelas bagian dari adegan.',
+    '- Gaya visual dan kunci wajah sudah ditambahkan otomatis. Jangan mengulangnya.',
+    'Menjaga wajah karakter:',
+    '- Tiap karakter yang bergerak di klip ditulis sebagai tokennya dari daftar "Aset yang boleh disebut". Wajahnya dijaga lewat acuan yang tertulis di daftar itu.',
+    '- Gerak kepala dan ekspresi ditulis bertahap dan jelas (misalnya "turns her head slightly toward the camera, a small smile forms"), supaya identitas tetap. Hindari wajah tertutup tangan, rambut, benda, atau bayangan; blur gerak di wajah; putaran kepala yang cepat; perubahan usia, rambut, makeup, atau busana.',
+    '- Sudut wajah tetap dekat dengan sudut di frame. Profil penuh hanya untuk karakter yang detail wajahnya ikut dikirim (misalnya lembar wajah 3in1 berisi profil kiri dan kanan); tanpa detail wajah, batasi sampai tiga perempat dan jangan membelakangi kamera lalu berbalik.',
+    '- Bila wajah dikunci ke frame awal, jaga wajah tetap terlihat seperti di frame awal dan jangan membuat karakter keluar lalu masuk lagi ke frame.',
+    'Sebutan aset ditulis sebagai token @{...}:',
+    '- Semua token di Prompt gerak dan Prompt adegan sekarang wajib ada di scenePrompt atau prompt baru, disalin persis huruf demi huruf. Letaknya boleh dipindah.',
+    '- Sebut tiap karakter yang tampil dengan tokennya paling sedikit sekali di scenePrompt, supaya acuan wajahnya terhubung.',
+    '- Hanya token dari daftar "Aset yang boleh disebut" atau yang sudah ada di Prompt gerak dan Prompt adegan sekarang. Jangan membuat token atau id baru, dan jangan menulis nama karakter tepat di sebelah tokennya.',
+    NAMED_PEOPLE_RULE,
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      `Jenis video: ${videoTypeText(project.brief)}`,
+      ...(project.brief ? ['Cerita dan suasana:', orEmpty(project.brief.story)] : []),
+      `Scene: ${orEmpty(scene.title)}`,
+      `Konsep: ${orEmpty(scene.concept)}`,
+      `Lirik atau dialog: ${orEmpty(scene.lyrics)}`,
+      `Catatan adegan: ${orEmpty(scene.note)}`,
+      `Mode klip: ${CLIP_MODE_TEXT[clip.mode] || clip.mode}`,
+      `Model video: ${orEmpty(base.modelName)}${base.parameters?.duration ? `, durasi ${base.parameters.duration} detik` : ''}`,
+      `Suara bawaan: ${soundOn ? 'nyala (paragraf Audio sudah ditambahkan otomatis)' : 'mati'}`,
+      `Durasi klip: ${seconds ? `${seconds} detik${advice && advice.chosen === null ? ' (belum dipilih Ay, memakai rekomendasi)' : ''}` : '(tidak diketahui)'}`,
+      `Rekomendasi durasi: ${advice ? `${advice.recommended} detik (${advice.reason})` : '(tidak ada)'}`,
+      `Tempo klip: ${slowTempo ? 'lambat (slow motion disengaja)' : 'normal (kecepatan nyata, tanpa slow motion)'}`,
+      'Struktur cerita scene (semua panel berurutan, sub menjorok di bawah induknya; tanda [..] = posisi frame klip):',
+      ...(storyRows.length ? storyRows : ['(scene belum punya panel)']),
+      'Gaya visual (sudah ditambahkan otomatis):',
+      orEmpty(style),
+      `Acuan wajah: ${anchor}.`,
+      `Kunci wajah (sudah ditambahkan otomatis): ${lock ? 'ya' : 'tidak'}`,
+      'Aset yang boleh disebut (token = nama, deskripsi, setelan, status acuan wajah):',
+      ...(characterLines.length ? characterLines : ['(tidak ada karakter)']),
+      ...(faceNotes.length ? ['Catatan acuan wajah dari rencana klip:', ...faceNotes.map((note) => `- ${note}`)] : []),
+      `Bagian tetap prompt akhir (otomatis, karakter): ${parts.length ? parts.map(PART_LABEL).join(', ') : '(tidak ada)'}.`,
+      `Jatah nyata gabungan scenePrompt + prompt sesudah token dirender: ${room.toLocaleString('id-ID')} karakter dari batas ${PROMPT_MAX.toLocaleString('id-ID')}. Batas yang diminta: scenePrompt ${target.scenePrompt.toLocaleString('id-ID')}, prompt ${target.prompt.toLocaleString('id-ID')} karakter tulisan.`,
+      '--- KLIP SASARAN ---',
+      `Judul klip: ${orEmpty(clip.title)}`,
+      'Prompt adegan sekarang:',
+      orEmpty(clip.scenePrompt),
+      'Prompt gerak sekarang:',
+      orEmpty(clip.prompt),
+    ]),
+  ].join('\n');
+}
+
+/**
+ * Jawaban Claude yang sudah lolos schema menjadi draf Prompt adegan dan Prompt gerak. `clip`: kedua isian yang dibaca
+ * Claude; `characterIds`: clipCharacterIds; `measure({ scenePrompt, prompt })`: panjang prompt akhir planClip dengan
+ * kedua isian itu. Token karangan dibuang dan aset di luar daftar jadi nama biasa (disebut di `notes`); token setelan jadi
+ * token karakter karena setelan mengikuti panel frame. Token Ay yang hilang dari kedua isian, isian kosong, dan prompt
+ * akhir di atas PROMPT_MAX menggagalkan job (dihitung ulang, tidak dipotong).
+ */
+export function clipPolishFromClaude(output, { project, clip, characterIds, measure }) {
+  const assetOf = (id) => project.assets.find((asset) => asset.id === id);
+  // Token aset yang sudah dihapus tidak terlihat Ay dan tidak terkirim, jadi tidak wajib dipertahankan.
+  const kept = new Set(
+    [...`${clip.prompt || ''}\n${clip.scenePrompt || ''}`.matchAll(MENTION_PATTERN)].filter((match) => assetOf(match[1])).map((match) => match[0]),
+  );
+  const invented = new Set();
+  const plain = new Set();
+  const clean = (value) =>
+    value
+      .replace(MENTION_PATTERN, (token, id) => {
+        if (kept.has(token)) return token;
+        const asset = assetOf(id);
+        if (!asset) {
+          invented.add(id);
+          return '';
+        }
+        if (!characterIds.includes(id)) {
+          plain.add(asset.name);
+          return asset.name;
+        }
+        return mentionToken(id);
+      })
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/ +([,.;:])/g, '$1')
+      .trim();
+  const scenePrompt = clean(output.scenePrompt);
+  const prompt = clean(output.prompt);
+  if (!scenePrompt) return { problem: 'Claude mengirim Prompt adegan kosong.' };
+  if (!prompt) return { problem: 'Claude mengirim Prompt gerak kosong.' };
+  const lost = [...kept].filter((token) => !scenePrompt.includes(token) && !prompt.includes(token));
+  if (lost.length) {
+    const names = lost.map((token) => assetOf(token.slice(2, 17))?.name || token).join(', ');
+    return { problem: `Claude menghapus sebutan ${names} dari Prompt adegan dan Prompt gerak. Sebutan yang sudah ada harus tetap utuh.` };
+  }
+  for (const [label, value] of [['Prompt adegan', scenePrompt], ['Prompt gerak', prompt]]) {
+    if (value.length > CLIP_LIMITS.prompt) {
+      return { problem: `${label} dari Claude ${value.length.toLocaleString('id-ID')} karakter, lebih dari batas ${CLIP_LIMITS.prompt.toLocaleString('id-ID')}.` };
+    }
+  }
+  // `slow`: kata lambat di draf klip bertempo normal; job meminta tulis ulang sekali (kontrak-claude.md 4.8).
+  const slow = clip.tempo === 'lambat' ? [] : slowWordsIn(`${scenePrompt}\n${prompt}`);
+  const total = measure({ scenePrompt, prompt });
+  if (total > PROMPT_MAX) {
+    // `overflow`: draf yang sudah dirapikan, untuk percobaan ulang dan untuk ditampilkan (Pakai nonaktif).
+    return {
+      problem: `Dengan tulisan Claude, prompt akhir ${total.toLocaleString('id-ID')} karakter, lebih ${(total - PROMPT_MAX).toLocaleString('id-ID')} dari batas Topview ${PROMPT_MAX.toLocaleString('id-ID')}.`,
+      overflow: { scenePrompt, prompt, chars: total, limit: PROMPT_MAX, slow },
+    };
+  }
+  const notes = [
+    ...(slow.length
+      ? [`Draf masih memakai ${slow.map((word) => `"${word}"`).join(', ')} padahal tempo klip normal. Hapus kata itu sebelum Pakai, atau pilih tempo Lambat bila memang disengaja.`]
+      : []),
+    ...(invented.size ? [`${invented.size} sebutan dengan id aset yang tidak ada di proyek ini dibuang.`] : []),
+    ...(plain.size ? [`${[...plain].join(', ')} ditulis sebagai nama biasa karena tidak ada di panel frame klip ini.`] : []),
+    ...(output.notes?.trim() ? [`Catatan Claude: ${output.notes.trim()}`] : []),
+  ];
+  return { draft: { scenePrompt, prompt, chars: total, limit: PROMPT_MAX, notes }, slow };
 }

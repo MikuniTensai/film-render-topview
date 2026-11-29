@@ -736,3 +736,201 @@ Kontrol 23/23 lulus. Tertangkap 11 dari 11: M01 berputar di ujung (3 gagal), M02
 Target `hp`/`hp360` sendiri, langkah agen, jalur Topview server sungguhan, generate asli dan kepatuhan model, tinggi target di desktop dengan mouse, Meta+panah, kelompok yang masih berjalan saat dialog terbuka, jendela NiteMovie, pembaca layar, kontras.
 
 Folder sementara (tidak dihapus): `.e2e\vinka\2911-panah\`, `scratchpad\vinka-panah\` (alat probe, `jalan-mutan.sh`, 12 salinan tanpa junction, log mutan), folder run di `storyboard\e2e\.tmp\`. Tidak ada berkas yang dihapus.
+
+## 22. Putaran 10: sisa job dan giliran Codex di antrean, dialog, dan kelompok varian (Tia, 29 Nov 2026)
+
+Objek: repo `storyboard`, branch `main`, sha `ff2de6d` + perubahan belum di-commit. Fitur: kontrak-antrean.md bagian 5, kontrak-sub-adegan.md 13.2 dan 13.4. Laporan Tia: `2026-11-29-tia-antrean-varian-codex.md`. Bukti lengkap: `C:\Users\Mochamad Yusuf\.agents\evidence\2026-11-29-vinka-e2e-antrean-codex.md`.
+
+### 22.1 Putusan
+
+**LULUS dengan 2 temuan rendah.** Server uji tidak bisa menahan job Codex, jadi state antre disuntik ke jawaban GET proyek di browser (`browser.route`). Hasil yang lulus: angka dialog (5 lembar x 6 varian: 24 job lain, 54 sampai 67,5 menit; 1 varian: 9 sampai 11,3 menit), pop up (23 job, 18 varian, 41,4 sampai 51,8 menit), kelompok L1 dan L3, lencana 23, teks lama tanpa job lain, serta batal, gagal, dan Topview yang tidak dihitung sebagai giliran Codex. Juga lulus: tampilan 360 px, keyboard, dan kalimat pop up dan kelompok yang berada di luar wilayah live. `codexTurns` cocok dengan antrean server (shift, lalu push ke ujung sesudah varian selesai), dengan 0 selisih pada 2000 state acak.
+
+### 22.2 Bug
+
+| Id | Keparahan | Ringkasan | Repro |
+| --- | --- | --- | --- |
+| V1 | Rendah | Kelompok yang dibatalkan, atau yang sedang menjalankan varian terakhir, tetap bertuliskan "jadi varian berikutnya di sini menunggu giliran job itu" walau tidak ada varian berikutnya (`codexGroupText`) | diag scratch `vinka-batal-diag.e2e.ts`, output di bukti |
+| V2 | Rendah | Kalimat antrean ada di `#gen-varian-hint` (`role=status`), jadi sekitar 540 karakter dibacakan ulang setiap kali job Codex lembar lain maju selagi dialog terbuka | diag scratch `vinka-status-diag.e2e.ts` |
+
+B6: tesnya yang rapuh, bukan bug produk. Saat teks status muncul, fokus selalu di BODY, lalu pindah ke DD status 4 sampai 9 ms kemudian (juga di HEAD). Fokus akhirnya selalu DD dalam 18 run. Repo: 10/10 bugbash lulus sebelum tes diubah. B6 sekarang membaca fokus dengan `expect.poll` dan menuntut DD. Mutan tanpa efek fokus tetap gagal.
+
+### 22.3 Tes baru
+
+| Berkas | Isi |
+| --- | --- |
+| `tests\smoke\antrean-codex.e2e.ts` | 8 tes smoke: lencana, pop up, kelompok L1 dan L3, dialog x6 dan x1, teks lama, batal/gagal/Topview |
+| `tests\rilis\antrean-codex-sempit.e2e.ts` | 4 tes rilis: 360 px pop up dan kelompok, keyboard, wilayah live |
+| `tests\bugbash\panah-varian-bugbash.e2e.ts` | B6 memakai poll |
+
+### 22.4 Angka run (repo, port 4417)
+
+| Run | Exit | Baris output |
+| --- | --- | --- |
+| `npm run bugbash` x10 (sebelum B6 diubah) | 0 x10 | `Tests  3 passed (3)` |
+| `npm run smoke` | 0 | `Tests  130 passed (130)` (122 + 8) |
+| `npm run rilis:tanpa-agen` | 0 | `Tests  146 passed (146)` (134 + 12) |
+| `npm run bugbash` x3 | 0 x3 | `Tests  3 passed (3)` |
+
+### 22.5 Mutan (salinan `scratchpad\vinka\salinan-kini`, repo tidak diubah)
+
+Kontrol 12/12 lulus. Tertangkap 8 dari 8: M1 lencana dari baris, M2 batal dihitung, M3 giliran berurutan, M4 dialog mengabaikan jumlah varian, M5 job gagal jadi jalur, M6 kalimat kelompok di `role=status`, M7 teks lama hilang, M8 efek fokus B6 dihapus. Salinan HEAD: 11 gagal, 1 lulus ("teks lama"). Junction dilepas dengan `cmd /c rmdir` tanpa `/s`.
+
+### 22.6 Belum terverifikasi
+
+Target `hp`/`hp360` sendiri (viewport disetel di tes), pembaca layar sungguhan, job Codex asli dan event SSE asli (ditiru), job Codex proyek lain, langkah agen, dan suite Node penuh (angka 822/715/104 berasal dari Nisa).
+
+Folder sementara (tidak dihapus): `scratchpad\vinka\`, folder run di `storyboard\e2e\.tmp\`. Tidak ada berkas yang dihapus.
+
+## 23. Putaran 10b: verifikasi perbaikan V1 dan V2 (Tia, 29 Nov 2026)
+
+Objek: repo `storyboard`, branch `main`, sha `ff2de6d` + perubahan belum di-commit. Bukti lengkap: `C:\Users\Mochamad Yusuf\.agents\evidence\2026-11-29-vinka-e2e-antrean-codex.md`, bagian "Putaran 2".
+
+### 23.1 Putusan
+
+**LULUS.** V1 dan V2 tertutup, tidak ada bug baru.
+- V2: `#gen-varian-hint` (`role=status`) tidak bermutasi saat job Codex lain maju (diag: `mutasi status=0`, kalimat antrean 24 -> 23 job), berubah saat jumlah varian diganti, dan sekali saat Codex jadi kosong. Kalimat antrean ada di `#gen-varian-antrean` tanpa role live dan ikut `aria-describedby` pilihan jumlah. Perilaku ini benar.
+- V1: kelompok dibatalkan (berjalan atau antre) dan varian terakhir (berjalan atau antre di giliran 2) menulis "Varian terakhir lembar ini kira-kira selesai dalam ...", tanpa "varian berikutnya di sini menunggu giliran". Kelompok tanpa jalur lain yang masih punya varian tetap memakai kalimat lama.
+- Catatan, bukan bug (sudah ada sebelumnya): saat jumlah diganti, status sempat berisi "Menghitung ulang rencana…" sebelum teks baru.
+
+### 23.2 Tes
+
+`tests\smoke\antrean-codex.e2e.ts`: :139 dan :167 disesuaikan (status tanpa kalimat antrean, kalimat antrean lewat `getByTestId('varian-antrean')`, cek di luar wilayah live; :139 juga cek `aria-describedby`). Baru: :222 kelompok dibatalkan, :238 varian terakhir antre di giliran 2.
+
+### 23.3 Angka run (repo, port 4417)
+
+| Run | Exit | Baris output |
+| --- | --- | --- |
+| `npm run smoke` | 0 | `Tests  132 passed (132)` (130 + 2) |
+| `npm run rilis:tanpa-agen` | 0 | `Tests  148 passed (148)` (146 + 2) |
+| `npm run bugbash` | 0 | `Tests  3 passed (3)` |
+| `node --test test/antrean-codex.test.mjs test/varian-lembar.test.mjs` | 0 | `tests 21`, `pass 20`, `fail 0`, `skipped 1` |
+
+### 23.4 Mutan (salinan `scratchpad\vinka\salinan-v12`, port 4419, repo tidak diubah)
+
+Kontrol 14/14 lulus sebelum dan sesudah. Tertangkap 6 dari 6: M1 `role=status` di span antrean (2 gagal), M1b span di dalam `aria-live` (2 gagal, lewat cek wilayah live), M2 span keluar dari `aria-describedby` (1), M3 `queued` selalu false (1), M4 penjaga V1 dihapus (2), M5 kalimat V1 memakai total giliran (2).
+
+### 23.5 Belum terverifikasi
+
+Pembaca layar sungguhan, target `hp`/`hp360` sendiri, job Codex dan event SSE asli (ditiru lewat `browser.route` dan `store.setState`), job Codex proyek lain, langkah agen, suite Node penuh.
+
+Folder sementara (tidak dihapus): `scratchpad\vinka\salinan-v12\`, `scratchpad\vinka\v12\`, `/tmp/vinka-ac.txt`, folder run di `storyboard\e2e\.tmp\`. Junction dilepas dengan `cmd /c rmdir` tanpa `/s`. Tidak ada berkas yang dihapus.
+
+## 24. Putaran 11: prompt panel, tag wajah, dan kunci wajah di klip video (Tia, 29 Nov 2026)
+
+Dinilai: perubahan belum di-commit di atas `ff2de6d` (branch `main`), diff `~/.agents/evidence/2026-11-29-tia-klip-tag-wajah/perubahan.diff`, kontrak `docs/kontrak-video.md` butir 10 dan bagian 5. Bukti lengkap: `~/.agents/evidence/2026-11-29-vinka-e2e-klip-tag-wajah.md`.
+
+### 24.1 Putusan
+
+**LULUS dengan dua bug kecil (rendah), tidak menahan.** Semua kasus tepi di brief berperilaku sesuai kontrak: tidak ada `@{` mentah (juga token setelan `@{as/os}`), token `<<@kode>>` satu per acuan (sebutan ganda, Karakter tanpa sebutan @, Karakter hanya di prompt gerak), frame akhir dari panel yang sama tidak dobel, panel tanpa Karakter tanpa kunci wajah, sakelar mati, batas role penuh oleh acuan manual, `text_to_video` tanpa panel, dan preview-stale saat prompt PANEL atau sakelar diubah sesudah pratinjau (409 lewat server sungguhan + MCP tiruan).
+
+- **BUG-KTW-1 (rendah):** porsi di pesan batas prompt tidak menghitung kalimat peran input (`Visual reference <<@img_1>>.`, `Start frame ...`). Contoh: total 4576, jumlah porsi 4546 (selisih 30 = kalimat peran 28 + pemisah). Dampak: Ay tidak bisa mencocokkan angka porsi dengan total; arah "pendekkan bagian terpanjang" tetap benar. Repro: `test/klip-tag-wajah-vinka.test.mjs` "BUG-KTW-1" (todo, gagal).
+- **BUG-KTW-2 (rendah):** saat acuan manual melebihi batas `reference_image`, catatan menulis "2 sudah dipakai" padahal 3 dipilih (`max - Math.max(0, room)` di `faceReferences`). Pesan masalah klipnya benar ("3 dipilih"), jadi klip tetap tertahan dengan benar; hanya catatannya menyesatkan. Repro: "BUG-KTW-2" (todo, gagal).
+- Catatan, bukan bug: sebutan aset yang sudah dihapus menjadi string kosong dan paragraf panel diawali spasi (perilaku `renderMentions` yang sudah ada, sama di jalur gambar); kunci wajah `video_edit` menyebut "visual reference" juga saat node frame tanpa shortCode (tidak ada kalimat `Visual reference`); petunjuk "dan kunci wajah" tampil walau panel frame tanpa Karakter; petunjuk Prompt gerak tidak terhubung ke textarea lewat `aria-describedby` (pola lama).
+
+### 24.2 Tes yang ditambah
+
+- `test/klip-tag-wajah-vinka.test.mjs`: 9 kasus tepi lulus + 2 repro bug bertanda `todo`.
+- `test/klip-tag-wajah-api-vinka.test.mjs`: 5 tes server sungguhan melawan MCP tiruan (port acak, bukan 4317, data di `os.tmpdir`): pratinjau, preview-stale karena prompt panel, preview-stale karena sakelar, prompt yang sampai di Topview tiruan = pratinjau, kartu `selection: 'primary'`.
+- `scripts/seed.mjs`: proyek "Uji Klip Tag Wajah" (`seedKlipWajah`, `KLIP_WAJAH`).
+- `helpers/klip-wajah.ts`: Topview tiruan di browser; `/video/preview` dijawab `planClip` aplikasi atas proyek seed dari API.
+- `tests/smoke/klip-tag-wajah.e2e.ts` (5): petunjuk per mode, sakelar mati, isi "Lihat prompt yang dikirim" untuk tiga mode, baris "Acuan wajah otomatis: Wajah Vinka (+2 detail wajah), Wajah Afris (+1 detail wajah)."
+- `tests/rilis/klip-tag-wajah-sempit.e2e.ts` (2): 360 px tanpa luber, target summary >= 44 px; Tab + Enter membuka "Lihat prompt yang dikirim" dengan cincin fokus.
+
+### 24.3 Angka run (repo, port 4417, `E2E_TELEMETRY_DISABLED=1`)
+
+| Run | Exit | Baris output |
+| --- | --- | --- |
+| `npm run smoke` | 0 | `Tests  137 passed (137)` (132 + 5) |
+| `npm run rilis:tanpa-agen` | 0 | `Tests  155 passed (155)` (148 + 7) |
+| `npm run bugbash` | 0 | `Tests  3 passed (3)` |
+| `node --test` 7 berkas terkait (lihat bukti) | 0 | `tests 83`, `pass 81`, `fail 0`, `todo 2` |
+
+### 24.4 Belum terverifikasi
+
+Topview asli: apakah Seedance menerima kartu `selection: 'primary'` + node detail wajah sebagai `reference_image`, batas acuan video yang benar-benar diterima, dan kepatuhan hasil pada prompt panel dan kunci wajah. Di e2e, `refreshProjection`, `readNodes`, dan perkiraan biaya server tidak dilewati (dicakup tes API di atas). Suite Node penuh, target `hp`/`hp360` sendiri, pembaca layar sungguhan, langkah agen, uji mutasi.
+
+Folder sementara (tidak dihapus): `storyboard\e2e\.tmp\vinka-seed-cek\` (cek seed), folder run di `storyboard\e2e\.tmp\`, log di scratchpad sesi. Probe `test\_vinka-probe.tmp.mjs` buatan sendiri sudah dihapus setelah isinya dipindah ke tes resmi.
+
+## 25. Putaran 12: Sempurnakan Prompt gerak klip dengan Claude (Tia, 29 Nov 2026)
+
+Dinilai: perubahan belum di-commit di atas `ff2de6d` (branch `main`), kontrak `docs/kontrak-claude.md` 4.8 dan 8, `docs/kontrak-video.md` butir 11. Bukti lengkap: `~/.agents/evidence/2026-11-29-vinka-e2e-klip-sempurnakan.md`.
+
+### 25.1 Putusan
+
+**LULUS BERSYARAT.** Alur yang dijanjikan berjalan: tombol di bawah Prompt gerak, memuat dengan "Batalkan penulisan", gagal dengan "Coba lagi"/"Tutup", sebelum/sesudah dengan `@Nama`, jumlah karakter, catatan, "Pakai" menyimpan token lewat PATCH, "Buang" tidak menyimpan, nonaktif dengan alasan tertulis (Topview belum siap, klip sedang dibuat), antrean "Sempurnakan klip" / "Scene 1 / Klip 1". Server: 401, 409 `clip-busy`, 409 `busy` dengan `jobId`, tiga klik bersamaan menghasilkan tepat satu job, batal tidak mengubah klip. Ada satu bug sedang yang sebaiknya diperbaiki sebelum rilis (BUG-KSC-3), satu bug sedang di batas karakter (BUG-KSC-1), dan tiga bug rendah.
+
+| Bug | Tingkat | Dampak bagi Ay | Repro |
+| --- | --- | --- | --- |
+| BUG-KSC-3 | sedang | Hapus Karakter menulis ulang sebutannya jadi nama di prompt panel, tetapi tidak di Prompt gerak klip. Sejak fitur ini Prompt gerak memegang token, jadi subjek kalimat hilang diam-diam: editor tidak menampilkannya, prompt ke Topview membuangnya (`"@{as_…} waves."` tersisa, harapan `"Afris waves."`). Dialog konfirmasi hapus aset juga tidak menyebut klip. Akibat lanjutan (3b): Sempurnakan gagal "Claude menghapus sebutan @{as_…}" dengan token mentah yang tidak pernah dilihat Ay. | `test/klip-sempurnakan-vinka.test.mjs` BUG-KSC-3 dan 3b (todo) |
+| BUG-KSC-1 | sedang | `maxlength` 3500 dihitung atas teks tampilan (`@Vinka` 6 karakter), batas server atas teks tersimpan (token 18 karakter). Dekat batas, kotak menerima ketikan, server menolak (400, notifikasi "Perubahan belum tersimpan"), dan ketikan hilang saat muat ulang. Penghitung menulis panjang tersimpan ("3500 / 3500") padahal yang terlihat 3488. | `tests/bugbash/klip-sempurnakan-bugbash.e2e.ts` BUG-KSC-1 |
+| BUG-KSC-4 | rendah-sedang | Kotak Prompt gerak tetap bisa diketik selama Claude menulis, padahal layar berkata "Prompt gerak sekarang tidak berubah selama Claude menulis". "Pakai" menimpa ketikan baru tanpa peringatan (tidak ada cek draf usang seperti `applyAssetDraft`). Kotak "sekarang" di tinjauan memang menampilkan teks baru, jadi masih bisa terlihat. Pola sama dengan `PanelClaude`. | bugbash BUG-KSC-4; perilaku server dicatat di tes Node "Prompt gerak diubah selama Claude menulis" |
+| BUG-KSC-2 | rendah (a11y) | Sesudah "Pakai tulisan Claude" atau "Buang draf" dengan keyboard, fokus jatuh ke `<body>`. Pola sama dengan `PanelClaude`. | bugbash BUG-KSC-2a, 2b |
+| BUG-KSC-5 | rendah (warisan) | Salah ketik di dalam `@Vinka` lalu Ctrl+Z: teks kembali `@Vinka turns.`, tetapi yang tersimpan `@Vinka` mentah, bukan token. Layar terlihat sama, tag wajah hilang. Mekanisme sama dengan Prompt visual panel. | bugbash BUG-KSC-5 |
+
+Catatan, bukan bug: pemeriksaan `clip-busy` terjadi sebelum `await clipPlanner`, jadi generate klip yang dimulai di sela itu tidak tertangkap (jendela sempit, belum dibuktikan); `measure` memakai proyek saat job dimulai, jadi jumlah karakter bisa usang bila prompt panel diubah selama Claude menulis.
+
+Temuan lingkungan uji: mengosongkan `STORYBOARD_CLAUDE_BIN`/`STORYBOARD_CODEX_BIN` saja tidak cukup di PC ini. Dengan PATH user, `resolveBin()` menemukan `claude.exe` npm dan `resolveCodexBin()` menemukan `~/.agents/bin/codex.exe`, sehingga tes yang lupa `useFakeClaude` bisa menjalankan biner asli. Suite dijalankan dengan PATH bersih dan home sementara (keduanya `null`, dicek tanpa menjalankan apa pun).
+
+### 25.2 Tes yang ditambah
+
+- `test/klip-sempurnakan-vinka.test.mjs`: 8 lulus (401, 409 `clip-busy` termasuk antre dan job gagal yang tidak menahan, 409 `busy` + `jobId`, tiga klik bersamaan, batal, draf usang dicatat) + 2 todo (BUG-KSC-3, 3b).
+- `e2e/helpers/klip-claude.ts`: proyek klip per tes lewat API, Claude tiruan di browser (POST clip-polish, GET job, batal), akhir job lewat `trackJob` di store aplikasi.
+- `e2e/tests/smoke/klip-sempurnakan.e2e.ts` (14): tombol di bawah Prompt gerak, batal, sebelum/sesudah, Pakai, Buang, gagal + Coba lagi, gagal + Tutup, nonaktif (Topview, klip dibuat) dengan `aria-describedby`, 401 server sungguhan, `@Nama` ↔ token saat mengetik, nama kembar, nama aset diganti, antrean.
+- `e2e/tests/rilis/klip-sempurnakan-sempit.e2e.ts` (3): 360 px tanpa luber dan tombol >= 44 px, Tab dari Prompt gerak ke tombol dengan cincin fokus lalu Enter, Tab ke "Pakai tulisan Claude" lalu Enter menyimpan.
+- `e2e/tests/bugbash/klip-sempurnakan-bugbash.e2e.ts` (5 repro, gagal selama bug ada).
+
+Catatan jujur: percobaan pertama BUG-KSC-5 lulus palsu karena simpanan tertunda belum terkirim saat dibaca; setelah `flushSaves()` repro gagal sesuai bugnya.
+
+### 25.3 Angka run (repo, port 4417 untuk e2e, `E2E_TELEMETRY_DISABLED=1`)
+
+| Run | Exit | Baris output |
+| --- | --- | --- |
+| `npm run smoke` | 0 | `Tests  151 passed (151)` (137 + 14) |
+| `npm run rilis:tanpa-agen` | 0 | `Tests  172 passed (172)` (155 + 14 + 3) |
+| `npm run bugbash` | 1 | `Tests  5 failed \| 3 passed (8)`: 5 yang gagal = repro BUG-KSC-1, 2a, 2b, 4, 5 |
+| `npm test` (PATH bersih, home/data/CODEX_HOME sementara, port 45917) | 1 | `tests 879`, `pass 872`, `fail 2`, `skipped 3`, `todo 2`; 2 gagal = baseline (regex path Codex, KN3.5) |
+
+### 25.4 Belum terverifikasi
+
+Claude asli (mutu arahan, kepatuhan aturan token dan wajah), Topview asli (jatah dari capabilities dan kartu wajah sungguhan), event SSE `claude` asli di layar (ditiru lewat `trackJob`), cabang Windows `resolveBin`/`resolveCodexBin` di mesin lain, target `hp`/`hp360` sendiri, pembaca layar sungguhan, langkah agen, uji mutasi.
+
+Folder sementara (tidak dihapus): `scratchpad\vinka-ksc\` (pembungkus `aman.sh`, log, folder `run-*`), folder run di `storyboard\e2e\.tmp\`, `os.tmpdir()\storyboard-vinka-ksc-*` dihapus sendiri oleh tes saat selesai.
+
+## 26. Putaran 13: Tandai coretan dan wajah aset sebagai acuan klip (Tia, 29 Nov 2026)
+
+Repo `main` @ `ff2de6d` + pohon kerja belum di-commit. Bukti lengkap: `C:\Users\Mochamad Yusuf\.agents\evidence\2026-11-29-vinka-tandai-coretan-wajah-aset.md` dan folder sebelahnya.
+
+### 26.1 Verdict
+
+- Tandai coretan: LULUS BERSYARAT. Luar coretan identik byte (alfa juga, juga di dalam kotak), batas, tepi gambar non-persegi, penghapus, Urungkan, pindah mode, data lama terbukti. Bug: BUG-T1 (sedang).
+- Wajah aset di klip: LULUS BERSYARAT. Urutan slot, unggah sekali, gagal tanpa kredit, token satu per acuan, mode bawaan terbukti. Bug: BUG-W3 (sedang, a11y), BUG-W1 dan BUG-W2 (rendah).
+
+### 26.2 Bug
+
+| Id | Tingkat | Ringkas | Repro |
+| --- | --- | --- | --- |
+| BUG-T1 | sedang | Hitung coretan sinkron: 100 x 40 titik r 96 = 5,5 dtk per langkah; GET lain menunggu 3010 ms selama pratinjau | `test/tandai-coretan-vinka.test.mjs` V-T8, `test/tandai-coretan-api-vinka.test.mjs` V-A5 (todo) |
+| BUG-W3 | sedang | Enter di "Pakai acuan wajah aset": peringatan hilang, fokus jatuh ke body | `e2e/tests/bugbash/klip-wajah-aset-bugbash.e2e.ts` KB1 (gagal selama bug ada) |
+| BUG-W1 | rendah | shortCode wajah tidak pernah diketahui: tiap kiriman mengunggah ulang wajah, node yatim | `test/klip-wajah-aset-vinka.test.mjs` V-W2 (todo) |
+| BUG-W2 | rendah | Dua generate serentak: submit 1, unggah wajah 2 | `test/klip-wajah-aset-vinka.test.mjs` V-W3 (todo) |
+
+Catatan: kontras isian overlay kuning 45% di latar putih 1,18:1 (di latar kuning 1,02:1), hanya halo 1 px yang membedakan; perlu tinjauan Uci.
+
+### 26.3 Tes yang ditambah
+
+- Node: `test/tandai-coretan-vinka.test.mjs` (7 lulus + 1 todo), `test/tandai-coretan-api-vinka.test.mjs` (5 + 1 todo), `test/klip-wajah-aset-vinka.test.mjs` (4 + 2 todo). `test/fake-topview.mjs`: saklar `mediaNoShortCode` (bawaan mati).
+- e2e bugbash: `tandai-coretan-bugbash.e2e.ts` (TB1 sampai TB5, lulus), `klip-wajah-aset-bugbash.e2e.ts` (KB1 repro gagal, KB2 sampai KB4 lulus).
+
+### 26.4 Angka run
+
+| Run | Exit | Baris output |
+| --- | --- | --- |
+| `npm test` baseline | 1 | tests 939, pass 934, fail 2, skipped 3 |
+| `npm test` sesudah | 1 | tests 959, pass 950, fail 2, skipped 3, todo 4; 2 gagal = baseline (regex path Codex, KN3.5) |
+| `npm run smoke` | 0 | `Tests  162 passed (162)` |
+| `npm run rilis:tanpa-agen` | 0 | `Tests  190 passed (190)` |
+| `npm run bugbash` | 1 | `Tests  1 failed \| 16 passed (17)`: yang gagal = repro KB1 (BUG-W3) |
+
+### 26.5 Belum terverifikasi
+
+Codex, Topview, Claude asli; Codex membaca petunjuk hitam-putih sebagai mask; sambungan 6 px di gambar asli; kontras overlay di gambar Ay; sentuh dan target `hp`; pembaca layar; voice di Audio dan Sempurnakan klip hanya lewat tes Tia; uji mutasi.

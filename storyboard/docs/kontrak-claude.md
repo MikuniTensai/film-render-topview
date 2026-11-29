@@ -41,6 +41,15 @@ child.stdin.end(promptText)                  // semua teks pengguna hanya lewat 
   (folder kosong); penghapusan butuh izin Ay, jadi jangan dibuat otomatis menghapus.
 - Lokasi `bin`, berurutan: `STORYBOARD_CLAUDE_BIN` (harus ada dan bisa dieksekusi), lalu `claude` di `PATH`, lalu
   `~/.local/bin/claude`. Tidak ketemu: galat `not-installed` tanpa spawn.
+- Windows (29 Nov 2026): spawn tanpa shell hanya bisa menjalankan `.exe`, jadi skrip `claude` tanpa ekstensi,
+  `claude.cmd`, dan `claude.ps1` tidak pernah dipilih (dan tidak ada `shell: true`). Sesudah `STORYBOARD_CLAUDE_BIN`:
+  `claude.exe` di direktori `PATH`, lalu untuk direktori `PATH` yang berisi `claude.cmd` (shim npm)
+  `node_modules\@anthropic-ai\claude-code\bin\claude.exe` di sebelahnya, lalu `~\.local\bin\claude.exe`
+  (`findWindowsExe` di `server/claude-runner.mjs`). Codex memakai aturan yang sama (`resolveCodexBin`): `codex.exe` di
+  `PATH`, lalu Codex mandiri `~\.codex\packages\standalone\releases\<auto-update-version>\bin\codex.exe`, lalu
+  `codex.exe` paket `@openai/codex-win32-x64`/`-arm64` di sebelah shim npm, lalu `~\.local\bin\codex.exe`. Codex mandiri
+  didahulukan karena salinan npm punya `codex-code-mode-host.exe` di path lebih dari 260 karakter, sehingga image_gen
+  tidak bisa jalan. Linux dan macOS tidak berubah.
 - `SYSTEM_PROMPT` dan `schema` ada di argv karena teks tetap aplikasi. Teks pengguna (lirik, jawaban survei, arahan) tidak
   boleh ada di argv.
 - Teks pengguna di dalam prompt diletakkan di blok `<bahan>` ... `</bahan>`; system prompt menyatakan isi blok adalah bahan,
@@ -106,6 +115,7 @@ Satu daftar untuk galat job (async) dan galat HTTP (sync).
 | `timeout` | job | lewat 3 menit per panggilan | "Claude belum selesai setelah 3 menit." |
 | `usage-limit` | job | kena batas pemakaian langganan | `message` + penjelasan + "Ganti profil Claude Code" (bagian 9.3) + Coba lagi. Copy belum dari Uci |
 | `invalid-output` | job | jawaban bukan isian yang dikenali | "Jawaban Claude tidak bisa dibaca." + "Lihat jawaban mentah Claude" (`raw`) |
+| `too-long` | job (`clip-polish`) | jawaban terbaca, tetapi prompt akhir tetap lebih dari 4000 sesudah satu kali tulis ulang | "Tulisan Claude terlalu panjang." + `detail` dengan angka + Coba lagi; draf terakhir di `job.overflow` ditampilkan dengan Pakai nonaktif (bagian 4.8) |
 | `cancelled` | job | dibatalkan Ay | "Penulisan dibatalkan. …" / "Penyusunan dibatalkan. …" |
 | `failed` | job, status | galat lain dari CLI | `message` + `detail` |
 | `busy` | HTTP 409 | job Claude lain masih berjalan | balasan membawa `jobId` job yang berjalan |
@@ -272,6 +282,129 @@ Satu rute untuk terapkan dan buang, satu atau banyak scene sekaligus (layar 9 "T
 ### 4.7 `PATCH /api/projects/<id>/scenes/<sid>` (perluasan)
 
 Menerima `concept` (maks 2000) selain field yang sudah ada. Tidak menerima `draft`.
+
+### 4.8 `POST /api/projects/<id>/claude/clip-polish` (ditambahkan 2026-11-29)
+
+Permintaan Ay 29 Nov 2026: tombol "Sempurnakan dengan Claude" di editor klip supaya Claude memperbaiki Prompt gerak
+dengan cara kerja sutradara (Kirana) dan menjaga wajah karakter sesuai acuan di canvas Topview. Pola sama dengan
+`panel-polish` (`kontrak-mention-wajah.md` bagian 10): draf hanya di `job.result`, Ay melihat sebelum dan sesudah, lalu
+"Pakai tulisan Claude" menyimpan lewat `PATCH clips/<cid>` atau "Buang draf".
+
+| Body | Balasan |
+|---|---|
+| `{ clipId }` | `200 { job }`, `kind: "clip-polish"`, `clipId`; pantau lewat `GET /api/claude/jobs/<id>` |
+
+**Prompt adegan klip (diubah 29 Nov 2026, laporan Ay: tombol mentok "Bagian lain prompt akhir klip ini sudah 4.019
+karakter"; permintaan Ay "ai menyesuaikan lagi dari struktur cerita scene yang dipakai").** Claude menulis dua isian
+sekaligus: `scenePrompt` (Prompt adegan klip, field klip baru, maks 3500) dan `prompt` (Prompt gerak). Bila
+`scenePrompt` terisi, `planClip` memakainya menggantikan prompt panel frame, baris urutan frame lembar, dan deskripsi
+karakter (kontrak-video.md butir 13). Bagian tetap: kalimat peran input, kalimat identitas cadangan, paragraf Audio,
+gaya visual, kunci wajah. Butir di bawah yang menyebut jatah Prompt gerak saja, `motionRoom`, atau schema `{ prompt }`
+sudah diganti aturan ini:
+
+- Rencana dasar `probe` = `clipPlanner` dengan `{ scenePrompt: 'x', prompt: '' }`. `sceneRoom(probe)` (clip-plan.mjs,
+  `clipPolishRoom`): `fixed` = panjang bagian tetap beserta pemisahnya, `room` = 4000 − `fixed` − 2 − 2 (pemisah kedua
+  isian), `parts` = porsi bagian tetap. Kalimat identitas cadangan dihitung penuh (batas atas).
+- Ditolak 400 hanya bila `room` < 2, dengan porsi bagian tetap dan saran: "Pendekkan gaya visual scene atau proyek,
+  matikan kunci wajah di Pengaturan, atau matikan suara bawaan klip ini." Prompt panel yang panjang tidak lagi menahan.
+- Bahan: struktur cerita scene (semua panel berurutan dengan kode `Panel 01`/`Sub 01.1`, prompt dengan `Nama (@{…})`,
+  tanda `[frame awal klip]`, `[frame awal klip, lembar storyboard N frame]`, `[frame k di lembar frame awal klip]`),
+  konsep, lirik, catatan, mode, model, durasi, suara, gaya, kunci wajah, Karakter dengan deskripsi, setelan aktif beserta
+  deskripsinya, dan status acuan wajah, bagian tetap dengan porsinya, jatah gabungan, Prompt adegan dan Prompt gerak
+  sekarang. Instruksi: scenePrompt = ringkasan setia struktur cerita (siapa, di mana, urutan beat sesuai frame/sub,
+  dialog dengan penutur bila suara nyala, ciri identitas karakter ringkas), tiap karakter yang tampil disebut dengan
+  token paling sedikit sekali; prompt = arahan gerak seperti sebelumnya.
+- Schema `{ scenePrompt (1..3500), prompt (1..3500), notes? (maks 400) }`. Perapian sama untuk kedua isian; token Ay
+  (dari Prompt gerak dan Prompt adegan sekarang) boleh pindah ke isian mana pun, tetapi tidak boleh hilang dari
+  keduanya. Prompt akhir dihitung ulang dengan `planClip` memakai kedua isian; di atas 4000 gagal, tidak dipotong.
+- `job.result`: `{ scenePrompt, prompt, chars, limit, notes, basePrompt, baseScenePrompt }`. Layar: tinjau sebelum/sesudah
+  kedua isian, "Pakai" menyimpan keduanya dalam satu PATCH, draf usang ditolak bila salah satu isian berubah. Kotak
+  "Prompt adegan klip" tampil di atas Prompt gerak bila terisi (tag `@Nama`, batas teks tersimpan), dengan tombol
+  "Kembali ke prompt panel" (dialog konfirmasi, mengosongkan `scenePrompt`). Hapus aset menulis ulang token di
+  `scenePrompt` juga (`rewrittenClips` membawa `scenePrompt`).
+
+**Jatah aman, tulis ulang, dan galat jujur (29 Nov 2026, laporan Ay: draf Claude asli membuat prompt akhir 4.222
+karakter dan tampil sebagai "Jawaban Claude tidak bisa dibaca").** Penyebab: tidak ada bagian prompt yang tumbuh sesudah
+draf. Prompt akhir = bagian tetap + kedua isian terender + 4, dan token `@{…}` (18 karakter tulisan) terender lebih
+pendek (`<<@kode>>` atau nama); kalimat identitas cadangan malah hilang bila kartu disebut (tes "penyebab selisih").
+Jadi Claude sendiri menulis lebih panjang dari jatah yang diminta.
+
+- Batas yang diminta per isian, dalam karakter tulisan (token = 18): `clipPolishTargets(room)`, total 85% jatah nyata,
+  sepertiga untuk `prompt`, sisanya `scenePrompt`. Jatah nyata tetap ditulis di bahan.
+- Schema tetap `maxLength` 3500 per isian, tidak dinamis: Claude Code memakai `--json-schema` per panggilan, tetapi
+  jawaban yang melanggar schema menjadi `invalid-output` tanpa draf, dan jatah nyata berlaku untuk teks terender
+  gabungan, bukan per isian tulisan. Batasnya dijaga instruksi, hitung ulang `planClip`, dan tulis ulang.
+- Draf pertama di atas 4000: dalam job yang sama Claude dipanggil sekali lagi dengan bahan yang sama ditambah
+  `clipPolishRetryPrompt` ("PERCOBAAN KEDUA: draf sebelumnya membuat prompt akhir N karakter, lebih E dari batas 4.000 ...
+  kurangi ... minimal ceil(1,5 × E) + 100 karakter", draf sebelumnya di `<bahan>`). `job.attempt` = 2 dan dipancarkan;
+  layar menulis "Claude menulis ulang lebih ringkas (percobaan kedua)". Batal tetap bekerja di kedua percobaan. Draf
+  kedua yang tetap lewat: galat `too-long`, `job.overflow` = `{ scenePrompt, prompt, chars, limit, basePrompt,
+  baseScenePrompt }`; layar menampilkan sebelum/sesudah dengan "Pakai tulisan Claude" nonaktif dan alasan tertulis.
+  Tidak ada pemotongan diam-diam. Galat isi lain (token hilang, isian kosong) tetap `invalid-output` tanpa tulis ulang.
+- `panel-polish` tidak punya masalah yang sama: batasnya 3500 untuk Prompt visual, sama dengan `maxLength` schema dan
+  batas isian panel, dan tidak ada hitung ulang prompt akhir; jadi tidak diubah.
+
+**Durasi, beat, dan tempo (29 Nov 2026, keluhan Ay: "Kenapa semua adegan jadi slow motion padahal tidak semua harus slow
+motion, bisa adegan cepat biasa ngobrol").** Lihat juga kontrak-video.md butir 15.
+
+- Bahan menulis durasi klip (pilihan Ay, atau rekomendasi bila belum dipilih), rekomendasi durasi beserta alasannya
+  (`durationAdvice` dari `planClip` dengan isian klip asli, bukan rencana dasar `probe` yang Prompt geraknya kosong),
+  dan tempo klip.
+- Instruksi: satu klip = satu beat utama, paling banyak dua, yang muat dalam durasi itu; beat lebih dari itu (misalnya
+  lembar storyboard) disebut di `notes` dengan saran "Buat klip per sub". Claude tidak mengubah durasi; usulan durasi
+  hanya di `notes` ("Durasi usulan: N detik, karena ..."). Tempo normal: kecepatan nyata, dilarang menulis slow, slowly,
+  slow motion, slow-mo, lambat, atau perlahan, termasuk untuk gerak kamera (contoh "slow dolly-in" di instruksi diganti
+  "dolly-in"). Tempo lambat: slow motion disengaja, aksi sedikit.
+- Validasi (`slowWordsIn` di `claude-content.mjs`, pola `slow`, `slowly`, `slower`, `slow-mo`, `slow-motion`, `slo-mo`,
+  `lambat`, `perlahan`, tanpa membedakan huruf besar): bila tempo normal dan draf memakai kata itu, job memanggil
+  Claude sekali lagi dengan `clipPolishRetryPrompt` ("PERCOBAAN KEDUA: draf sebelumnya memakai kata "slowly", padahal
+  tempo klip normal. Tulis ulang tanpa kata itu ..."), mekanisme `job.attempt` yang sama dengan tulis ulang panjang.
+  Bila draf juga terlalu panjang, keduanya diminta dalam satu percobaan kedua.
+- Draf kedua yang masih memakai kata lambat tetap diserahkan sebagai `done`, dengan catatan pertama di `notes`:
+  "Draf masih memakai "slowly" padahal tempo klip normal. Hapus kata itu sebelum Pakai, atau pilih tempo Lambat bila
+  memang disengaja." Alasan (pilihan aman, keputusan Tia): kata tidak dihapus otomatis karena bisa merusak kalimat atau
+  makna; draf tidak digagalkan karena Ay tetap meninjau sebelum Pakai, dan kalimat tempo "no slow motion" selalu ada di
+  prompt akhir klip bertempo normal.
+
+Ditolak sebelum job dibuat (Claude tidak dipanggil): klip tidak ada 404; klip sedang dibuat 409 `clip-busy`; Claude
+sibuk 409 `busy`; Topview belum terhubung 401; canvas belum dipilih 400; model video tidak bisa dipilih 400 (pesan
+`planClip`); bagian tetap prompt akhir sudah memakai seluruh batas 4000 karakter 400 (lihat di atas). Isian kosong boleh:
+Claude mengusulkan dari struktur scene.
+
+- (Sebelum 29 Nov sore) Rencana dasar: `video.mjs` `clipPlanner` menjalankan `planClip` dengan data pratinjau yang sama
+  (capabilities, node canvas, `refreshProjection` kartu wajah; hanya baca, tanpa kredit). Jatahnya sekarang `sceneRoom`.
+- Bahan prompt (`clipPolishPrompt`): mode, model, dan durasi; prompt gerak sekarang; prompt panel frame awal/akhir
+  (atau gambar acuan) dengan sebutan ditulis `Nama (@{as_…})`; konsep, lirik, catatan scene; gaya visual dan status
+  kunci wajah (ditandai "sudah ditambahkan otomatis"); daftar Karakter panel frame dengan deskripsi, setelan aktif, dan
+  status acuan dari rencana (`kartu siap di Topview, dikirim sebagai acuan wajah bersama N detail wajah` atau `tidak
+  dikirim sebagai acuan wajah`); arah acuan wajah per mode (kartu wajah dikirim, dikunci ke frame awal, atau `text_to_video`
+  tanpa jaminan wajah); catatan rencana yang menyebut wajah; jatah karakter. `text_to_video` menawarkan semua Karakter
+  proyek karena tidak ada panel frame.
+- Arahan: satu aksi utama, satu gerak kamera dan framing konkret, aksi mikro, cahaya hanya bila berubah, beat akhir;
+  tanpa kata sifat kosong, teks di video, suara; tidak mengulang bagian yang ditambahkan otomatis. Wajah: karakter ditulis
+  sebagai token, gerak kepala dan ekspresi bertahap, hindari wajah tertutup, blur, perubahan usia/rambut/busana; profil
+  penuh hanya bila detail wajah (mis. lembar 3in1) ikut dikirim. Bahasa mengikuti Prompt gerak, bila kosong prompt panel
+  frame. Aturan token sama dengan `panel-polish`, termasuk `NAMED_PEOPLE_RULE`.
+- Schema `CLIP_POLISH_SCHEMA`: `{ prompt (1..3500), notes? (maks 400) }`.
+- Perapian (`clipPolishFromClaude`): id karangan dibuang, aset di luar daftar Karakter jadi nama biasa, token setelan
+  jadi token karakter (setelan mengikuti panel frame); semuanya di `notes`, ditambah `notes` dari Claude sebagai
+  "Catatan Claude: …". Gagal sebagai `invalid-output`: prompt kosong, token Ay yang hilang, lebih dari 3500 karakter,
+  atau prompt akhir `planClip` dengan prompt itu lebih dari 4000 (dihitung ulang, bukan dipotong).
+- `job.result`: `{ prompt, chars, limit, notes, basePrompt }`; `chars` = panjang prompt akhir dengan draf itu,
+  `limit` = 4000, `basePrompt` = Prompt gerak yang dibaca Claude. Layar menonaktifkan "Pakai tulisan Claude" dengan
+  alasan tertulis bila Prompt gerak sudah berbeda dari `basePrompt` (ketikan selama Claude menulis tidak ditimpa).
+  `panel-polish` memakai pola yang sama dengan `baseTitle` dan `basePrompt`. Kotak tidak dikunci selama Claude menulis.
+- Token di Prompt gerak ke aset yang sudah dihapus tidak wajib dipertahankan Claude. Hapus aset menulis ulang sebutannya
+  di Prompt gerak klip jadi nama biasa, sama dengan prompt panel: konfirmasi 409 `asset-in-use` membawa `clips`
+  (`sceneId`, `clipId`, `sceneTitle`, `clipTitle`) selain `panels`, dan event `asset` membawa `rewrittenClips`
+  (`[{ clipId, prompt }]`). Dialog hapus aset menyebut klip itu.
+- Batas 3500 dan penghitung kotak Prompt gerak memakai panjang teks tersimpan (token 18 karakter), sama dengan Prompt
+  visual. Undo dan redo mengembalikan sebutan `@Nama` sebagai token (`mentionHistory` di `public/js/mention.js`, dipakai
+  kedua kotak). Sesudah "Pakai" fokus pindah ke kotak prompt, sesudah "Buang draf" ke tombol Sempurnakan.
+- `clip-busy` dicek sebelum dan sesudah rencana dibaca dari Topview.
+- Layar: tombol di bawah Prompt gerak, nonaktif dengan alasan tertulis bila klip sedang dibuat atau Topview/canvas
+  belum siap. Prompt gerak menampilkan sebutan sebagai `@Nama` dan menyimpannya sebagai token (`toDisplay`/`toStored`),
+  supaya tag wajah dari Claude terbaca. Antrean menampilkan job sebagai "Sempurnakan klip", target `Scene N / Klip M`.
 
 ## 5. Job dan event SSE
 
@@ -450,8 +583,12 @@ log(level, message, { projectId, detail: { claude: { jobId, kind, sceneId, ms, o
   `FAKE_CLAUDE_LOGGED_OUT_DIR` membuat `auth status` menjawab belum login hanya untuk folder profil itu.
 - `session_id`, `uuid`, dan `credential_expires_at` di fixture diganti nilai nol.
 - Perintah tes: `node --test test/*.test.mjs` (bukan `npm test`, yang gagal di Node 24 menurut antrean).
-- Di Windows tiruan `claude` dan `codex` tidak bisa dijalankan (skrip ber-shebang, spawn tanpa shell), jadi tes yang
-  memakainya gagal di sana. `test/claude-profil.test.mjs` melewati dua tes yang butuh tiruan bila tiruan tidak bisa
+- Di Windows tiruan `claude` dan `codex` tidak bisa dijalankan langsung (spawn `.mjs` tanpa shell memberi `EFTYPE`).
+  Sejak 29 Nov 2026 `npm test` memuat `test/spawn-windows.mjs` lewat `node --import`, yang di Windows saja menjalankan
+  berkas `.mjs`/`.js` lewat `node`; kode aplikasi tidak berubah. Tanpa `--import` itu tes yang memakai tiruan tetap
+  gagal di Windows. Berkas yang sama mengisi `STORYBOARD_CLAUDE_BIN` dan `STORYBOARD_CODEX_BIN` dengan path yang tidak
+  ada bila belum diisi, supaya tes yang lupa memasang tiruan tidak pernah menjalankan `claude.exe`/`codex.exe` asli yang
+  ditemukan lewat PATH. `test/claude-profil.test.mjs` melewati dua tes yang butuh tiruan bila tiruan tidak bisa
   dijalankan; sisanya memakai `node` sebagai proses anak dan jalan di semua sistem.
 
 ## 9. Profil Claude Code (ditambahkan 2026-11-27)

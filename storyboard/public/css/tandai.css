@@ -137,3 +137,26 @@ div.mark-toggle { cursor: default; }
 /* Kelompok aset objek (Prop, Lokasi, Lainnya) di bawah daftar karakter, kontrak-tandai.md bagian 12. */
 .object-group { display: grid; gap: var(--space-1); }
 .object-group-title { margin: 0; }
+
+/* ---------- Coretan (kontrak-tandai.md bagian 14) ----------
+   Tepi area: garis gelap (--color-matte) menempel di luar coretan, lalu garis terang (--color-text-on-matte) di luarnya.
+   Di gambar terang garis gelap yang terbaca, di gambar gelap garis terang; keduanya saling kontras sekitar 14:1.
+   Isian arsir kuning (kuning berarti bagian terpilih) dengan celah, supaya isi gambar di bawahnya tetap terlihat.
+   Di layar hasil arsir lebih samar karena isinya sedang dinilai; garis tepi tetap. */
+.mask-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mask-hatch { fill: var(--color-selected-outline); fill-opacity: 0.7; }
+.mask-overlay.is-quiet .mask-hatch { fill-opacity: 0.3; }
+.mask-edge-dark { flood-color: var(--color-matte); }
+.mask-edge-light { flood-color: var(--color-text-on-matte); }
+.mark-stage.no-outline .mask-overlay { visibility: hidden; }
+.mark-thumb { position: relative; overflow: hidden; }
+/* Kotak pelingkup coretan: hanya garis tipis, karena yang berubah adalah coretannya. */
+.mark.is-brush { border-width: 1px; box-shadow: 0 0 0 1px var(--color-matte); }
+/* Di mode Coretan kursor diganti lingkaran seukuran kuas. */
+.mark-stage.is-paint { cursor: none; }
+.brush-cursor { position: absolute; aspect-ratio: 1; border: 1px solid var(--color-text-on-matte); border-radius: 50%; box-shadow: 0 0 0 1px var(--color-matte); transform: translate(-50%, -50%); pointer-events: none; }
+.brush-cursor.is-erase { border-style: dashed; }
+.brush-tools { align-items: end; }
+.brush-tools > .brush-size { flex: 1 1 12rem; min-width: 0; }
+.brush-tools > .meta { flex: 1 1 100%; }
+.brush-keyboard { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; justify-content: space-between; }

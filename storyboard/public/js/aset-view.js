@@ -51,6 +51,7 @@ import {
   CODEX_REFERENCE_MAX,
   activeOutfitImage,
   assetUsers,
+  clipUsers,
   codexMentions,
   faceImagesOf,
   kindLabel,
@@ -702,16 +703,19 @@ export function AssetGalleryDialog({ assetId }) {
 
 export function askDeleteAsset(asset) {
   const users = assetUsers(getState().project.scenes, asset.id);
+  const clips = clipUsers(getState().project.scenes, asset.id);
   const list = users.map(({ panel, sceneIndex }) => `${pad2(sceneIndex + 1)} ${panel.title || 'Tanpa judul'}`).join(', ');
+  const clipList = clips.map(({ clip, sceneIndex, clipIndex }) => `Scene ${sceneIndex + 1} / Klip ${clipIndex + 1} ${clip.title || 'Tanpa judul'}`).join(', ');
+  const clipText = clips.length ? ` Prompt gerak atau Prompt adegan ${clips.length} klip menyebutnya (${clipList}); sebutan itu menjadi nama biasa.` : '';
   const body = users.length
-    ? `Aset ini dipakai di ${users.length} panel: ${list}. Setelah dihapus, deskripsinya tidak ikut lagi saat panel itu di-generate. Gambar yang sudah jadi di Galeri tidak berubah. Bila aset ini sudah terpasang di canvas Topview, kartunya tetap ada di sana.`
-    : 'Aset dan gambarnya dikeluarkan dari proyek. Berkas gambar dipindah ke folder trash proyek. Bila aset ini sudah terpasang di canvas Topview, kartunya tetap ada di sana.';
+    ? `Aset ini dipakai di ${users.length} panel: ${list}.${clipText} Setelah dihapus, deskripsinya tidak ikut lagi saat panel itu di-generate. Gambar yang sudah jadi di Galeri tidak berubah. Bila aset ini sudah terpasang di canvas Topview, kartunya tetap ada di sana.`
+    : `Aset dan gambarnya dikeluarkan dari proyek.${clipText} Berkas gambar dipindah ke folder trash proyek. Bila aset ini sudah terpasang di canvas Topview, kartunya tetap ada di sana.`;
   openDialog({
     type: 'confirm',
     title: `Hapus aset ${asset.name}?`,
     body,
     confirmLabel: 'Hapus aset',
-    onConfirm: () => deleteAsset(asset.id, { confirm: users.length > 0 }),
+    onConfirm: () => deleteAsset(asset.id, { confirm: users.length > 0 || clips.length > 0 }),
   });
 }
 

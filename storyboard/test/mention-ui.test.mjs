@@ -171,3 +171,19 @@ test('peringatan batas acuan: muncul hanya saat acuan melebihi batas model panel
   assert.equal(blocked.title, 'Acuan melebihi batas GPT Image 2: 25 gambar, batasnya 3.');
   assert.match(blocked.lines[0], /^5 gambar utama aset saja sudah tidak muat, jadi Generate ditolak\./);
 });
+
+test('undo dan redo mengembalikan sebutan, bukan @Nama mentah (BUG-KSC-5)', async () => {
+  const { mentionHistory } = await import('../public/js/mention.js');
+  const history = mentionHistory();
+  const start = toDisplay(`@{${M1}} turns.`, assets);
+  history.remember(start);
+  // '@M1' -> '@Mx1': kursor di dalam sebutan.
+  const typo = { text: `${start.text.slice(0, 2)}x${start.text.slice(2)}`, mentions: [] };
+  assert.deepEqual(history.next(start, typo.text, 'insertText'), [], 'mengetik di dalam sebutan: jadi teks biasa');
+  history.remember(typo);
+  const undone = history.next(typo, start.text, 'historyUndo');
+  assert.equal(toStored(start.text, undone), `@{${M1}} turns.`);
+  assert.deepEqual(history.next(start, typo.text, 'historyRedo'), []);
+  // Ketikan biasa yang kebetulan sama dengan teks lama tetap memakai aturan geser.
+  assert.deepEqual(history.next(typo, start.text, 'deleteContentBackward'), []);
+});

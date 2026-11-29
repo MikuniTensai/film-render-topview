@@ -87,6 +87,25 @@ export function shiftMentions(mentions, before, after) {
   });
 }
 
+const MENTION_HISTORY_MAX = 100;
+
+/**
+ * Riwayat sebutan per teks tampilan untuk satu kotak prompt. Undo dan redo textarea mengembalikan teks, bukan
+ * sebutannya, jadi `@Vinka` hasil Ctrl+Z akan tersimpan mentah bila hanya memakai shiftMentions (BUG-KSC-5).
+ * `next(before, text, inputType)`: sebutan sesudah satu event input; `remember(state)` mencatat keadaan yang tampil.
+ */
+export function mentionHistory() {
+  const seen = new Map(); // teks tampilan -> mentions, yang terbaru di belakang
+  const remember = ({ text, mentions }) => {
+    seen.delete(text);
+    seen.set(text, mentions);
+    if (seen.size > MENTION_HISTORY_MAX) seen.delete(seen.keys().next().value);
+  };
+  const next = (before, text, inputType) =>
+    (/^history(Undo|Redo)$/.test(inputType || '') && seen.get(text)) || shiftMentions(before.mentions, before.text, text);
+  return { remember, next };
+}
+
 /**
  * Kata @ yang sedang diketik di kursor: { start, query } atau null. @ hanya dihitung di awal teks atau sesudah
  * spasi, jadi alamat surel tidak membuka daftar (mockup no. 2).

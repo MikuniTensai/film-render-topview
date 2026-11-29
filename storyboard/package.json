@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server/index.mjs",
-    "test": "node --test test/",
+    "test": "node --import ./test/spawn-windows.mjs --test test/",
     "desktop": "electron desktop/main.mjs",
     "tauri:siapkan": "node scripts/siapkan-tauri.mjs",
     "tauri:build": "tauri build"

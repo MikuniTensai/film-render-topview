@@ -7,6 +7,7 @@
 //   FAKE_CLAUDE_STATE   berkas penghitung panggilan (wajib bila FAKE_CLAUDE_MODES berisi lebih dari satu)
 //   FAKE_CLAUDE_DELAY_MS jeda mode slow (bawaan 300)
 //   FAKE_CLAUDE_OUTPUT  JSON yang dipakai sebagai structured_output, menggantikan isian buatan dari schema
+//   FAKE_CLAUDE_OUTPUTS daftar JSON structured_output per panggilan (wajib FAKE_CLAUDE_STATE), mengalahkan FAKE_CLAUDE_OUTPUT
 //   FAKE_CLAUDE_LOG     berkas tempat mencatat { argv, stdin, cwd, pid, start, end, configDir } per panggilan
 //   FAKE_CLAUDE_AUTH    "logged-out" membuat `auth status` menjawab loggedIn false
 //   FAKE_CLAUDE_LOGGED_OUT_DIR  `auth status` menjawab loggedIn false hanya bila CLAUDE_CONFIG_DIR sama dengan nilai ini
@@ -46,6 +47,16 @@ function nextMode() {
   const count = Number(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 0);
   fs.writeFileSync(stateFile, String(count + 1));
   return modes[Math.min(count, modes.length - 1)];
+}
+
+// FAKE_CLAUDE_OUTPUTS: daftar JSON structured_output, satu per panggilan -p (yang terakhir diulang); penghitungnya
+// berkas FAKE_CLAUDE_STATE + ".out", terpisah dari penghitung mode.
+function nextOutput() {
+  const outputs = JSON.parse(env.FAKE_CLAUDE_OUTPUTS);
+  const stateFile = `${env.FAKE_CLAUDE_STATE}.out`;
+  const count = Number(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : 0);
+  fs.writeFileSync(stateFile, String(count + 1));
+  return outputs[Math.min(count, outputs.length - 1)];
 }
 
 function fill(schema, name) {
@@ -93,7 +104,7 @@ switch (mode) {
   case 'success':
   case 'slow': {
     const schema = JSON.parse(option('--json-schema'));
-    const structured = env.FAKE_CLAUDE_OUTPUT ? JSON.parse(env.FAKE_CLAUDE_OUTPUT) : fill(schema);
+    const structured = env.FAKE_CLAUDE_OUTPUTS ? nextOutput() : env.FAKE_CLAUDE_OUTPUT ? JSON.parse(env.FAKE_CLAUDE_OUTPUT) : fill(schema);
     out({ ...envelope, structured_output: structured, result: JSON.stringify(structured) });
     break;
   }

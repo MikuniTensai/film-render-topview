@@ -8,10 +8,11 @@ import { POLL_INTERVAL, videosDir } from './config.mjs';
 import { emit, log } from './bus.mjs';
 import { ConflictError, InputError, addClipVideo, allProjects, findClip, getProject, locateClip, newId, setClipJob } from './store.mjs';
 import * as topview from './topview.mjs';
-import { estimateRequest, planClip, planFingerprint, videoPlanStillValid } from './clip-plan.mjs';
+import { estimateRequest, frameSourcePanelsOf, planClip, planFingerprint, videoPlanStillValid } from './clip-plan.mjs';
 import { cardSize, findFreeSlot } from './plan.mjs';
 import { logCharge } from './generate.mjs';
 import { placeCodexFrames } from './codex-image.mjs';
+import { placeFaceRefs, refreshProjection } from './asset-topview.mjs';
 
 // Video jauh lebih lama dari gambar; nilai ini milik kontrak-video.md bagian 6.
 const POLL_TIMEOUT = 30 * 60_000;
@@ -48,6 +49,20 @@ function requireCanvas(project) {
   return canvasId;
 }
 
+// `get_topview_canvas_node_details` menerima paling banyak 50 nodeId per panggilan (skema tool, maxItems 50).
+const NODE_DETAILS_MAX = 50;
+// Node media yang baru dibuat bisa belum terbaca di detail node (proyeksi canvas tertunda, kontrak-video.md butir 8).
+const FRESH_NODE_TRIES = 3;
+const FRESH_NODE_WAIT_MS = Number(process.env.STORYBOARD_FRESH_NODE_MS ?? 1000);
+
+async function nodeDetails(canvasId, ids) {
+  const out = new Map();
+  for (let start = 0; start < ids.length; start += NODE_DETAILS_MAX) {
+    for (const [id, node] of await topview.getNodeMedia(canvasId, ids.slice(start, start + NODE_DETAILS_MAX))) out.set(id, node);
+  }
+  return out;
+}
+
 /** Node frame panel dan acuan yang dipakai klip, dibaca dari canvas sekali per pratinjau. */
 async function readNodes(project, clips) {
   const ids = new Set();
@@ -58,7 +73,27 @@ async function readNodes(project, clips) {
     }
     if (clip.mode === 'video_edit') for (const reference of clip.references) ids.add(reference.nodeId);
   }
-  return topview.getNodeMedia(project.settings.canvasId, [...ids]);
+  return nodeDetails(project.settings.canvasId, [...ids]);
+}
+
+/**
+ * Node yang baru saja dibuat aplikasi (`created`: nodeId -> identitas dari jawaban create) dibaca ulang beberapa kali;
+ * yang tetap belum terbaca dipercaya dari jawaban create, karena aplikasi sendiri yang baru membuatnya. Laporan Ay
+ * 29 Nov 2026: lembar gabungan yang baru diunggah ditolak "sudah tidak ada di canvas Topview".
+ */
+async function settleCreated(canvasId, nodes, created) {
+  let missing = [...created.keys()].filter((id) => !nodes.has(id));
+  for (let attempt = 1; missing.length && attempt < FRESH_NODE_TRIES; attempt += 1) {
+    await sleep(FRESH_NODE_WAIT_MS);
+    for (const [id, node] of await nodeDetails(canvasId, missing)) nodes.set(id, node);
+    missing = missing.filter((id) => !nodes.has(id));
+  }
+  for (const id of missing) {
+    const identity = created.get(id);
+    nodes.set(id, { nodeId: id, type: 'image', title: null, shortCode: identity.shortCode || null, durationMs: null, trusted: true });
+    log('warn', `Node unggahan ${id} belum terbaca di detail node canvas sesudah ${FRESH_NODE_TRIES} kali; dipakai dari jawaban pembuatan node.`);
+  }
+  return nodes;
 }
 
 async function planAll(projectId, clipIds, { refresh = false, uploadCodex = false } = {}) {
@@ -68,11 +103,47 @@ async function planAll(projectId, clipIds, { refresh = false, uploadCodex = fals
   const canvasId = requireCanvas(project);
   const capabilities = await topview.getVideoCapabilities(canvasId, { refresh });
   const clips = clipIds.map((id) => findClip(projectId, id));
-  // Pratinjau tidak menulis ke canvas; frame Codex baru diunggah saat klip benar-benar dikirim.
-  if (uploadCodex) await placeCodexFrames(project, clips);
-  const nodes = await readNodes(project, clips);
-  const plans = clips.map(({ scene, clip }) => planClip({ project, scene, clip, capabilities, nodes }));
-  return { project, canvasId, capabilities, plans };
+  // Kartu Karakter panel frame bisa ikut sebagai acuan wajah (video_edit); statusnya dibaca ulang seperti di jalur gambar.
+  // Sub adegan lembar storyboard ikut (frameSourcePanelsOf), sama dengan Karakter yang dihitung planClip.
+  const assetIds = clips.flatMap(({ scene, clip }) =>
+    clip.mode === 'video_edit' ? frameSourcePanelsOf(scene, clip).flatMap((panel) => panel.assetIds || []) : [],
+  );
+  if (assetIds.length) await refreshProjection(projectId, [...new Set(assetIds)], canvasId);
+  // Node kartu aset, setelan, dan detail wajah dicek juga: kartu yang dihapus di canvas tidak boleh ikut dikirim.
+  const cardIds = new Set();
+  for (const asset of project.assets.filter((item) => assetIds.includes(item.id))) {
+    for (const mapping of [asset.topview?.[canvasId], ...(asset.outfits || []).map((outfit) => outfit.topview?.[canvasId])]) {
+      if (mapping?.nodeId) cardIds.add(mapping.nodeId);
+      for (const id of Object.values(mapping?.faceNodes || {})) if (id) cardIds.add(id);
+    }
+  }
+  const cardNodes = cardIds.size ? await nodeDetails(canvasId, [...cardIds]) : null;
+  let nodes = await readNodes(project, clips);
+  let plans = clips.map(({ scene, clip }) => planClip({ project, scene, clip, capabilities, nodes, cardNodes }));
+  // Pratinjau tidak menulis ke canvas. Saat dikirim, frame yang rencananya `codex_upload` (gambar buatan PC ini, node
+  // yang hilang, atau canvas lain) diunggah dari berkas lokal, lalu rencana disusun ulang dengan node barunya.
+  const sources = (kind) => plans.flatMap((plan) => plan.inputs.filter((input) => input.source.kind === kind).map((input) => input.source));
+  const targets = sources('codex_upload');
+  // Wajah aset yang shortCode-nya belum diketahui (`face_upload`, kontrak-video.md butir 14) diunggah dengan pola sama.
+  const faces = sources('face_upload');
+  if (uploadCodex && (targets.length || faces.length)) {
+    const created = targets.length ? await placeCodexFrames(project, clips, targets) : new Map();
+    if (faces.length) await placeFaceRefs(project, faces);
+    if (targets.length) nodes = await settleCreated(canvasId, await readNodes(project, clips), created);
+    plans = clips.map(({ scene, clip }) => planClip({ project, scene, clip, capabilities, nodes, cardNodes }));
+  }
+  return { project, canvasId, capabilities, plans, clips, nodes, cardNodes };
+}
+
+/**
+ * Perencana satu klip dengan isian pengganti (`{ prompt, scenePrompt }`), dari data Topview yang sama dengan pratinjau
+ * (capabilities, node canvas, status kartu wajah). Sempurnakan klip memakainya untuk jatah karakter dan status acuan
+ * wajah. Tidak menulis ke canvas dan tidak memotong kredit.
+ */
+export async function clipPlanner(projectId, clipId) {
+  const { project, capabilities, clips, nodes, cardNodes } = await planAll(projectId, [clipId]);
+  const { scene, clip } = clips[0];
+  return (override) => planClip({ project, scene, clip: { ...clip, ...override }, capabilities, nodes, cardNodes });
 }
 
 const previews = new Map(); // previewId -> { projectId, clipIds, fingerprints, at }
@@ -139,6 +210,18 @@ export async function enqueueClips(projectId, clipIds, previewId) {
   if (!preview || preview.projectId !== projectId || Date.now() - preview.at > PREVIEW_TTL) {
     throw stale('Pratinjau biaya sudah kedaluwarsa. Buka dialog generate lagi.');
   }
+  // Diklaim sebelum menunggu apa pun: permintaan kedua dengan previewId yang sama (klik dua kali) langsung ditolak, jadi
+  // tidak ikut mengunggah frame atau wajah ke canvas (BUG-W2 Vinka 29 Nov 2026). Klaim dilepas bila kiriman ini gagal.
+  if (preview.claimed) throw stale('Klip dari pratinjau ini sedang dikirim. Tunggu sebentar; tidak ada kredit terpakai.');
+  preview.claimed = true;
+  try {
+    return await sendPreview(projectId, clipIds, previewId, preview, stale);
+  } finally {
+    preview.claimed = false;
+  }
+}
+
+async function sendPreview(projectId, clipIds, previewId, preview, stale) {
   let { canvasId, capabilities, plans } = await planAll(projectId, clipIds);
   const sameList = clipIds.length === preview.clipIds.length && clipIds.every((id) => preview.clipIds.includes(id));
   if (!sameList) throw stale('Daftar klip berbeda dengan pratinjau terakhir. Buka dialog generate lagi.');
@@ -146,12 +229,16 @@ export async function enqueueClips(projectId, clipIds, previewId) {
     (plan) => plan.problems.length || preview.fingerprints.get(plan.clipId) !== planFingerprint(plan, capabilities.capabilityVersion),
   );
   if (changed) throw stale(`${changed.sceneTitle} / ${changed.clipTitle}: rencana berubah sejak pratinjau. Buka dialog generate lagi; tidak ada kredit terpakai.`);
-  if (plans.some((plan) => plan.inputs.some((input) => input.source.kind === 'codex_upload'))) {
-    // Rencana sudah sama dengan yang dikonfirmasi; sekarang baru frame Codex ditaruh di canvas (nodeId disimpan, tidak diunggah ulang).
+  if (plans.some((plan) => plan.inputs.some((input) => input.source.kind === 'codex_upload' || input.source.kind === 'face_upload'))) {
+    // Rencana sudah sama dengan yang dikonfirmasi; sekarang baru frame dan wajah aset ditaruh di canvas (nodeId dan
+    // shortCode disimpan, tidak diunggah ulang).
     ({ canvasId, capabilities, plans } = await planAll(projectId, clipIds, { uploadCodex: true }));
     const blocked = plans.find((plan) => plan.problems.length || plan.inputs.some((input) => input.source.kind !== 'canvas_node'));
     if (blocked) {
-      throw stale(`${blocked.sceneTitle} / ${blocked.clipTitle}: ${blocked.problems[0] || 'frame Codex belum ada di canvas'}. Buka dialog generate lagi; tidak ada kredit terpakai.`);
+      const pending = blocked.inputs.some((input) => input.source.kind === 'face_upload')
+        ? 'Topview tidak mengembalikan shortCode untuk wajah aset yang baru diunggah'
+        : 'frame Codex belum ada di canvas';
+      throw stale(`${blocked.sceneTitle} / ${blocked.clipTitle}: ${blocked.problems[0] || pending}. Buka dialog generate lagi; tidak ada kredit terpakai.`);
     }
   }
   previews.delete(previewId);

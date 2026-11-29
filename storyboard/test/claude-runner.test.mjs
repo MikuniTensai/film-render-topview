@@ -218,7 +218,7 @@ test('satu panggilan pada satu waktu: dua permintaan serentak tidak tumpang tind
 });
 
 test('lokasi claude: variabel, lalu PATH, lalu ~/.local/bin; variabel salah tidak jatuh ke PATH', () => {
-  const saved = { bin: process.env.STORYBOARD_CLAUDE_BIN, PATH: process.env.PATH, HOME: process.env.HOME };
+  const saved = { bin: process.env.STORYBOARD_CLAUDE_BIN, PATH: process.env.PATH, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   const pathDir = fs.mkdtempSync(path.join(dataDir, 'path-'));
   const home = fs.mkdtempSync(path.join(dataDir, 'home-'));
   fs.mkdirSync(path.join(home, '.local', 'bin'), { recursive: true });
@@ -226,19 +226,23 @@ test('lokasi claude: variabel, lalu PATH, lalu ~/.local/bin; variabel salah tida
   try {
     // Hanya resolveBin yang dipanggil di sini: tidak ada proses yang dijalankan.
     delete process.env.STORYBOARD_CLAUDE_BIN;
+    // os.homedir() membaca USERPROFILE di Windows. Aturan Linux dan macOS diuji di semua sistem lewat `platform`;
+    // aturan Windows ada di lokasi-cli-windows.test.mjs.
     process.env.HOME = home;
+    process.env.USERPROFILE = home;
     process.env.PATH = pathDir;
-    assert.equal(runner.resolveBin(), path.join(home, '.local', 'bin', 'claude'));
+    assert.equal(runner.resolveBin('linux'), path.join(home, '.local', 'bin', 'claude'));
     fs.symlinkSync(FAKE_CLAUDE, path.join(pathDir, 'claude'));
-    assert.equal(runner.resolveBin(), path.join(pathDir, 'claude'));
+    assert.equal(runner.resolveBin('linux'), path.join(pathDir, 'claude'));
     process.env.STORYBOARD_CLAUDE_BIN = FAKE_CLAUDE;
-    assert.equal(runner.resolveBin(), FAKE_CLAUDE);
+    assert.equal(runner.resolveBin('linux'), FAKE_CLAUDE);
     process.env.STORYBOARD_CLAUDE_BIN = path.join(dataDir, 'tidak-ada');
-    assert.equal(runner.resolveBin(), null);
+    assert.equal(runner.resolveBin('linux'), null);
   } finally {
-    process.env.STORYBOARD_CLAUDE_BIN = saved.bin;
-    process.env.PATH = saved.PATH;
-    process.env.HOME = saved.HOME;
+    for (const [key, name] of [['bin', 'STORYBOARD_CLAUDE_BIN'], ['PATH', 'PATH'], ['HOME', 'HOME'], ['USERPROFILE', 'USERPROFILE']]) {
+      if (saved[key] === undefined) delete process.env[name];
+      else process.env[name] = saved[key];
+    }
   }
 });
 

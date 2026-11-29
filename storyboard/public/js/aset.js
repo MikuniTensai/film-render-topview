@@ -625,6 +625,14 @@ export function assetUsers(scenes, assetId) {
   return out;
 }
 
+/** Klip yang Prompt gerak atau Prompt adegannya menyebut aset ini, urut scene; sebutannya jadi nama biasa bila aset dihapus. */
+export function clipUsers(scenes, assetId) {
+  const token = `@{${assetId}`;
+  return scenes.flatMap((scene, sceneIndex) =>
+    (scene.clips || []).flatMap((clip, clipIndex) => (`${clip.prompt || ''}${clip.scenePrompt || ''}`.includes(token) ? [{ scene, clip, sceneIndex, clipIndex }] : [])),
+  );
+}
+
 /** Panel yang menyebut setelan ini secara khusus (`@Afris · Glam hitam`), urut scene. */
 export function outfitUsers(scenes, asset, outfit) {
   const token = `@{${asset.id}/${outfit.id}}`;

@@ -2,6 +2,7 @@
 // Sumber kebenarannya tetap job di state yang sudah ada: panel.job, clip.job, asset.job, outfit.job, music.job, dan
 // snapshot job Claude. Berkas ini hanya menyusunnya menjadi baris, lalu mencatat yang sudah lewat sebagai riwayat sesi.
 import { panelCode } from './pohon.js';
+import { CODEX_SHEET_SECONDS, codexVariantTime } from './versi.js';
 
 export const HISTORY_MAX = 30;
 export const ERROR_MAX = 160;
@@ -11,6 +12,7 @@ export const STATUS_TEXT = { queued: 'Antre', running: 'Proses', done: 'Selesai'
 const CLAUDE_KIND = {
   scenes: 'Tulis isi scene',
   'panel-polish': 'Sempurnakan panel',
+  'clip-polish': 'Sempurnakan klip',
   'scene-command': 'Perintah ke Claude',
   'mark-text': 'Instruksi tandai',
   assets: 'Usulan aset',
@@ -44,6 +46,17 @@ const sceneTarget = (project, sceneId) => {
   const index = project.scenes.findIndex((scene) => scene.id === sceneId);
   return index < 0 ? null : `Scene ${index + 1}`;
 };
+
+/**
+ * Varian kelompok panel ini yang belum masuk antrean (kontrak-sub-adegan.md bagian 13.2): server baru memasang job varian
+ * berikutnya sesudah varian yang sekarang selesai. Kelompok yang dibatalkan, diganti, atau berhenti gagal: 0.
+ */
+export function pendingVariants(panel) {
+  const variant = panel.job?.variant;
+  if (!variant || panel.job.status === 'failed') return 0;
+  if (panel.variants?.batchId !== variant.batchId || panel.variants.cancelled) return 0;
+  return Math.max(0, variant.total - variant.index);
+}
 
 /** Satu baris dari job yang menempel di panel, klip, aset, setelan, atau lagu. */
 function itemEntry(owner, job, fields) {
@@ -82,6 +95,11 @@ function claudeEntry(project, job) {
   } else if (panel) {
     target = panel.target;
     go = { tab: 'scene', panelId: job.panelId };
+  } else if (job.clipId) {
+    const sceneIndex = project.scenes.findIndex((scene) => (scene.clips || []).some((clip) => clip.id === job.clipId));
+    const clipIndex = sceneIndex < 0 ? -1 : project.scenes[sceneIndex].clips.findIndex((clip) => clip.id === job.clipId);
+    target = sceneIndex < 0 ? 'Klip yang sudah dihapus' : `Scene ${sceneIndex + 1} / Klip ${clipIndex + 1}`;
+    go = sceneIndex < 0 ? null : { tab: 'scene', clipId: job.clipId };
   } else if (job.assetId) {
     const asset = (project.assets || []).find((item) => item.id === job.assetId);
     const outfit = job.outfitId ? asset?.outfits?.find((item) => item.id === job.outfitId) : null;
@@ -132,7 +150,10 @@ export function collectJobs({ project, music = null, claudeJobs = {} }) {
       const { job } = panel;
       if (!job) continue;
       const codex = job.engine === 'codex';
-      const variant = job.variant ? `Varian ${job.variant.index} dari ${job.variant.total}` : '';
+      const pending = pendingVariants(panel);
+      const variant = job.variant
+        ? `Varian ${job.variant.index} dari ${job.variant.total}${pending ? `, ${pending} menunggu giliran` : ''}`
+        : '';
       entries.push(
         itemEntry(owner, job, {
           kind: job.kind === 'mark' ? 'Tandai' : job.storyboard ? 'Lembar storyboard' : 'Gambar panel',
@@ -143,6 +164,7 @@ export function collectJobs({ project, music = null, claudeJobs = {} }) {
           cancel: (codex ? job.status !== 'failed' : job.status === 'queued') ? { type: 'panel', panelId: panel.id } : null,
           progress: panel.images.length,
           ...(job.variant ? { variantKey: variantKey(job.variant.index) } : {}),
+          ...(pending ? { pending } : {}),
         }),
       );
     }
@@ -269,4 +291,111 @@ export function elapsed(startedAt, now) {
 /** Kalimat pendek untuk pengumuman aria-live, satu per baris yang baru lewat. */
 export function announcement(fresh) {
   return fresh.map((entry) => `${entry.kind} ${entry.target}: ${STATUS_TEXT[entry.status].toLowerCase()}.`).join(' ');
+}
+
+// ---------- Sisa job Codex (kontrak-antrean.md bagian 5) ----------
+// Server menjalankan satu proses Codex untuk semua panel, dan varian berikutnya baru masuk antrean sesudah varian
+// sebelumnya tersimpan (server/codex-image.mjs pump dan nextVariant). Jadi kelompok varian di beberapa lembar dikerjakan
+// bergiliran. Fungsi di bawah hanya menghitung dari state klien; urutan dan jumlah proses di server tidak diubah.
+
+/**
+ * Satu jalur per panel atau setelan yang punya job Codex antre atau berjalan di proyek ini: `{ owner, noun, status,
+ * queuedAt, remaining, pending }`. `remaining` = job sekarang + varian yang belum masuk antrean (`pending`). Job gagal
+ * tidak ikut. Job Codex proyek lain tidak terlihat dari klien.
+ */
+export function codexLanes(project) {
+  const lanes = [];
+  if (!project) return lanes;
+  const lane = (owner, job, noun, pending = 0) => {
+    if (job?.engine !== 'codex' || job.status === 'failed') return;
+    lanes.push({ owner, noun, status: job.status === 'queued' ? 'queued' : 'running', queuedAt: job.queuedAt || '', remaining: 1 + pending, pending });
+  };
+  for (const scene of project.scenes) {
+    for (const panel of scene.panels) {
+      const { job } = panel;
+      lane(`panel:${panel.id}`, job, job?.storyboard && job.kind !== 'mark' ? 'lembar' : 'panel', pendingVariants(panel));
+    }
+  }
+  for (const asset of project.assets || []) for (const outfit of asset.outfits || []) lane(`outfit:${outfit.id}`, outfit.job, 'setelan');
+  return lanes;
+}
+
+/**
+ * Giliran antrean Codex: yang berjalan dulu, lalu urut masuk antrean; jalur yang masih punya varian kembali ke ujung
+ * antrean sesudah tiap job. `{ total, finish }`: jumlah job, dan nomor giliran job terakhir tiap jalur.
+ */
+export function codexTurns(lanes) {
+  const queue = [...lanes]
+    .sort((a, b) => (a.status === b.status ? a.queuedAt.localeCompare(b.queuedAt) : a.status === 'running' ? -1 : 1))
+    .map((item) => ({ owner: item.owner, left: item.remaining }));
+  const finish = {};
+  let total = 0;
+  while (queue.length) {
+    const item = queue.shift();
+    total += 1;
+    item.left -= 1;
+    if (item.left > 0) queue.push(item);
+    else finish[item.owner] = total;
+  }
+  return { total, finish };
+}
+
+const NOUNS = ['lembar', 'panel', 'setelan'];
+
+/** "4 lembar", "3 lembar dan 1 setelan", "2 lembar, 1 panel, dan 1 setelan". */
+export function lanesText(lanes) {
+  const parts = NOUNS.map((noun) => [lanes.filter((item) => item.noun === noun).length, noun])
+    .filter(([count]) => count)
+    .map(([count, noun]) => `${count} ${noun}`);
+  return parts.length < 3 ? parts.join(' dan ') : `${parts.slice(0, -1).join(', ')}, dan ${parts.at(-1)}`;
+}
+
+const sum = (lanes, key) => lanes.reduce((total, item) => total + item[key], 0);
+const pendingText = (lanes) => {
+  const pending = sum(lanes, 'pending');
+  return pending ? `, termasuk ${pending} varian yang belum masuk antrean` : '';
+};
+// Durasi hanya diketahui untuk lembar storyboard (CODEX_SHEET_SECONDS); gambar panel dan setelan Codex belum diukur.
+const timed = (lanes) => lanes.every((item) => item.noun === 'lembar');
+const timeText = (turns) =>
+  `kira-kira selesai dalam ${codexVariantTime(turns)} (${CODEX_SHEET_SECONDS.min} sampai ${CODEX_SHEET_SECONDS.max} detik per lembar, menurut log lembar Codex 28 Nov)`;
+const UNTIMED = 'Lama gambar Codex selain lembar storyboard belum pernah diukur, jadi belum ada perkiraan waktunya.';
+
+/**
+ * Kalimat dialog Generate: job Codex lain yang akan menunda kiriman ini. `adding`: jalur kiriman ini
+ * `{ owner, noun, remaining, pending }`. `subject` dan `last`: "Varian ini" dan "varian terakhirnya". Kosong bila tidak
+ * ada job Codex lain.
+ */
+export function codexWaitText(lanes, adding, { subject, last }) {
+  const owners = adding.map((item) => item.owner);
+  const others = lanes.filter((item) => !owners.includes(item.owner));
+  if (!others.length) return '';
+  const head = `Codex masih punya ${sum(others, 'remaining')} job lain dari ${lanesText(others)}${pendingText(others)}.`;
+  const turn = `${subject} dikerjakan bergiliran dengan job itu, satu job tiap giliran`;
+  const all = [...others, ...adding.map((item) => ({ ...item, status: 'queued', queuedAt: '￿' }))];
+  if (!timed(all)) return `${head} ${turn}. ${UNTIMED}`;
+  const { finish } = codexTurns(all);
+  return `${head} ${turn}, jadi ${last} ${timeText(Math.max(...owners.map((owner) => finish[owner])))}.`;
+}
+
+/** Kalimat ringkas di pop up antrean: semua job Codex yang tersisa di proyek ini. Kosong bila tidak ada. */
+export function codexQueueText(lanes) {
+  if (!lanes.length) return '';
+  const head = `Codex: ${sum(lanes, 'remaining')} job tersisa dari ${lanesText(lanes)}${pendingText(lanes)}. Satu proses, bergiliran satu job tiap giliran`;
+  return timed(lanes) ? `${head}, jadi semuanya ${timeText(codexTurns(lanes).total)}.` : `${head}. ${UNTIMED}`;
+}
+
+/** Kalimat di kelompok varian panel `owner` yang masih dikerjakan Codex. Kosong bila panel ini tidak punya jalur. */
+export function codexGroupText(lanes, owner) {
+  const mine = lanes.find((item) => item.owner === owner);
+  if (!mine) return '';
+  // Varian terakhir, atau sisanya sudah dibatalkan: tidak ada varian berikutnya yang menunggu giliran.
+  if (!mine.pending) return timed(lanes) ? `Varian terakhir lembar ini ${timeText(codexTurns(lanes).finish[owner])}.` : UNTIMED;
+  const others = lanes.filter((item) => item !== mine);
+  const left = `Sisa ${mine.remaining} varian lembar ini`;
+  const head = others.length
+    ? `Codex bergiliran dengan ${sum(others, 'remaining')} job dari ${lanesText(others)} lain${pendingText(others)}, satu job tiap giliran, jadi varian berikutnya di sini menunggu giliran job itu.`
+    : 'Codex mengerjakan varian satu per satu.';
+  if (!timed(lanes)) return `${head} ${UNTIMED}`;
+  return `${head} ${left} ${timeText(codexTurns(lanes).finish[owner])}.`;
 }

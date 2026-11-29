@@ -5,7 +5,7 @@ import path from 'node:path';
 import { imagesDir, marksDir, trashDir } from './config.mjs';
 import { log } from './bus.mjs';
 import { PngError, decodePng, encodePng } from './png.mjs';
-import { MarkImageError, boxProblem, cropForCodex, featherFor, pasteMark } from './mark-image.mjs';
+import { MARK_LIMITS, MarkImageError, boxProblem, cropForCodex, featherFor, maskGuide, maskProblem, pasteMark } from './mark-image.mjs';
 import { blackBars, letterbox } from './letterbox.mjs';
 import { cinemaBand } from './plan.mjs';
 import { addPanelImage, locatePanel, newId } from './store.mjs';
@@ -33,8 +33,8 @@ function markBars(project, panel, origin, image) {
 }
 
 /**
- * Gambar asal tanda (`origin`, `source` terurai) dan potongan PNG yang dikirim (`sent`). Galat berbentuk
- * `{ error: { code, message } }` untuk tahap `mark`.
+ * Gambar asal tanda (`origin`, `source` terurai), potongan PNG yang dikirim (`sent`), dan untuk tanda coretan petunjuk
+ * area PNG (`guide`, lampiran Codex). Galat berbentuk `{ error: { code, message } }` untuk tahap `mark`.
  */
 export async function readMarkSource(projectId, panel, job, mark) {
   const origin = panel.images.find((image) => image.id === job.fromImageId);
@@ -45,10 +45,13 @@ export async function readMarkSource(projectId, panel, job, mark) {
   } catch (err) {
     return { error: { code: 'bad-source', message: `Gambar asal tidak bisa dibaca lagi. ${err instanceof PngError ? err.message : 'Berkasnya tidak ada di folder proyek.'}` } };
   }
-  if (boxProblem(mark.box, source.width, source.height)) return { error: { code: 'bad-source', message: 'Ukuran gambar asal berubah sejak pratinjau. Buka Tandai lagi.' } };
+  if (boxProblem(mark.box, source.width, source.height) || (mark.mask && maskProblem(mark.mask, source.width, source.height))) {
+    return { error: { code: 'bad-source', message: 'Ukuran gambar asal berubah sejak pratinjau. Buka Tandai lagi.' } };
+  }
   // shortcut: potong, skala, dan tulis PNG berjalan sinkron (sekitar 0,6 detik per langkah pada gambar 1672 x 941,
   // diukur 26 Nov), jadi server diam selama itu; pindahkan ke worker thread bila terasa di layar.
-  return { origin, source, sent: encodePng(cropForCodex(source, mark.crop)) };
+  const sent = encodePng(cropForCodex(source, mark.crop));
+  return { origin, source, sent, ...(mark.mask ? { guide: encodePng(maskGuide(mark.mask, mark.box, mark.crop)) } : {}) };
 }
 
 /** Hasil yang sudah dibayar tapi tidak ditempel disimpan ke trash/ (tanpa pemilik). Mengembalikan kalimat untuk pesan. */
@@ -78,7 +81,7 @@ export async function storeMarkResult({ projectId, panelId, job, mark, origin, s
   let pasted;
   try {
     picture = decodePng(bytes);
-    pasted = pasteMark(source, picture, mark.box, mark.crop, who);
+    pasted = pasteMark(source, picture, mark.box, mark.crop, who, mark.mask ?? null);
   } catch (err) {
     if (err instanceof MarkImageError) return reject(err.code, err.message);
     if (err instanceof PngError) return reject('bad-result', `Hasil ${who} tidak bisa dibaca. ${err.message}`);
@@ -134,7 +137,9 @@ export async function storeMarkResult({ projectId, panelId, job, mark, origin, s
             id: mark.id,
             box: mark.box,
             crop: mark.crop,
-            feather: featherFor(mark.box.side),
+            feather: mark.mask ? MARK_LIMITS.maskFeather : featherFor(mark.box.side),
+            // Coretan utuh supaya hasil bisa ditinjau dan "Tandai lagi" bisa memakainya lagi; batasnya MARK_LIMITS.
+            ...(mark.mask ? { mask: mark.mask } : {}),
             assetId: mark.assetId,
             assetName: mark.assetName,
             scope: mark.scope,

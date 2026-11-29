@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isExecutable, runProcess } from './claude-runner.mjs';
+import { findWindowsExe, isExecutable, runProcess } from './claude-runner.mjs';
 
 const STATUS_TIMEOUT_MS = 10_000;
 const DETAIL_MAX = 500;
@@ -34,14 +34,35 @@ export function codexError(code, detail = null) {
 /** Teks galat untuk panel: pesan aplikasi, lalu kutipan Codex bila ada. */
 export const errorText = (error) => (error.detail ? `${error.message} Pesan Codex: "${error.detail}"` : error.message);
 
+// Biner asli paket npm @openai/codex untuk Windows: di dalam paket (npm bersarang) atau diangkat ke node_modules.
+const CODEX_NPM_EXES = ['x64', 'arm64'].flatMap((arch) => {
+  const triple = arch === 'x64' ? 'x86_64-pc-windows-msvc' : 'aarch64-pc-windows-msvc';
+  const vendor = path.join(`codex-win32-${arch}`, 'vendor', triple, 'bin', 'codex.exe');
+  return [path.join('node_modules', '@openai', 'codex', 'node_modules', '@openai', vendor), path.join('node_modules', '@openai', vendor)];
+});
+
+/** Codex mandiri dari install.ps1: ~/.codex/packages/standalone/releases/<auto-update-version>/bin/codex.exe. */
+function standaloneCodex() {
+  const root = path.join(os.homedir(), '.codex', 'packages', 'standalone');
+  try {
+    const release = fs.readFileSync(path.join(root, 'auto-update-version'), 'utf8').trim();
+    return release && !/[\\/]|\.\./.test(release) ? [path.join(root, 'releases', release, 'bin', 'codex.exe')] : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * STORYBOARD_CODEX_BIN, lalu PATH, lalu ~/.local/bin/codex (aplikasi dari menu desktop sering
  * tidak mewarisi PATH terminal). Variabel yang diisi tapi salah tidak dilewati diam-diam ke PATH.
+ * Windows mencari codex.exe (findWindowsExe). Codex mandiri didahulukan dari salinan npm, karena
+ * codex-code-mode-host.exe salinan npm melewati batas path 260 karakter Windows sehingga image_gen tidak bisa jalan
+ * (catatan di shim ~/.local/bin/codex.cmd PC Ay). `platform` hanya untuk tes.
  */
-export function resolveCodexBin() {
+export function resolveCodexBin(platform = process.platform) {
   const fromEnv = process.env.STORYBOARD_CODEX_BIN;
   if (fromEnv) return isExecutable(fromEnv) ? fromEnv : null;
-  // shortcut: hanya mencari berkas bernama "codex" (Linux dan macOS), tambah PATHEXT bila dipakai di Windows.
+  if (platform === 'win32') return findWindowsExe('codex', { npmExes: CODEX_NPM_EXES, preferred: standaloneCodex() });
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (dir && isExecutable(path.join(dir, 'codex'))) return path.join(dir, 'codex');
   }

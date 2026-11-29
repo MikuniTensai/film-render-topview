@@ -57,6 +57,21 @@ Bentuk rute tetap. Yang baru (rincian di bagian 13):
    "topview"` dengan node dan task. Tanpa `engine` berarti Codex.
 5. `settings.markModel` (opsional): pilihan terakhir di layar Tandai.
 
+## Perubahan 29 Nov 2026: tanda berupa coretan kuas (Tia)
+
+Permintaan Ay: "Ukuran tanda pada wajah bisa tidak dibuat coretan agar sesuai yang dirubah." Bentuk rute tetap.
+Yang baru (rincian di bagian 14):
+
+1. Tiap tanda di `marks` membawa **`box` atau `mask`**, tidak keduanya. `mask: { strokes: [ { points, radius, erase? } ] }`
+   dalam piksel gambar asal. Dengan `mask`, `box` di `plan` dihitung server (kotak pelingkup coretan).
+2. Tempel hanya mengubah piksel di dalam coretan, dengan transisi `maskFeather` px ke dalam dari tepi coretan.
+3. Codex menerima lampiran terakhir baru, petunjuk area hitam-putih (`inputs[i].role: "mask"`, tanpa `file`). Topview
+   tidak (hanya kalimat). `composedPrompt` bertambah satu kalimat area coretan.
+4. `limits` bertambah `brushRadiusMin`, `brushRadiusMax`, `maskFeather`, `maskStrokesMax`, `maskPointsMax`.
+5. Rekaman `image.mark.marks[i]` dan `job.marks[i]` membawa `mask`; `feather` tanda coretan = `maskFeather`.
+6. `POST claude/mark-text` menerima `mask` opsional.
+7. Tanpa `mask` semuanya sama dengan sebelumnya: badan, `plan`, `planSha`, dan piksel hasil tempel (byte demi byte).
+
 ## Perubahan dari rencana
 
 | No | Rencana | Kontrak ini | Alasan |
@@ -640,7 +655,8 @@ Folder `marks/` dibuat saat pertama kali dibutuhkan.
 | Uji dengan Codex asli dan Claude asli | belum (dilakukan Ay dari tombol di aplikasi) |
 | Aset objek sebagai sasaran (bagian 12, 27 Nov) | dibangun: `server/mark.mjs`, `server/claude-content.mjs`, `public/js/tandai.js`, `public/js/tandai-view.js`; tes `test/tandai-objek.test.mjs` |
 | Tandai lewat Topview (bagian 13, 27 Nov) | dibangun: `server/mark.mjs`, `server/mark-topview.mjs`, `server/mark-result.mjs`, `server/generate.mjs`, `server/codex-image.mjs`, `server/store.mjs`, `server/clip-plan.mjs`, `public/js/tandai.js`, `public/js/tandai-view.js`, `public/js/komponen.js`; tes `test/tandai-topview.test.mjs`. Topview asli belum |
-| e2e | belum dijalankan |
+| Tanda coretan (bagian 14, 29 Nov) | dibangun: `server/mark-image.mjs`, `server/mark.mjs`, `server/mark-result.mjs`, `server/codex-image.mjs`, `server/claude-content.mjs`, `public/js/tandai.js`, `public/js/tandai-view.js`, `public/css/tandai.css`; tes `test/tandai-coretan.test.mjs`, `test/tandai-coretan-api.test.mjs`, e2e `e2e/tests/smoke/tandai-coretan.e2e.ts`, `e2e/tests/rilis/tandai-coretan-sempit.e2e.ts`. Codex, Topview, dan Claude asli belum |
+| e2e | sebelum 29 Nov belum ada e2e khusus Tandai; e2e coretan di baris atas |
 
 Bukti dan keluaran tes: `~/.agents/evidence/2026-11-26-tia-tandai-server.md` (server) dan
 `~/.agents/evidence/2026-11-26-tia-tandai-ui.md` (tampilan dan integrasi).
@@ -870,3 +886,126 @@ Sama dengan bagian 6, dengan perbedaan:
   `<<@shortCode>>` node gambar unggahan diterima seperti kartu aset; dan apakah node unggahan langsung punya shortCode.
   Uji pertama sebaiknya satu tanda dengan model murah sesudah akun berlangganan.
 - Node unggahan (potongan dan acuan, 2 sampai 3 per tanda) menumpuk di canvas proyek; belum ada pembersihan.
+
+## 14. Coretan: tanda berupa goresan kuas
+
+Permintaan Ay 29 Nov 2026 (lewat Nisa): menandai dengan coretan tepat di bagian yang diubah (misalnya hanya mata, bibir,
+atau rambut sisi kiri), supaya yang berubah hanya area coretan, bukan seluruh kotak. Ditulis Tia. Skema tetap versi 9;
+semua yang baru field opsional. Tanda tanpa `mask` berperilaku persis seperti bagian 2 sampai 13.
+
+### 14.1 Bentuk dan batas
+
+```json
+{ "imageId": "img_…",
+  "marks": [ { "mask": { "strokes": [ { "points": [[150, 120], [175, 118], [200, 122]], "radius": 10 },
+                                      { "points": [[175, 118]], "radius": 8, "erase": true } ] },
+               "assetId": "as_…", "scope": "face", "instruction": "" } ] }
+```
+
+- Titik `[x, y]` adalah piksel gambar asal, bilangan bulat tidak negatif, di dalam gambar. Piksel `(i, j)` tercoret bila
+  jaraknya ke ruas goresan (titik berurutan; satu titik berarti lingkaran) tidak lebih dari `radius`. Goresan digambar
+  urut; `erase: true` mengosongkan lagi. Bentuk ini dipilih karena kecil, mudah divalidasi, dan bisa digambar ulang sama
+  di server (tempel, petunjuk area) dan di layar (SVG). Bitmap mask tidak dipilih: besar, dan butuh aturan ukuran sendiri.
+- Tanda membawa `box` **atau** `mask`. Keduanya: 400 "Tanda coretan tidak membawa box: kotaknya dihitung dari coretan."
+
+| Kunci baru `MARK_LIMITS` | Nilai | Arti |
+|---|---|---|
+| `brushRadiusMin` | 8 | Jari-jari kuas terkecil, px |
+| `brushRadiusMax` | 96 | Jari-jari kuas terbesar, px |
+| `maskFeather` | 6 | Lebar transisi ke dalam dari tepi coretan, px (sama dengan `featherMin`) |
+| `maskStrokesMax` | 100 | Goresan per tanda (kuas dan penghapus) |
+| `maskPointsMax` | 4000 | Titik per tanda, semua goresan |
+
+Angka ini usulan Tia 29 Nov, belum diuji dengan Codex atau Topview asli. Layar membuang titik yang lebih dekat dari
+seperempat jari-jari ke titik sebelumnya, jadi satu goresan biasa berisi puluhan titik.
+
+**Kotak pelingkup** (`maskBox` di server, `maskBoxFor` di `public/js/tandai.js`, rumus sama): batas semua goresan kuas
+(bukan penghapus) `[x0, x1) x [y0, y1)` dijepit ke gambar, `extent = max(x1 - x0, y1 - y0)`,
+`side = clamp(extent + 2 * maskFeather, sideRange.min, sideRange.max)`, ruang dibagi rata di kedua sisi lalu digeser
+masuk gambar. Kotak selalu memuat semua piksel tercoret. `crop`, skala, dan ukuran kirim tetap bagian 2.
+
+Galat 400 (sebelum Codex, Topview, atau Claude dipanggil):
+
+| Keadaan | Pesan (awal) |
+|---|---|
+| Bentuk salah, field tidak dikenal, titik bukan bilangan bulat tidak negatif | `Coretan tanda harus berisi strokes: …` |
+| `strokes` kosong | `Coretan tanda kosong. Coret dulu bagian yang mau diubah.` |
+| Lebih dari `maskStrokesMax` goresan atau `maskPointsMax` titik | `Coretan tanda paling banyak …` |
+| Jari-jari di luar batas | `Jari-jari kuas harus bilangan bulat 8 sampai 96 px.` |
+| Titik di luar gambar | `Coretan tanda keluar dari gambar.` |
+| Hanya penghapus | `Coretan tanda hanya berisi penghapus. …` |
+| Lebar coretan di atas `sideRange.max` | `Coretan tanda terlalu lebar: <n> px, paling besar <max> px untuk gambar ini. …` |
+| Semua goresan kuas terhapus | `Coretan tanda kosong: semua goresan kuas sudah terhapus. …` |
+
+### 14.2 Tempel
+
+`pasteMark(source, result, box, crop, who, mask)`. Dengan `mask`, piksel di luar coretan berbobot 0 dan **disalin dari
+gambar asal tanpa dihitung ulang**, juga yang di dalam kotak. Piksel tercoret berbobot `min(1, d / maskFeather)`, `d`
+jarak ke piksel tak tercoret terdekat (chamfer 3-4 dibagi 3; piksel tercoret terluar d = 1). Di luar gambar tidak dihitung
+tepi coretan (sama dengan sisi kotak di tepi gambar). `seam` dihitung pada piksel berbobot di antara 0 dan 1. Fungsi tetap
+murni. Tanpa `mask` jalannya kode lama: sha256 hasil empat kasus sama dengan `HEAD ff2de6d` (`test/tandai-coretan.test.mjs`).
+
+**Hitungan (BUG-T1, 29 Nov).** Cakupan dihitung per ruas dan per baris: rentang kapsul selebar jari-jari + 1 dihitung
+langsung, lalu kedua ujungnya disusutkan dengan uji jarak per piksel yang sama, jadi hasilnya sama persis dengan menguji
+tiap piksel (dibandingkan pada 126 kombinasi acak dan tepi). Cakupan disimpan per isi coretan dan kotak (4 terakhir),
+jadi pratinjau, kirim, potong, petunjuk area, dan tempel menghitungnya sekali. Jarak ke tepi memakai chamfer dua lintasan
+di grid berpinggir. Pada gambar 1672 x 941, coretan terbesar yang sah (100 x 40 titik, r 96): `maskProblem` 1537 ms
+menjadi 195 ms (hitungan pertama), langkah berikutnya 25 sampai 78 ms; hash petunjuk area dan hasil tempel sama. Hitungan
+tetap sinkron di thread utama (tanpa worker): selama hitungan pertama itu server diam sekitar 0,2 sampai 0,4 detik.
+
+### 14.3 Ke model
+
+- **Kalimat.** `composedPrompt` (karakter maupun objek) mendapat baris kedua:
+  `Only the brushed part of attachment 1 may change: the brushed strokes lie from <l>% to <r>% of the width and from <t>% to <b>% of the height of attachment 1[, and attachment <n> shows them in white]. Change only what the strokes cover; everything outside the strokes stays exactly as in attachment 1, also inside the square area.`
+  Persen dari batas piksel yang benar-benar tercoret di dalam potongan. Pada cakupan karakter, baris pertama memakai
+  "whose face is at the square area" (kotak coretan bisa lebih kecil dari kepala), bukan "whose head is inside".
+- **Codex: petunjuk area.** Lampiran terakhir `{ role: "mask", text: "Edit area guide: a black-and-white mask of
+  attachment 1 at the same framing, white where the brushed strokes are. It is a guide only, not a picture to draw." }`,
+  tanpa `file`. Gambarnya dibuat saat job berjalan (`maskGuide`: potongan 1024 x 1024, putih di piksel tercoret, hitam di
+  luar), ditulis ke folder masukan sementara sebagai `area-coretan.png`, dan dibuang bersama folder itu. Paling banyak 4
+  dari 5 lampiran. Hitam-putih, bukan potongan bertanda warna, supaya warna tanda tidak ikut tergambar di area yang
+  justru ditempel.
+- **Topview: hanya kalimat.** Tanpa gambar petunjuk: belum ada bukti model Topview membaca gambar mask sebagai acuan,
+  gambar tambahan bisa menaikkan kredit (`inputImageCount`), dan bisa melewati `max` role pada model sempit. Hasilnya tetap
+  dibatasi tempel ber-mask: bila model mengubah lebih luas, yang masuk hanya area coretan.
+- `references` rekaman Codex memuat `{ role: "mask" }` (tanpa berkas).
+
+### 14.4 Layar
+
+- Kelompok "Cara menandai": Kotak (yang ada) dan Coretan. Mode disimpan di draf (`draft.mode`); pindah mode tidak
+  membuang coretan maupun kotak. Mode Kotak mengirim kotak, mode Coretan mengirim coretan.
+- Coretan: Kuas dan Penghapus, penggeser "Ukuran kuas" (garis tengah px, bawaan 3% sisi pendek), "Urungkan goresan"
+  (riwayat per perubahan, termasuk mengembalikan sesudah Hapus coretan), "Hapus coretan". Lingkaran seukuran kuas
+  mengikuti penunjuk (garis putus untuk penghapus). Pointer events untuk mouse, pena, dan sentuh; panggung
+  `touch-action: none`.
+- Penanda area (diubah 29 Nov sesudah catatan kontras Vinka: isian kuning 45% hanya 1,18:1 di atas putih): tepi berupa
+  dua garis kira-kira 1,5 px layar, gelap `--color-matte` menempel di luar coretan lalu terang `--color-text-on-matte`
+  di luarnya (filter SVG `feMorphology`, tebal dihitung dari lebar overlay yang tampil). Rasio garis gelap terhadap
+  putih 19,95:1, kuning `#F9D630` 13,95:1; garis terang terhadap hitam 15,18:1; untuk latar apa pun salah satunya paling
+  sedikit sekitar 3,8:1. Isian arsir kuning `--color-selected-outline` 70% dengan celah, supaya isi gambar tetap terlihat.
+- Kotak pelingkup tampil garis tipis bernomor. Kartu tanda menulis "Tanda 1 · coretan" dan kotak kecilnya menampilkan
+  coretan. Layar berjalan, bingkai panel, dan layar hasil menampilkan coretan (di layar hasil arsir 30% supaya isi yang
+  dinilai tetap terlihat, garis tepi tetap; "Tampilkan garis tanda" menyembunyikannya).
+- Keyboard: mode Kotak tetap sepenuhnya jalan keyboard. Mode Coretan menampilkan "Memakai keyboard? Mode Kotak bisa
+  dipakai sepenuhnya tanpa mouse." dengan tombol "Pindah ke Kotak". Teks layar tulisan Tia, belum ditinjau Uci.
+
+### 14.5 Rekaman dan Claude
+
+- `job.marks[i].mask` dan `image.mark.marks[i].mask`: coretan utuh (dibatasi `maskStrokesMax` dan `maskPointsMax`),
+  supaya hasil bisa ditinjau dan "Tandai lagi bagian ini" membawa coretan yang sama. `feather` = `maskFeather`.
+- `POST claude/mark-text` menerima `mask` (galat 400 sama dengan 14.1). Bahan bertambah satu baris aturan dan satu baris
+  `Bentuk tanda: coretan kuas, <n> goresan di bagian <letak tiap goresan di kotak> kotak tanda, sebarannya <melebar
+  mendatar | memanjang tegak | membulat>, menutupi sekitar <p>% kotak. Kotak tanda ada di <letak> gambar.` Hanya letak
+  relatif per sepertiga; Claude diminta tidak menebak bagian wajah atau tubuh dari letak itu. Titik coretan tidak
+  dikirim. Tanpa `mask`, bahannya sama dengan sebelumnya.
+
+### 14.6 Bukti dan yang belum
+
+- Tes: `test/tandai-coretan.test.mjs` (murni dan logika layar), `test/tandai-coretan-api.test.mjs` (pratinjau, galat,
+  alur Codex tiruan dan Topview tiruan sampai versi baru, `planSha` tanda kotak dengan rumus lama, bahan Claude tiruan),
+  e2e `e2e/tests/smoke/tandai-coretan.e2e.ts` dan `e2e/tests/rilis/tandai-coretan-sempit.e2e.ts`.
+- needs-verification: belum pernah dengan Codex, Topview, atau Claude asli. Belum terbukti: Codex memakai lampiran
+  petunjuk hitam-putih sebagai mask (bukan sebagai gambar yang ikut digambar); model mengikuti kalimat area coretan;
+  transisi 6 px tidak terlihat sebagai sambungan pada coretan tipis; tepi dua warna terbaca di gambar Ay (dilihat hanya
+  pada gambar sintetis kuning, tangkapan di bukti Tia; belum ditinjau Uci). Coretan dengan jari di layar sentuh belum diuji: runner e2e tidak
+  punya masukan sentuh, yang diuji hanya `touch-action: none`.

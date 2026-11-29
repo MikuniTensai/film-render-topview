@@ -197,6 +197,9 @@ test('alur penuh: prompt membawa isian sekarang dan daftar token; draf tidak ter
     prompt: `@{${afris.id}} berlari ke arah kamera, ${mine}, sudut rendah, cahaya pagi keemasan.`,
     added: [afris.id],
     notes: ['1 sebutan dengan id aset yang tidak ada di proyek ini dibuang.'],
+    // Teks yang dibaca Claude, untuk menolak draf usang di layar (BUG-KSC-4).
+    baseTitle: 'Afris lari',
+    basePrompt: `Afris berlari ke depan, ${mine}`,
   });
   const unchanged = await readPanel();
   assert.equal(unchanged.title, before.title);

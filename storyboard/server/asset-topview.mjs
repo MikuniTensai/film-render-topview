@@ -139,6 +139,8 @@ async function sendFaces(projectId, asset, canvasId, mapping) {
   if (!missing.length) return mapping;
   const boxes = await topview.getCanvasNodeBoxes(canvasId);
   let faceNodes = { ...mapping.faceNodes };
+  // shortCode node wajah ikut disimpan: klip video_edit memakai wajah aset sebagai acuan bermention (kontrak-video.md 14).
+  let faceCodes = { ...mapping.faceCodes };
   for (const face of missing) {
     const bytes = await fsp.readFile(path.join(assetsDir(projectId), face.file));
     const objectKey = await topview.uploadImage({ canvasId, fileName: face.file, bytes, mime: face.mime });
@@ -147,9 +149,55 @@ async function sendFaces(projectId, asset, canvasId, mapping) {
     const media = await topview.createMediaNode({ canvasId, url: objectKey, mimeType: face.mime, title: `${asset.name}, detail wajah ${number}`, ...slot });
     boxes.push({ ...slot, ...ASSET_CARD_RESERVE });
     faceNodes = { ...faceNodes, [face.id]: media.nodeId };
-    store.setAssetTopview(projectId, asset.id, canvasId, { faceNodes });
+    if (media.shortCode) faceCodes = { ...faceCodes, [media.nodeId]: media.shortCode };
+    store.setAssetTopview(projectId, asset.id, canvasId, { faceNodes, faceCodes });
   }
-  return { ...mapping, faceNodes };
+  return { ...mapping, faceNodes, faceCodes };
+}
+
+/**
+ * Gambar wajah aset untuk klip `video_edit` yang shortCode-nya belum diketahui (`targets`: `{ assetId, faceId }` dari
+ * planClip, sumber `face_upload`): diunggah dari berkas lokal ke canvas proyek (tanpa kredit), lalu nodeId dan shortCode
+ * dicatat di `faceNodes`/`faceCodes`, jadi kiriman berikutnya tidak mengunggah ulang. Dipanggil hanya saat klip dikirim.
+ * Unggahan yang sudah berhasil tetap tersimpan bila unggahan berikutnya gagal. Hasil: Map nodeId -> identitas.
+ */
+export async function placeFaceRefs(project, targets) {
+  const canvasId = project.settings.canvasId;
+  const created = new Map();
+  const done = new Set();
+  let boxes = null;
+  for (const { assetId, faceId } of targets) {
+    if (done.has(faceId)) continue;
+    done.add(faceId);
+    const asset = project.assets.find((item) => item.id === assetId);
+    const face = asset?.faceImages.find((item) => item.id === faceId);
+    if (!face) continue;
+    try {
+      boxes ??= await topview.getCanvasNodeBoxes(canvasId);
+      const bytes = await fsp.readFile(path.join(assetsDir(project.id), face.file));
+      const objectKey = await topview.uploadImage({ canvasId, fileName: face.file, bytes, mime: face.mime });
+      const slot = findFreeSlot(boxes, ASSET_ROW, ASSET_CARD_RESERVE);
+      const number = asset.faceImages.indexOf(face) + 1;
+      const media = await topview.createMediaNode({ canvasId, url: objectKey, mimeType: face.mime, title: `${asset.name}, detail wajah ${number}`, ...slot });
+      boxes.push({ ...slot, ...ASSET_CARD_RESERVE });
+      const mapping = asset.topview?.[canvasId] || {};
+      store.setAssetTopview(project.id, asset.id, canvasId, {
+        faceNodes: { ...mapping.faceNodes, [face.id]: media.nodeId },
+        // null = Topview tidak memberi shortCode untuk node ini; planClip lalu mengirimnya tanpa mention, tidak mengunggah
+        // ulang (BUG-W1 Vinka 29 Nov 2026).
+        faceCodes: { ...mapping.faceCodes, [media.nodeId]: media.shortCode || null },
+      });
+      created.set(media.nodeId, media);
+      log('info', `Wajah aset ${asset.name} diunggah ke canvas sebagai acuan wajah klip (tanpa kredit).`, { projectId: project.id });
+    } catch (err) {
+      const saved = created.size ? ` ${created.size} wajah lain sudah terunggah dan tersimpan, jadi tidak diunggah ulang.` : '';
+      throw new topview.TopviewError(
+        `Wajah aset ${asset.name} gagal diunggah ke canvas Topview: ${err.message}. Belum ada klip yang dikirim dan tidak ada kredit terpakai.${saved}`,
+        { code: err.code, status: err.status || 502 },
+      );
+    }
+  }
+  return created;
 }
 
 function textPatch(card) {

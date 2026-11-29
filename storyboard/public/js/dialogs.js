@@ -26,6 +26,7 @@ import {
   variantNavText,
   variationLabel,
 } from './versi.js';
+import { codexLanes, codexWaitText } from './antrean.js';
 import { Icon } from './icons.js';
 import { ClaudeWriteDialog } from './claude-view.js';
 import { VideoGenerateDialog } from './video-view.js';
@@ -71,6 +72,7 @@ function SheetSummary({ sheet, variants = 1 }) {
  * server dari pengaturan saat ini, jadi yang tampil sama dengan yang dikirim.
  */
 function GenerateDialog({ panelIds }) {
+  const { project } = useStore();
   const [plan, setPlan] = useState(null);
   const [error, setError] = useState(null);
   const [sending, setSending] = useState(false);
@@ -109,6 +111,14 @@ function GenerateDialog({ panelIds }) {
   const hasTopview = plan ? plan.items.some((item) => item.engine !== 'codex') : false;
   const enough = plan ? !credited.length || plan.balance >= plan.total : false;
   const notes = plan ? [...new Set(plan.items.flatMap((item) => item.notes))] : [];
+  // Job Codex panel lain menunda kiriman ini (kontrak-sub-adegan.md bagian 13.2, kontrak-antrean.md bagian 5).
+  const lanes = codexLanes(project);
+  const codexReady = ready.filter((item) => item.engine === 'codex');
+  const codexQueue = codexWaitText(
+    lanes,
+    codexReady.map((item) => ({ owner: `panel:${item.panelId}`, noun: item.storyboard ? 'lembar' : 'panel', remaining: 1, pending: 0 })),
+    codexReady.length === 1 ? { subject: 'Panel ini', last: 'gambarnya' } : { subject: 'Kiriman ini', last: 'job terakhirnya' },
+  );
 
   const send = async () => {
     setSending(true);
@@ -141,6 +151,14 @@ function GenerateDialog({ panelIds }) {
   `;
 
   const sheet = plan?.items[0];
+  const sheetQueue =
+    sheet?.engine === 'codex'
+      ? codexWaitText(
+          lanes,
+          [{ owner: `panel:${sheet.panelId}`, noun: 'lembar', remaining: variants, pending: variants - 1 }],
+          variants > 1 ? { subject: 'Varian ini', last: 'varian terakhirnya' } : { subject: 'Lembar ini', last: 'lembarnya' },
+        )
+      : '';
   const variantField = canVary
     ? html`
         <div class="field" data-testid="variant-field">
@@ -149,7 +167,7 @@ function GenerateDialog({ panelIds }) {
             id="gen-varian"
             class="select"
             value=${variants}
-            aria-describedby="gen-varian-hint"
+            aria-describedby=${sheetQueue ? 'gen-varian-hint gen-varian-antrean' : 'gen-varian-hint'}
             onChange=${(event) => {
               // Rencana lama dibuang di render yang sama: tanpa ini total dan tombol Generate sempat memakai rencana jumlah lama.
               setPlan(null);
@@ -165,9 +183,13 @@ function GenerateDialog({ panelIds }) {
                   variants,
                   Number.isFinite(sheet.estimate) ? formatCredit(sheet.estimate) : null,
                   Number.isFinite(sheet.estimate) ? formatCredit(sheet.estimate * variants) : null,
+                  Boolean(sheetQueue),
                 )
               : 'Menghitung ulang rencana…'}
           </span>
+          ${sheet && sheetQueue
+            ? html`<span id="gen-varian-antrean" class="field-hint" data-testid="varian-antrean">${sheetQueue}</span>`
+            : null}
         </div>
       `
     : null;
@@ -195,6 +217,7 @@ function GenerateDialog({ panelIds }) {
                   kredit Topview. Satu gambar bisa makan beberapa menit; selama itu Codex bisa dihentikan dari panelnya.
                 </p>`
               : null}
+            ${!canVary && codexQueue ? html`<p class="prose" data-testid="codex-antrean">${codexQueue}</p>` : null}
             <ul class="plan-list">
               ${plan.items.map(
                 (item) => html`

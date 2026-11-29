@@ -4,10 +4,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PROMPT_MAX, assetsDir, imagesDir } from './config.mjs';
 import { ConflictError, InputError, NotFoundError, findPanel, getProject, hasActiveJob, newId, sha256 } from './store.mjs';
-import { CODEX_MODEL, CODEX_NAME, CODEX_REFERENCE_MAX, MARK_CROP_TEXT, codexInstruction, enqueueMark, statusProblem } from './codex-image.mjs';
+import { CODEX_MODEL, CODEX_NAME, CODEX_REFERENCE_MAX, MARK_CROP_TEXT, MARK_MASK_TEXT, codexInstruction, enqueueMark, statusProblem } from './codex-image.mjs';
 import { RESULT_NAME, getCodexStatus } from './codex-runner.mjs';
 import { PngError, pngInfo } from './png.mjs';
-import { BOX_SHAPE_PROBLEM, MARK_LIMITS, boxProblem, cropFor, featherFor, isBox, sideRange } from './mark-image.mjs';
+import {
+  BOX_SHAPE_PROBLEM,
+  MARK_LIMITS,
+  boxProblem,
+  cleanMask,
+  cropFor,
+  featherFor,
+  isBox,
+  maskBounds,
+  maskBox,
+  maskProblem,
+  maskShapeProblem,
+  sideRange,
+} from './mark-image.mjs';
 import { resolveParameters } from './plan.mjs';
 import * as topview from './topview.mjs';
 import { enqueueTopviewMark } from './generate.mjs';
@@ -160,9 +173,15 @@ function checkInput(input) {
   }
   return input.marks.map((mark) => {
     if (!mark || typeof mark !== 'object' || Array.isArray(mark)) throw new InputError('Tiap tanda harus berupa objek.');
-    const unknown = Object.keys(mark).filter((key) => !['box', 'assetId', 'scope', 'instruction'].includes(key));
+    const unknown = Object.keys(mark).filter((key) => !['box', 'mask', 'assetId', 'scope', 'instruction'].includes(key));
     if (unknown.length) throw new InputError(`Isian tanda tidak dikenal: ${unknown.join(', ')}.`);
-    if (!isBox(mark.box)) throw new InputError(BOX_SHAPE_PROBLEM);
+    // Tanda coretan (bagian 14): kotaknya dihitung server dari coretan, jadi `box` tidak boleh ikut.
+    const brushed = mark.mask !== undefined && mark.mask !== null;
+    if (brushed) {
+      if (mark.box !== undefined) throw new InputError('Tanda coretan tidak membawa box: kotaknya dihitung dari coretan.');
+      const shape = maskShapeProblem(mark.mask);
+      if (shape) throw new InputError(shape);
+    } else if (!isBox(mark.box)) throw new InputError(BOX_SHAPE_PROBLEM);
     if (typeof mark.assetId !== 'string' || !mark.assetId) throw new InputError('Pilih karakter atau aset untuk tanda ini (assetId).');
     // Tanpa cakupan: bawaannya ditentukan jenis aset (findTarget).
     const scope = mark.scope ?? null;
@@ -171,7 +190,9 @@ function checkInput(input) {
     if (typeof instruction !== 'string' || instruction.length > MARK_LIMITS.instructionMax) {
       throw new InputError(`Instruksi tambahan berupa teks, maksimal ${MARK_LIMITS.instructionMax} karakter.`);
     }
-    return { box: { x: mark.box.x, y: mark.box.y, side: mark.box.side }, assetId: mark.assetId, scope, instruction: instruction.trim() };
+    const target = { assetId: mark.assetId, scope, instruction: instruction.trim() };
+    if (brushed) return { box: null, mask: cleanMask(mark.mask), ...target };
+    return { box: { x: mark.box.x, y: mark.box.y, side: mark.box.side }, ...target };
   });
 }
 
@@ -211,14 +232,33 @@ const areaPercents = (box, crop) => {
   return [box.x - crop.x, box.x + box.side - crop.x, box.y - crop.y, box.y + box.side - crop.y].map(percent);
 };
 
+/** Tanda coretan lewat Codex: petunjuk area jadi lampiran terakhir. Nomor lampirannya, atau null. */
+function addGuide(inputs, mark, codex) {
+  if (!mark.mask || !codex) return null;
+  inputs.push({ role: 'mask', text: MARK_MASK_TEXT });
+  return inputs.length;
+}
+
+/**
+ * Kalimat area coretan (kontrak bagian 14.3): letak goresan yang benar-benar tercoret di dalam potongan, dalam persen.
+ * `guideAt`: nomor lampiran petunjuk area (Codex), atau null (Topview, hanya kalimat).
+ */
+function brushLine(mark, crop, guideAt) {
+  const bounds = maskBounds(mark.mask, mark.box);
+  const percent = (value, start) => Math.round(((value - start) / crop.side) * 100);
+  const [left, right, top, bottom] = [percent(bounds.x0, crop.x), percent(bounds.x1, crop.x), percent(bounds.y0, crop.y), percent(bounds.y1, crop.y)];
+  return `Only the brushed part of attachment 1 may change: the brushed strokes lie from ${left}% to ${right}% of the width and from ${top}% to ${bottom}% of the height of attachment 1${guideAt ? `, and attachment ${guideAt} shows them in white` : ''}. Change only what the strokes cover; everything outside the strokes stays exactly as in attachment 1, also inside the square area.`;
+}
+
 /**
  * Teks edit cakupan `object` (kontrak-tandai.md bagian 12.3): isi kotak diganti dengan aset itu mengikuti lampiran 2
  * dan deskripsi aset. Lokasi mengganti latar di dalam kotak; orang di dalamnya diminta tetap.
  */
-export function markObjectPrompt({ name, kind, box, crop, instruction, description }) {
+export function markObjectPrompt({ name, kind, box, crop, instruction, description, brush = null }) {
   const [left, right, top, bottom] = areaPercents(box, crop);
   const lines = [
     `Edit attachment 1. The area to edit is the square from ${left}% to ${right}% of the width and from ${top}% to ${bottom}% of the height of attachment 1. The rest of attachment 1 is surrounding context.`,
+    ...(brush ? [brush] : []),
     kind === 'environment'
       ? `Inside that area, replace the setting (background, walls, floor, and set pieces) with the location "${name}" so that it matches attachment 2: architecture, materials, colors, and details follow attachment 2. Match the perspective, lighting, and colors of attachment 1.`
       : `Replace what is inside that area with "${name}" so that it matches attachment 2: shape, proportions, colors, materials, and details follow attachment 2. Fit it into the scene with the same perspective, a scale that suits the surroundings, and the lighting and colors of attachment 1.`,
@@ -234,12 +274,16 @@ export function markObjectPrompt({ name, kind, box, crop, instruction, descripti
 
 /**
  * Teks edit (kontrak 4.3). Kalimat dasarnya dari uji bukti 26 Nov; kata khusus proyek tidak ditulis di sini.
- * `wardrobe`: { at, name, description } untuk cakupan `region`, null untuk `face`.
+ * `wardrobe`: { at, name, description } untuk cakupan `region`, null untuk `face`. `brush`: kalimat area coretan
+ * (bagian 14.3), atau null untuk tanda kotak.
  */
-export function markPrompt({ name, box, crop, instruction, wardrobe, stylePrompt }) {
+export function markPrompt({ name, box, crop, instruction, wardrobe, stylePrompt, brush = null }) {
   const [left, right, top, bottom] = areaPercents(box, crop);
+  // Kotak coretan bisa lebih kecil dari kepala (misalnya hanya mata), jadi "inside" tidak lagi benar.
+  const where = brush ? 'whose face is at' : 'whose head is inside';
   const lines = [
-    `Edit attachment 1. The person to edit is "${name}": the one whose head is inside the square area from ${left}% to ${right}% of the width and from ${top}% to ${bottom}% of the height of attachment 1. The rest of attachment 1 is surrounding context.`,
+    `Edit attachment 1. The person to edit is "${name}": the one ${where} the square area from ${left}% to ${right}% of the width and from ${top}% to ${bottom}% of the height of attachment 1. The rest of attachment 1 is surrounding context.`,
+    ...(brush ? [brush] : []),
     `${wardrobe ? 'Replace the face' : 'Replace only the face'} of that person (the visible skin area of the face) so that its identity matches the person in attachment 2: face shape, eyes, eyebrows, nose, lips, cheeks, and skin tone follow attachment 2 as they are, not beautified.`,
   ];
   if (wardrobe) {
@@ -267,19 +311,21 @@ export function markPrompt({ name, box, crop, instruction, wardrobe, stylePrompt
 }
 
 /** Satu tanda cakupan `object`: acuan gambar utama aset, teks dari markObjectPrompt. Masalah ditambahkan ke `problems`. */
-function planObjectMark(project, asset, mark, size, problems, promptFor) {
+function planObjectMark(project, asset, mark, size, problems, promptFor, codex) {
   const { reference, problem } = objectReference(project, asset);
   if (problem) problems.push(problem);
   const inputs = objectInputs(asset, reference);
+  const guideAt = addGuide(inputs, mark, codex);
   const crop = size.problem ? null : cropFor(mark.box, size.width, size.height);
+  const brush = crop && mark.mask ? brushLine(mark, crop, guideAt) : null;
   const composedPrompt =
     crop && reference
-      ? markObjectPrompt({ name: asset.name, kind: asset.kind, box: mark.box, crop, instruction: mark.instruction, description: asset.description.trim() })
+      ? markObjectPrompt({ name: asset.name, kind: asset.kind, box: mark.box, crop, instruction: mark.instruction, description: asset.description.trim(), brush })
       : null;
   return {
     ...mark,
     crop,
-    feather: crop ? featherFor(mark.box.side) : null,
+    feather: crop ? markFeather(mark) : null,
     assetName: asset.name,
     outfitId: null,
     inputs,
@@ -289,6 +335,9 @@ function planObjectMark(project, asset, mark, size, problems, promptFor) {
 }
 
 const isCodex = (model) => model == null || model === CODEX_MODEL;
+
+/** Lebar transisi tempel: dari sisi kotak, atau `maskFeather` untuk tanda coretan. */
+const markFeather = (mark) => (mark.mask ? MARK_LIMITS.maskFeather : featherFor(mark.box.side));
 
 /**
  * Model Topview untuk tanda (bagian 13.2): entri capabilities dengan task `image_edit` yang menerima `reference_image`,
@@ -342,13 +391,14 @@ export function planMark(projectId, panelId, input, topviewState = null) {
   const notes = [codex ? MARK_NOTE : TOPVIEW_NOTE];
   if (size.problem) problems.push(size.problem);
   else {
-    const text = marks.map((mark) => boxProblem(mark.box, size.width, size.height)).find(Boolean);
+    const text = marks.map((mark) => (mark.mask ? maskProblem(mark.mask, size.width, size.height) : boxProblem(mark.box, size.width, size.height))).find(Boolean);
     if (text) throw new InputError(text);
+    for (const mark of marks) if (mark.mask) mark.box = maskBox(mark.mask, size.width, size.height).box;
   }
 
   const planned = marks.map((mark, index) => {
     const asset = assets[index];
-    if (mark.scope === 'object') return planObjectMark(project, asset, mark, size, problems, promptFor);
+    if (mark.scope === 'object') return planObjectMark(project, asset, mark, size, problems, promptFor, codex);
     const references = referencesFor(project, image, asset);
     if (references.problem) problems.push(references.problem);
     if (references.note) notes.push(references.note);
@@ -358,6 +408,8 @@ export function planMark(projectId, panelId, input, topviewState = null) {
     }
     const { inputs, wardrobeAt } = inputsFor(asset, references, mark.scope);
     const crop = size.problem ? null : cropFor(mark.box, size.width, size.height);
+    // Petunjuk area hanya bila tanda bisa dikirim: nomornya harus sesudah semua acuan.
+    const guideAt = references.identity && (!region || wardrobeAt) ? addGuide(inputs, mark, codex) : null;
     const outfit = region ? asset.outfits.find((item) => item.id === references.wardrobe?.outfitId) : null;
     // Teks hanya disusun bila tandanya bisa dikirim: tanpa potongan atau acuan, nomor lampiran di dalamnya salah.
     const sendable = crop && references.identity && (!region || wardrobeAt);
@@ -369,12 +421,13 @@ export function planMark(projectId, panelId, input, topviewState = null) {
           instruction: mark.instruction,
           wardrobe: region ? { at: wardrobeAt, name: outfit?.name ?? null, description: outfit?.description.trim() ?? '' } : null,
           stylePrompt: project.settings.stylePrompt || '',
+          brush: mark.mask ? brushLine(mark, crop, guideAt) : null,
         })
       : null;
     return {
       ...mark,
       crop,
-      feather: crop ? featherFor(mark.box.side) : null,
+      feather: crop ? markFeather(mark) : null,
       assetName: asset.name,
       outfitId: region ? (references.wardrobe?.outfitId ?? null) : null,
       inputs,
@@ -415,7 +468,8 @@ export function planMark(projectId, panelId, input, topviewState = null) {
       JSON.stringify([
         image.id,
         image.file,
-        planned.map((mark) => [mark.box, mark.crop, mark.assetId, mark.scope, mark.inputs.map((item) => item.file ?? null), mark.composedPrompt]),
+        // Coretan ikut hanya bila ada, supaya rencana tanda kotak tetap ber-sha yang sama dengan sebelum bagian 14.
+        planned.map((mark) => [mark.box, mark.crop, mark.assetId, mark.scope, mark.inputs.map((item) => item.file ?? null), mark.composedPrompt, ...(mark.mask ? [mark.mask] : [])]),
         // Rencana Codex tetap ber-sha yang sama dengan sebelum ada pilihan mesin.
         ...(codex ? [] : [engine.model, engine.parameters]),
       ]),
@@ -428,7 +482,7 @@ export function planMark(projectId, panelId, input, topviewState = null) {
  * dipanggil. `outfit`: setelan yang menjadi acuan busana tanda ini (aturan lampiran yang sama), hanya untuk `region`.
  */
 export function markTextRequest(projectId, body) {
-  const extra = Object.keys(body).filter((key) => !['panelId', 'imageId', 'assetId', 'scope', 'draft'].includes(key));
+  const extra = Object.keys(body).filter((key) => !['panelId', 'imageId', 'assetId', 'scope', 'draft', 'mask'].includes(key));
   if (extra.length) throw new InputError(`Isian tidak dikenal: ${extra.join(', ')}.`);
   for (const key of ['panelId', 'imageId', 'assetId']) {
     if (typeof body[key] !== 'string' || !body[key]) throw new InputError(`${key} wajib diisi.`);
@@ -438,10 +492,54 @@ export function markTextRequest(projectId, body) {
   if (typeof draft !== 'string' || draft.length > MARK_LIMITS.instructionMax) {
     throw new InputError(`Catatan (draft) berupa teks, maksimal ${MARK_LIMITS.instructionMax} karakter.`);
   }
+  const brushed = body.mask !== undefined && body.mask !== null;
+  const shape = brushed ? maskShapeProblem(body.mask) : null;
+  if (shape) throw new InputError(shape);
   const { project, panel, image } = findMarkImage(projectId, body.panelId, body.imageId);
   const { asset, scope } = findTarget(project, body.assetId, body.scope);
   const worn = scope === 'region' ? referencesFor(project, image, asset).wardrobe : null;
-  return { project, panel, image, asset, scope, draft: draft.trim(), outfit: asset.outfits.find((item) => item.id === worn?.outfitId) ?? null };
+  return {
+    project,
+    panel,
+    image,
+    asset,
+    scope,
+    draft: draft.trim(),
+    outfit: asset.outfits.find((item) => item.id === worn?.outfitId) ?? null,
+    brush: brushed ? brushPlace(project.id, image, body.mask) : null,
+  };
+}
+
+/** "atas kiri", "kanan", "tengah": letak titik (x, y) di bidang `left`, `top`, `width`, `height` per sepertiga. */
+function thirdsPlace(x, y, left, top, width, height) {
+  const third = (offset, size, words) => words[offset / size < 1 / 3 ? 0 : offset / size > 2 / 3 ? 2 : 1];
+  const words = [third(y - top, height, ['atas', 'tengah', 'bawah']), third(x - left, width, ['kiri', 'tengah', 'kanan'])].filter((word) => word !== 'tengah');
+  return words.length ? words.join(' ') : 'tengah';
+}
+
+/**
+ * Ringkasan coretan untuk bahan Claude (bagian 14.5): jumlah goresan kuas dan letak tiap goresan di kotak tanda, arah
+ * sebarannya, bagian kotak yang tercoret, dan letak kotak di gambar. Hanya letak relatif; nama bagian wajah atau tubuh
+ * tidak ditebak dari situ. Kotak dipusatkan pada coretan, jadi letak seluruh coretan di kotak hampir selalu "tengah".
+ */
+function brushPlace(projectId, image, mask) {
+  const size = readSize(projectId, image);
+  if (size.problem) throw new InputError(size.problem);
+  const problem = maskProblem(mask, size.width, size.height);
+  if (problem) throw new InputError(problem);
+  const { box } = maskBox(mask, size.width, size.height);
+  const bounds = maskBounds(mask, box);
+  const painted = mask.strokes.filter((stroke) => !stroke.erase);
+  const centerOf = (points, axis) => points.reduce((sum, point) => sum + point[axis], 0) / points.length + 0.5;
+  const places = [...new Set(painted.map(({ points }) => thirdsPlace(centerOf(points, 0), centerOf(points, 1), box.x, box.y, box.side, box.side)))];
+  const [wide, tall] = [bounds.x1 - bounds.x0, bounds.y1 - bounds.y0];
+  return {
+    strokes: painted.length,
+    places,
+    spread: wide > 1.5 * tall ? 'melebar mendatar' : tall > 1.5 * wide ? 'memanjang tegak' : 'membulat',
+    share: Math.max(1, Math.round(bounds.share * 100)),
+    where: thirdsPlace(box.x + box.side / 2, box.y + box.side / 2, 0, 0, size.width, size.height),
+  };
 }
 
 /** Daftar model gambar Topview canvas proyek, atau alasan belum bisa dibaca (masuk `problems`, bukan galat). */
@@ -506,9 +604,10 @@ export async function startMark(projectId, panelId, input) {
     taskType: plan.taskType,
     parameters: plan.parameters,
     fromImageId: plan.imageId,
-    marks: plan.marks.map(({ box, crop, assetId, assetName, scope, instruction, outfitId, composedPrompt, prompt, inputs }) => ({
+    marks: plan.marks.map(({ box, mask, crop, assetId, assetName, scope, instruction, outfitId, composedPrompt, prompt, inputs }) => ({
       id: newId('mk'),
       box,
+      ...(mask ? { mask } : {}),
       crop,
       assetId,
       assetName,

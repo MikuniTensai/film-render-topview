@@ -13,6 +13,9 @@ import { MARK_TEXT_SCHEMA, markTextPrompt } from './claude-content.mjs';
 import { musicLyricsPrompt, musicLyricsSchema } from './claude-content.mjs';
 import { musicStyleFromClaude, musicStylePrompt, musicStyleSchema } from './claude-content.mjs';
 import { PANEL_POLISH_SCHEMA, panelPolishFromClaude, panelPolishPrompt } from './claude-content.mjs';
+import { CLIP_POLISH_SCHEMA, clipCharacterIds, clipPolishFromClaude, clipPolishPrompt, clipPolishRetryPrompt, clipPolishRoom } from './claude-content.mjs';
+import { clipPlanner } from './video.mjs';
+import { PROMPT_MAX } from './config.mjs';
 import { checkScenePanelsRequest, scenePanelsFromClaude, scenePanelsPrompt, scenePanelsSchema, subPanelsPrompt } from './claude-content.mjs';
 import { SHEET_FRAMES_MAX, SUB_DEPTH_MAX, childrenOf, depthOf } from './plan.mjs';
 import { SCENE_COMMAND_SCHEMA, checkSceneCommandRequest, sceneCommandFromClaude, sceneCommandPrompt } from './claude-content.mjs';
@@ -411,7 +414,7 @@ export function startMusicStyle(projectId, body) {
 export function startPanelPolish(projectId, body) {
   const { project, scene, panel } = store.findPanel(projectId, body.panelId);
   if (!panel.title.trim() && !panel.prompt.trim()) throw new store.InputError('Isi Judul panel atau Prompt visual dulu supaya Claude punya bahan.');
-  const seen = { prompt: panel.prompt, assetIds: [...panel.assetIds] };
+  const seen = { title: panel.title, prompt: panel.prompt, assetIds: [...panel.assetIds] };
   const prompt = panelPolishPrompt(project, scene, panel);
   const job = createJob('panel-polish', { projectId });
   job.panelId = panel.id;
@@ -435,8 +438,94 @@ export function startPanelPolish(projectId, body) {
     // Aset yang dihapus selagi Claude menulis ikut terbuang sebagai id yang tidak ada.
     const made = panelPolishFromClaude(result.output, { project: current, panel: seen });
     if (made.problem) return finish(job, 'failed', claudeError('invalid-output', { detail: made.problem, raw: JSON.stringify(result.output) }));
-    job.result = made.draft;
+    // Teks yang dibaca Claude; layar menolak "Pakai" bila judul atau prompt sudah berubah sejak itu.
+    job.result = { ...made.draft, baseTitle: seen.title, basePrompt: seen.prompt };
     finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+// ---------- Prompt gerak klip (docs/kontrak-claude.md bagian 4.8) ----------
+
+/**
+ * Draf Prompt gerak satu klip dari isian tersimpan. Jatah karakter dan acuan wajah dibaca dari rencana pratinjau
+ * (Topview harus terhubung dan canvas dipilih), sebelum job dibuat. Hasil hanya di `job.result`; klip berubah saat Ay
+ * memakainya lewat PATCH clips/<cid>.
+ */
+export async function startClipPolish(projectId, body) {
+  const { project, scene, clip } = store.findClip(projectId, body.clipId);
+  const checkIdle = () => {
+    if (clip.job && clip.job.status !== 'failed') throw new store.ConflictError('clip-busy', 'Klip ini sedang dibuat. Prompt gerak tidak bisa diubah sampai selesai.');
+  };
+  checkIdle();
+  if (active) throw new store.ConflictError('busy', 'Claude masih mengerjakan permintaan lain.', { jobId: active.id });
+  const planWith = await clipPlanner(projectId, clip.id);
+  // Klip bisa masuk antrean video selagi rencana dibaca dari Topview.
+  checkIdle();
+  // Prompt adegan satu karakter: bagian otomatis yang akan digantikan Claude tidak ikut dihitung (permintaan Ay 29 Nov
+  // 2026: tombol tidak mentok karena prompt panel panjang; Claude menyusun ulang dari struktur cerita scene).
+  const base = planWith({ scenePrompt: 'x', prompt: '' });
+  if (!base.taskType) throw new store.InputError(base.problems[0]);
+  const { fixed, room, parts } = clipPolishRoom(base);
+  // Minimal satu karakter per isian.
+  if (room < 2) {
+    throw new store.InputError(
+      `Bagian tetap prompt akhir klip ini sudah ${fixed.toLocaleString('id-ID')} karakter dari batas Topview ${PROMPT_MAX.toLocaleString('id-ID')} ` +
+        `(${parts.map((part) => `${part.label} ${part.chars.toLocaleString('id-ID')}`).join(', ')}), jadi tidak ada sisa untuk Prompt adegan dan Prompt gerak. ` +
+        'Pendekkan gaya visual scene atau proyek, matikan kunci wajah di Pengaturan, atau matikan suara bawaan klip ini.',
+    );
+  }
+  const seen = { prompt: clip.prompt, scenePrompt: clip.scenePrompt || '', tempo: clip.tempo };
+  const characterIds = clipCharacterIds(project, scene, clip);
+  const prompt = clipPolishPrompt(project, scene, clip, base, planWith({}).durationAdvice);
+  const job = createJob('clip-polish', { projectId });
+  job.clipId = clip.id;
+  job.attempt = 1;
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    let ask = prompt;
+    // Draf yang membuat prompt akhir lewat batas ditulis ulang sekali dengan angka kelebihannya; tidak pernah dipotong.
+    for (;;) {
+      const result = await runClaude({
+        schema: CLIP_POLISH_SCHEMA,
+        systemPrompt: SYSTEM_PROMPT,
+        prompt: ask,
+        signal: job.controller.signal,
+        meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion, attempt: job.attempt },
+      });
+      if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+      let current;
+      try {
+        current = store.findClip(projectId, clip.id).project;
+      } catch {
+        return finish(job, 'failed', claudeError('failed', { detail: 'Klip atau proyeknya dihapus selagi Claude menulis.' }));
+      }
+      const made = clipPolishFromClaude(result.output, { project: current, clip: seen, characterIds, measure: (texts) => planWith(texts).prompt.length });
+      const base = { basePrompt: seen.prompt, baseScenePrompt: seen.scenePrompt };
+      // Kata lambat di klip bertempo normal: tulis ulang sekali. Draf kedua yang masih memakainya tetap diserahkan dengan
+      // catatan, karena Ay yang menekan Pakai dan kalimat tempo "no slow motion" tetap ada di prompt akhir.
+      if (made.draft && !(made.slow.length && job.attempt < 2)) {
+        // `basePrompt`, `baseScenePrompt`: teks yang dibaca Claude; layar menolak "Pakai" bila salah satunya sudah berubah.
+        job.result = { ...made.draft, ...base };
+        return finish(job, 'done');
+      }
+      if (made.draft) {
+        ask = clipPolishRetryPrompt(prompt, { ...made.draft, slow: made.slow });
+        job.attempt = 2;
+        publish(job);
+        continue;
+      }
+      if (!made.overflow) return finish(job, 'failed', claudeError('invalid-output', { detail: made.problem, raw: JSON.stringify(result.output) }));
+      if (job.attempt >= 2) {
+        // Draf terakhir ikut di job supaya layar bisa menampilkannya (Pakai nonaktif) untuk disunting Ay sendiri.
+        job.overflow = { ...made.overflow, ...base };
+        return finish(job, 'failed', claudeError('too-long', { detail: `${made.problem} Claude sudah diminta menulis ulang lebih ringkas sekali.` }));
+      }
+      ask = clipPolishRetryPrompt(prompt, made.overflow);
+      job.attempt = 2;
+      publish(job);
+    }
   });
   return snapshot(job);
 }

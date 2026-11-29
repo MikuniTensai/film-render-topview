@@ -189,6 +189,12 @@ export async function startFakeTopview() {
     uploads: 0,
     putKeys: new Set(), // objectKey yang PUT-nya berhasil
     putFailuresLeft: 0,
+    // Laporan Ay 29 Nov 2026: node media yang baru dibuat tidak terbaca di get_topview_canvas_node_details. Isi N supaya
+    // tiap node media baru disembunyikan dari N pembacaan detail pertama (Infinity: tidak pernah terbaca).
+    mediaDetailsLag: 0,
+    hiddenFromDetails: new Map(), // nodeId -> sisa pembacaan detail yang tidak memuatnya
+    createMediaFailAfter: null, // angka N: N pembuatan node media berikutnya berhasil, lalu satu gagal (uji unggah gagal di tengah)
+    mediaNoShortCode: false, // true: node media baru tanpa shortCode, di jawaban create maupun detail node (uji Vinka 29 Nov)
     musicConfig: structuredClone(MUSIC_CONFIG), // tes boleh mengganti model dan batasnya
     failWriteAt: null, // nomor panggilan tulis (mulai 1) yang ditolak tanpa efek, untuk uji Rapikan gagal di tengah
     writeCount: 0,
@@ -318,9 +324,15 @@ export async function startFakeTopview() {
         Object.assign(node, args.patch);
         return structured({ status: 'updated', nodeId: node.id, revision: state.nodes.length });
       }
-      case 'get_topview_canvas_node_details':
+      case 'get_topview_canvas_node_details': {
+        const visible = (nodeId) => {
+          const left = state.hiddenFromDetails.get(nodeId);
+          if (!left) return true;
+          state.hiddenFromDetails.set(nodeId, left - 1);
+          return false;
+        };
         return structured({
-          nodeDetails: args.nodeIds.filter(findNode).map((nodeId) => {
+          nodeDetails: args.nodeIds.filter(findNode).filter(visible).map((nodeId) => {
             const node = findNode(nodeId);
             return {
               nodeId,
@@ -337,6 +349,7 @@ export async function startFakeTopview() {
             };
           }),
         });
+      }
       case 'prepare_topview_canvas_media_upload': {
         const ext = /\.(png|jpe?g)$/i.exec(args.fileName || '')?.[1];
         if (!ext || !(args.fileSize > 0)) return failure('errorCode=UNSUPPORTED_MEDIA message="Hanya JPG/PNG" retryable=false');
@@ -350,10 +363,18 @@ export async function startFakeTopview() {
       }
       case 'create_topview_canvas_media_node': {
         if (!state.putKeys.has(args.url)) return failure('errorCode=MEDIA_NOT_FOUND message="Berkas belum diunggah" retryable=false');
+        if (state.createMediaFailAfter !== null) {
+          if (state.createMediaFailAfter === 0) {
+            state.createMediaFailAfter = null;
+            return failure('errorCode=INTERNAL message="Gagal membuat node media" retryable=true');
+          }
+          state.createMediaFailAfter -= 1;
+        }
         // KN1: tanpa width/height server memberi 480 x 270, bukan rasio berkas.
         const number = state.nodes.length + 1;
-        const node = { id: `node_media_${number}`, type: 'image', parentId: null, x: args.x, y: args.y, width: args.width ?? 480, height: args.height ?? 270, title: args.title, shortCode: `img_${number}` };
+        const node = { id: `node_media_${number}`, type: 'image', parentId: null, x: args.x, y: args.y, width: args.width ?? 480, height: args.height ?? 270, title: args.title, shortCode: state.mediaNoShortCode ? undefined : `img_${number}` };
         state.nodes.push(node);
+        if (state.mediaDetailsLag) state.hiddenFromDetails.set(node.id, state.mediaDetailsLag);
         return structured({ status: 'created', nodeId: node.id, shortCode: node.shortCode, consistencyStatus: 'projected', revision: state.nodes.length });
       }
       case 'set_topview_canvas_node_parent': {

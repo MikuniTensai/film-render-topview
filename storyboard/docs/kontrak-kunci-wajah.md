@@ -31,6 +31,9 @@ Skema proyek tidak naik versi. Isian baru opsional; proyek tanpa isian itu tetap
   lewat `composePrompt`.
 - Detail wajah tidak menjadi syarat. Kalimat 3-in-1 ditulis "when given", jadi tetap benar untuk Karakter yang hanya
   punya gambar utama.
+- Klip video memakai paragraf turunan `videoFaceLockText` (bagian kalimat yang sama, ditambah "in every frame of the
+  video, including head turns and fast motion"); aturannya di `kontrak-video.md` butir 10. Paragraf gambar di bagian 3
+  tidak berubah.
 
 ## 3. Paragraf
 

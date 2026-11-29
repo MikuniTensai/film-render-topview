@@ -35,6 +35,7 @@ export async function handleClaudeApi({ method, parts, body, send }) {
       if (parts[2] === 'claude' && parts[3] === 'music-lyrics') return send(200, { job: jobs.startMusicLyrics(parts[1], body) });
       if (parts[2] === 'claude' && parts[3] === 'music-style') return send(200, { job: jobs.startMusicStyle(parts[1], body) });
       if (parts[2] === 'claude' && parts[3] === 'panel-polish') return send(200, { job: jobs.startPanelPolish(parts[1], body) });
+      if (parts[2] === 'claude' && parts[3] === 'clip-polish') return send(200, { job: await jobs.startClipPolish(parts[1], body) });
       if (parts[2] === 'claude' && parts[3] === 'scene-panels') return send(200, { job: jobs.startScenePanels(parts[1], body) });
       if (parts[2] === 'claude' && parts[3] === 'scene-command') return send(200, { job: jobs.startSceneCommand(parts[1], body) });
       if (parts[2] === 'claude' && parts[3] === 'mark-text') return send(200, { job: jobs.startMarkText(parts[1], body) });

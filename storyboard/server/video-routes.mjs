@@ -30,6 +30,11 @@ export async function handleVideoApi({ method, parts, body, url, send }) {
     const clip = store.addClip(projectId, rest[1], body);
     return ok({ project: store.getProject(projectId), clipId: clip.id });
   }
+  // Satu klip per sub lembar storyboard (kontrak-video.md butir 15).
+  if (rest[0] === 'scenes' && rest[1] && rest[2] === 'sub-clips' && rest.length === 3 && method === 'POST') {
+    const made = store.addSubClips(projectId, rest[1], { panelId: body.panelId, faceMode: body.faceMode === true });
+    return ok({ project: store.getProject(projectId), ...made });
+  }
   if (rest[0] !== 'clips' || !rest[1]) return null;
   const clipId = rest[1];
   const tail = `${method} /${rest.slice(2).join('/')}`;

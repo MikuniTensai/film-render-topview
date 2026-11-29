@@ -6,7 +6,17 @@ const shortSide = (natural) => Math.min(natural.w, natural.h);
 
 // Cadangan selama `limits` dari GET marks/options belum terbaca. Angka dikunci Ay sesudah uji bukti kedua
 // (26 Nov 2026): paling kecil 120 px, paling besar setengah sisi pendek gambar. Sumber kebenarannya tetap server.
-export const MARK_LIMITS = { minSide: 120, maxSideRatio: 0.5, contextRatio: 0.15, instructionMax: 600 };
+export const MARK_LIMITS = {
+  minSide: 120,
+  maxSideRatio: 0.5,
+  contextRatio: 0.15,
+  instructionMax: 600,
+  brushRadiusMin: 8,
+  brushRadiusMax: 96,
+  maskFeather: 6,
+  maskStrokesMax: 100,
+  maskPointsMax: 4000,
+};
 
 // ---------- Kotak dan potongan (rumus kontrak bagian 2, sama dengan server/mark-image.mjs) ----------
 
@@ -127,6 +137,67 @@ export function boxPlace(box, natural) {
 
 export const sizeText = (side) => `${side} × ${side} px`;
 
+// ---------- Coretan (kontrak bagian 14; kotak pelingkup sama dengan maskBox di server/mark-image.mjs) ----------
+// `mask: { strokes: [ { points: [[x, y], ...], radius, erase? } ] }` dalam piksel gambar asal.
+
+/**
+ * Kotak pelingkup coretan: persegi yang memuat semua goresan kuas ditambah `maskFeather` tiap sisi, dijepit ke batas
+ * sisi dan digeser masuk gambar. `{ box }`, atau `{ problem }` dengan kalimat yang sama dengan server.
+ */
+export function maskBoxFor(strokes, natural, range, limits = MARK_LIMITS) {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const { points, radius, erase } of strokes) {
+    if (erase) continue;
+    for (const [x, y] of points) {
+      x0 = Math.min(x0, x - radius);
+      y0 = Math.min(y0, y - radius);
+      x1 = Math.max(x1, x + radius + 1);
+      y1 = Math.max(y1, y + radius + 1);
+    }
+  }
+  if (x0 === Infinity) return { problem: 'Coretan tanda hanya berisi penghapus. Coret dulu bagian yang mau diubah.' };
+  [x0, y0, x1, y1] = [Math.max(0, x0), Math.max(0, y0), Math.min(natural.w, x1), Math.min(natural.h, y1)];
+  const extent = Math.max(x1 - x0, y1 - y0);
+  if (extent > range.max) {
+    return { problem: `Coretan tanda terlalu lebar: ${extent} px, paling besar ${range.max} px untuk gambar ini. Coret bagian yang lebih kecil, atau Generate versi baru untuk perubahan sebesar itu.` };
+  }
+  const side = Math.min(range.max, Math.max(range.min, extent + 2 * limits.maskFeather));
+  const place = (start, end, size) => Math.max(0, Math.min(start - Math.floor((side - (end - start)) / 2), size - side));
+  return { box: { x: place(x0, x1, natural.w), y: place(y0, y1, natural.h), side } };
+}
+
+/** Jari-jari kuas awal: 3% sisi pendek gambar, dijepit ke batas. */
+export const brushStart = (natural, limits = MARK_LIMITS) =>
+  clamp(Math.round(shortSide(natural) * 0.03), limits.brushRadiusMin, limits.brushRadiusMax);
+
+/** Ukuran kuas di layar: garis tengahnya. */
+export const brushText = (radius) => `${radius * 2} px`;
+
+/**
+ * Titik baru goresan, dibulatkan dan dijepit ke gambar. Titik yang kurang dari seperempat jari-jari dari titik
+ * terakhir dilewati supaya goresan tidak cepat menghabiskan `maskPointsMax`. Mengembalikan goresan baru atau yang sama.
+ */
+export function addStrokePoint(stroke, point, natural) {
+  const next = [clamp(Math.round(point.x), 0, natural.w - 1), clamp(Math.round(point.y), 0, natural.h - 1)];
+  const last = stroke.points.at(-1);
+  if (last && Math.hypot(next[0] - last[0], next[1] - last[1]) < Math.max(1, stroke.radius / 4)) return stroke;
+  return { ...stroke, points: [...stroke.points, next] };
+}
+
+export const maskPointCount = (strokes) => strokes.reduce((sum, stroke) => sum + stroke.points.length, 0);
+
+/** Alasan goresan berikutnya ditolak karena batas jumlah, atau null. */
+export function strokeLimitProblem(strokes, stroke, limits = MARK_LIMITS) {
+  if (strokes.length + 1 > limits.maskStrokesMax) return `Paling banyak ${limits.maskStrokesMax} goresan per tanda. Urungkan atau hapus coretan dulu.`;
+  if (maskPointCount(strokes) + stroke.points.length > limits.maskPointsMax) {
+    return `Coretan sudah terlalu rinci (paling banyak ${limits.maskPointsMax} titik). Urungkan atau hapus coretan dulu.`;
+  }
+  return null;
+}
+
+/** Mode menandai draf: "coretan" bila tandanya bercoretan, selain itu "kotak", kecuali Ay memilih lain. */
+export const draftMode = (draft) => draft?.mode || (draft?.mark?.mask ? 'coretan' : 'kotak');
+
 /** Batas atas dalam kata: "setengah tinggi gambar" pada gambar mendatar dengan batas yang dikunci Ay. */
 export function maxSideText(natural, limits = MARK_LIMITS) {
   const part = limits.maxSideRatio === 0.5 ? 'setengah' : `${Math.round(limits.maxSideRatio * 100)}%`;
@@ -134,18 +205,21 @@ export function maxSideText(natural, limits = MARK_LIMITS) {
 }
 
 // ---------- Tanda yang belum dikirim, job, dan versi hasil ----------
-// Tanda di klien: { box, assetId, target, withOutfit, instruction, note }. `target`: 'character' atau 'object' (aset Prop,
-// Lokasi, Lainnya; kontrak bagian 12), tanpa nilai berarti Karakter. Draf per panel: { imageId, mark, undo, notice, sentId }.
+// Tanda di klien: { box, mask?, assetId, target, withOutfit, instruction, note }. `target`: 'character' atau 'object' (aset
+// Prop, Lokasi, Lainnya; kontrak bagian 12), tanpa nilai berarti Karakter. `mask`: coretan (bagian 14); `box`-nya lalu
+// kotak pelingkup coretan. Draf per panel: { imageId, mark, undo, notice, sentId, mode? }.
 
 export const markScope = (mark) => (mark.target === 'object' ? 'object' : mark.withOutfit ? 'region' : 'face');
 export const scopeText = (scope) => ({ region: 'wajah dan busana', object: 'isi tanda' })[scope] || 'wajah';
 
 /**
  * Badan POST marks/preview dan marks (kontrak 3.2): larik `marks` berisi tepat satu tanda. `model`: id model gambar
- * Topview (kontrak bagian 13); tanpa nilai berarti Codex dan badannya sama dengan sebelum ada pilihan mesin.
+ * Topview (kontrak bagian 13); tanpa nilai berarti Codex dan badannya sama dengan sebelum ada pilihan mesin. Tanda
+ * bercoretan mengirim `mask` tanpa `box`: kotaknya dihitung server (bagian 14).
  */
 export function markBody(imageId, mark, model = null) {
-  const body = { imageId, marks: [{ box: mark.box, assetId: mark.assetId, scope: markScope(mark), instruction: mark.instruction.trim() }] };
+  const shape = mark.mask ? { mask: mark.mask } : { box: mark.box };
+  const body = { imageId, marks: [{ ...shape, assetId: mark.assetId, scope: markScope(mark), instruction: mark.instruction.trim() }] };
   return model ? { ...body, model } : body;
 }
 
@@ -186,6 +260,7 @@ export function markFromRecord(record) {
     withOutfit: record.scope === 'region',
     instruction: record.instruction || '',
     note: null,
+    ...(record.mask ? { mask: { strokes: record.mask.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map(([x, y]) => [x, y]) })) } } : {}),
   };
 }
 
@@ -252,11 +327,15 @@ export function draftForOpen(draft, panel) {
   return { imageId: panel.activeImageId, mark: null, undo: null, notice: null, sentId: null };
 }
 
-/** Yang menahan kirim sebelum server ditanya. Pesan server (`plan.problems`) ditambahkan pemanggil. */
-export function draftProblems(mark) {
-  if (!mark) return ['Buat satu tanda di gambar dulu.'];
-  if (!mark.assetId) return ['Tanda 1: pilih karakter atau asetnya.'];
-  return [];
+/**
+ * Yang menahan kirim sebelum server ditanya. Pesan server (`plan.problems`) ditambahkan pemanggil. `mode` "coretan":
+ * tanda butuh coretan; `maskIssue` alasan coretan ditolak (maskBoxFor).
+ */
+export function draftProblems(mark, mode = 'kotak', maskIssue = null) {
+  const brush = mode === 'coretan';
+  if (!mark || (brush && !mark.mask)) return [brush ? 'Coret dulu bagian yang mau diubah di gambar.' : 'Buat satu tanda di gambar dulu.'];
+  if (!mark.assetId) return ['Tanda 1: pilih karakter atau asetnya.', ...(maskIssue ? [maskIssue] : [])];
+  return maskIssue ? [maskIssue] : [];
 }
 
 const LIMIT_HINT =

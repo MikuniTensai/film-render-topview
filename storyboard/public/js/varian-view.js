@@ -11,7 +11,9 @@ import {
   openDialog,
   pickSheetFrame,
   useSheetVariant,
+  useStore,
 } from './store.js';
+import { codexGroupText, codexLanes } from './antrean.js';
 import { Icon } from './icons.js';
 import { childrenOf, panelCode, subSheetNotice } from './pohon.js';
 import {
@@ -191,6 +193,7 @@ function VariantTile({ panel, group, tile, busy, onUse }) {
 }
 
 function VariantGroup({ scene, panel, group }) {
+  const { project } = useStore();
   const [busy, setBusy] = useState(false);
   const act = async (work) => {
     setBusy(true);
@@ -217,6 +220,8 @@ function VariantGroup({ scene, panel, group }) {
       onConfirm: () => deleteOtherVariants(panel.id, group.chosen.id),
     });
   const codex = panel.job?.engine === 'codex';
+  // Kelompok yang sedang dikerjakan Codex: giliran dengan lembar lain dan sisa waktunya (kontrak-sub-adegan.md 13.4).
+  const codexNote = codex && group.running ? codexGroupText(codexLanes(project), `panel:${panel.id}`) : '';
   const waiting = group.tiles.some((tile) => tile.status === 'waiting');
   // Pesanan Topview yang sudah terkirim tidak bisa dihentikan; yang bisa dibatalkan hanya varian yang belum berjalan.
   const canCancel = group.running && (codex || waiting);
@@ -227,6 +232,7 @@ function VariantGroup({ scene, panel, group }) {
   return html`
     <div class="varian-kelompok">
       <p class="meta" role="status">${variantSummary(group)}${group.cancelled ? '. Sisa varian dibatalkan' : ''}.</p>
+      ${codexNote ? html`<p class="meta" data-testid="varian-codex-giliran">${codexNote}</p>` : null}
       <ul class="varian-list">
         ${group.tiles.map((tile) => html`<${VariantTile} key=${tile.index} panel=${panel} group=${group} tile=${tile} busy=${busy} onUse=${use} />`)}
       </ul>

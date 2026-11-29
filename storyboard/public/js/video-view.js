@@ -1,12 +1,20 @@
 // Klip video per scene (RENCANA-VIDEO V7, mockup/2026-11-25-model-video layar 3 sampai 7). Semua pilihan model,
 // durasi, resolusi, rasio, dan suara diisi dari jawaban server (capabilities hidup); tidak ada daftar tetap di sini.
-import { html, useEffect, useMemo, useState } from '/vendor/preact-htm.js';
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.js';
 import {
+  addSubClips,
   attempt,
+  cancelJob,
   cancelQueuedClip,
+  clipPolishJob,
+  markJobSeen,
+  notify,
+  projectAssets,
+  startClipPolishJob,
   closeDialog,
   deleteClip,
   editClip,
+  flushSaves,
   editSettings,
   getAudioNodes,
   imageUrl,
@@ -26,10 +34,13 @@ import { Dialog, Elapsed, formatCredit, formatTime, pad2 } from './ui.js';
 import { CostFact, CreditNotice } from './biaya-view.js';
 import { Icon } from './icons.js';
 import { LockedModel, ModelPicker } from './komponen.js';
-import { clipModel, durationOptions, formatSeconds, parseSongLength, summarizeDurations } from './video-summary.js';
+import { clipModel, durationOptions, editTakesFaces, formatSeconds, parseSongLength, summarizeDurations } from './video-summary.js';
 import { songSeconds } from './musik.js';
 import { useSceneTimes } from './scene-lagu-view.js';
 import { formatSpan } from './scene-lagu.js';
+import { ClaudeError, DiffBoxes, RunBox } from './claude-view.js';
+import { mentionHistory, toDisplay, toStored } from './mention.js';
+import { DURATION_WARNING_TEXT, durationWarning, recommendDuration } from './durasi-klip.js';
 
 const PROMPT_LIMIT = 3500;
 // Label tampilan untuk tiga taskType yang dipakai aplikasi; nilai model dan parameternya tetap dari Topview.
@@ -237,11 +248,13 @@ function FramePick({ scene, legend, name, value, onPick, allowNone = false, disa
   `;
 }
 
-function DurationPick({ clip, task, name, disabled }) {
+function DurationPick({ clip, task, name, disabled, advice }) {
   const options = durationOptions(task);
   if (!options.length) return html`<div class="field"><span class="field-label">Durasi klip</span><p class="fixed-value">Topview tidak memberi pilihan durasi untuk model ini.</p></div>`;
-  const fallback = options.includes(task.defaults.duration) ? task.defaults.duration : options[0];
+  // Klip yang belum memilih memakai rekomendasi (sama dengan resolveVideoParams di server), bukan bawaan Topview.
+  const fallback = options.includes(advice?.seconds) ? advice.seconds : options.find((item) => item >= 5) ?? options[options.length - 1];
   const value = options.includes(clip.params.duration) ? clip.params.duration : fallback;
+  const warning = clip.params.duration === undefined ? null : durationWarning(clip.params.duration, advice?.seconds);
   const set = (duration) => editClip(clip.id, { params: { ...clip.params, duration } });
   const consecutive = options.length > 5 && options.every((item, index) => index === 0 || item === options[index - 1] + 1);
   const id = `clip-dur-${clip.id}`;
@@ -273,7 +286,17 @@ function DurationPick({ clip, task, name, disabled }) {
               </label>`,
             )}
           </div>`}
-      <span class="field-hint">${name}: ${range}.${value === fallback && clip.params.duration === undefined ? ' Bawaan Topview.' : ''}</span>
+      <span class="field-hint">${name}: ${range}.${clip.params.duration === undefined ? ' Klip ini belum memilih durasi, jadi memakai rekomendasi.' : ''}</span>
+      ${advice
+        ? html`<p class="meta" data-testid="rekomendasi-durasi">
+              Rekomendasi: ${advice.seconds} detik (${advice.reason}).${warning ? ` Durasi ${value} detik ${DURATION_WARNING_TEXT[warning]}.` : ''}
+            </p>
+            ${clip.params.duration !== advice.seconds
+              ? html`<div class="button-row">
+                  <button type="button" class="button" disabled=${disabled} onClick=${() => set(advice.seconds)}>Pakai rekomendasi</button>
+                </div>`
+              : null}`
+        : null}
     </div>
   `;
 }
@@ -356,6 +379,262 @@ function ClipEstimate({ clip, ready }) {
   `;
 }
 
+/**
+ * Prompt gerak dengan sebutan tampil sebagai @Nama dan tersimpan sebagai token, supaya tag wajah dari Claude terbaca.
+ * Menyunting di dalam sebutan mengubahnya jadi teks biasa, sama dengan Prompt visual panel.
+ */
+function MotionPrompt({ clip, id, disabled, field = 'prompt' }) {
+  const assets = projectAssets();
+  const names = assets.map((asset) => `${asset.id}:${asset.name}`).join('|');
+  const value = clip[field] || '';
+  const shown = useRef(null);
+  const history = useRef(null);
+  if (!history.current) history.current = mentionHistory();
+  if (!shown.current || shown.current.stored !== value || shown.current.names !== names) {
+    shown.current = { stored: value, names, ...toDisplay(value, assets) };
+    history.current.remember(shown.current);
+  }
+  const onInput = (event) => {
+    const el = event.currentTarget;
+    const before = shown.current;
+    const mentions = history.current.next(before, el.value, event.inputType);
+    const stored = toStored(el.value, mentions);
+    if (stored.length > PROMPT_LIMIT) {
+      // Batas server berlaku untuk teks tersimpan (token 18 karakter), jadi maxlength textarea tidak bisa dipakai.
+      const caret = Math.max(0, el.selectionStart - (el.value.length - before.text.length));
+      el.value = before.text;
+      el.setSelectionRange(caret, caret);
+      return;
+    }
+    shown.current = { stored, names, text: el.value, mentions };
+    history.current.remember(shown.current);
+    editClip(clip.id, { [field]: stored });
+  };
+  return html`<textarea
+    id=${id}
+    class="textarea textarea-prompt"
+    rows="5"
+    value=${shown.current.text}
+    disabled=${disabled}
+    aria-describedby=${`${id}-hint`}
+    onInput=${onInput}
+  ></textarea>`;
+}
+
+/**
+ * Sempurnakan Prompt gerak dengan Claude (kontrak-claude.md bagian 4.8), pola PanelClaude di scene-view.js: draf hanya
+ * di job, Ay melihat sebelum dan sesudah, lalu "Pakai" menyimpan lewat PATCH clips/<cid>.
+ */
+function ClipClaude({ clip, locked, ready }) {
+  const { claudeSeen } = useStore();
+  const job = clipPolishJob(clip.id);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+  const act = async (work) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await work();
+    } catch (err) {
+      setProblem(err);
+    }
+    setBusy(false);
+  };
+  const hintId = `clip-claude-${clip.id}-hint`;
+  const start = () =>
+    act(async () => {
+      if (job) markJobSeen(job.id);
+      await startClipPolishJob(clip.id);
+    });
+  const startId = `clip-claude-${clip.id}-mulai`;
+  // Tombol yang ditekan hilang bersama bagian tinjau (BUG-KSC-2). Tombol Sempurnakan dan kotak Prompt gerak tetap
+  // elemen yang sama sesudah digambar ulang, jadi fokus dipindah sebelum bagian tinjau ditutup.
+  const focusOn = (id) => (document.getElementById(id) || document.getElementById(`clip-prompt-${clip.id}`))?.focus();
+  const close = () => {
+    focusOn(startId);
+    markJobSeen(job.id);
+  };
+  const shown = (stored) => toDisplay(stored, projectAssets()).text;
+  const use = () => {
+    const { prompt, scenePrompt } = job.result;
+    focusOn(`clip-prompt-${clip.id}`);
+    // Prompt adegan dan Prompt gerak disimpan dalam satu PATCH.
+    editClip(clip.id, scenePrompt === undefined ? { prompt } : { prompt, scenePrompt });
+    markJobSeen(job.id);
+    notify('info', scenePrompt === undefined ? 'Prompt gerak diganti tulisan Claude.' : 'Prompt adegan dan Prompt gerak diganti tulisan Claude.');
+  };
+
+  const problemBlock = !problem
+    ? null
+    : problem.code === 'busy'
+      ? html`
+          <div class="message" role="alert">
+            <p>Claude masih mengerjakan permintaan lain. Tunggu sampai selesai, atau batalkan permintaan itu.</p>
+            <div class="button-row job-actions">
+              <button type="button" class="button" onClick=${() => act(() => cancelJob(problem.data?.jobId))}>Batalkan permintaan itu</button>
+            </div>
+          </div>
+        `
+      : html`<p class="message message-error" role="alert">${problem.message}</p>`;
+
+  if (job?.status === 'running') {
+    return html`
+      <div class="lirik-claude">
+        <${RunBox}
+          title=${job.attempt >= 2 ? 'Claude menulis ulang lebih ringkas (percobaan kedua)' : 'Claude sedang menyempurnakan prompt gerak'}
+          since=${job.startedAt}
+        >
+          ${job.attempt >= 2
+            ? html`<p class="meta">Tulisan pertama membuat prompt akhir lebih panjang dari batas Topview, jadi Claude diminta menulis ulang sekali dengan angka kelebihannya.</p>`
+            : null}
+          <p class="meta">Claude membaca Prompt gerak saat tombol ditekan. Bila kamu mengetik selama menunggu, draf tidak bisa dipakai tanpa menulis ulang. Batas waktu ${Math.round(job.timeoutMs / 60000)} menit.</p>
+        <//>
+        <div class="button-row">
+          <button type="button" class="button" disabled=${busy} onClick=${() => act(() => cancelJob(job.id))}>
+            ${busy ? 'Membatalkan…' : 'Batalkan penulisan'}
+          </button>
+        </div>
+        ${problemBlock}
+      </div>
+    `;
+  }
+
+  const fresh = job && !claudeSeen[job.id] ? job : null;
+  const drafted = fresh?.status === 'done' ? fresh.result : null;
+  // Ketikan selama Claude menulis tidak ditimpa diam-diam (BUG-KSC-4); pola sama dengan PanelClaude.
+  const changed = !drafted
+    ? null
+    : drafted.basePrompt !== undefined && drafted.basePrompt !== clip.prompt
+      ? 'Prompt gerak'
+      : drafted.baseScenePrompt !== undefined && drafted.baseScenePrompt !== (clip.scenePrompt || '')
+        ? 'Prompt adegan'
+        : null;
+  const stale = Boolean(changed);
+  const blocked = locked
+    ? 'Klip ini sedang dibuat. Prompt gerak bisa disempurnakan lagi setelah selesai.'
+    : !ready
+      ? 'Hubungkan Topview dan pilih canvas dulu di Pengaturan. Jatah karakter dan acuan wajah karakter dibaca dari canvas.'
+      : null;
+  const review = drafted
+    ? html`
+        <section class="lirik-claude" aria-labelledby=${`clip-claude-${clip.id}-judul`}>
+          <h3 id=${`clip-claude-${clip.id}-judul`} class="field-label">Tulisan Claude, periksa dulu</h3>
+          ${drafted.scenePrompt !== undefined
+            ? html`<${DiffBoxes}
+                current=${clip.scenePrompt ? shown(clip.scenePrompt) : '(kosong: prompt panel frame dan deskripsi karakter dipakai)'}
+                proposed=${shown(drafted.scenePrompt)}
+                labels=${['Prompt adegan, sekarang', 'Prompt adegan, tulisan Claude']}
+              />`
+            : null}
+          <${DiffBoxes} current=${shown(clip.prompt)} proposed=${shown(drafted.prompt)} labels=${['Prompt gerak, sekarang', 'Prompt gerak, tulisan Claude']} />
+          <p class="meta numeric">Prompt akhir ke Topview dengan tulisan ini: ${drafted.chars.toLocaleString('id-ID')} dari ${drafted.limit.toLocaleString('id-ID')} karakter.</p>
+          ${drafted.notes.map((note) => html`<p class="ref-state" key=${note}><${Icon} name="warning" /><span>${note}</span></p>`)}
+          ${stale
+            ? html`<p class="message" role="status">${changed} sudah berubah sejak Claude mulai menulis, jadi draf ini tidak bisa dipakai tanpa menimpa ketikanmu. Tulis ulang dengan Claude, atau buang draf.</p>`
+            : html`<p class="meta">
+                ${drafted.scenePrompt !== undefined
+                  ? 'Memakai draf mengganti Prompt adegan dan Prompt gerak sekaligus. Prompt adegan dikirim menggantikan prompt panel frame dan deskripsi karakter. Aplikasi tidak menyimpan teks lamanya.'
+                  : 'Memakai draf mengganti Prompt gerak. Aplikasi tidak menyimpan teks lamanya.'}
+              </p>`}
+          <div class="button-row">
+            <button type="button" class="button" disabled=${busy} onClick=${close}>Buang draf</button>
+            <button type="button" class="button" disabled=${busy || locked || stale} onClick=${use}>Pakai tulisan Claude</button>
+          </div>
+        </section>
+      `
+    : null;
+
+  const finished =
+    fresh && (fresh.status === 'failed' || fresh.status === 'cancelled')
+      ? fresh.status === 'cancelled'
+        ? html`<p class="message" role="status">Penulisan dibatalkan. Prompt gerak tidak berubah.</p>`
+        : html`<${ClaudeError} error=${fresh.error} context="klip" timeoutMs=${fresh.timeoutMs} onRetry=${blocked ? null : start}>
+              <button type="button" class="button" onClick=${close}>Tutup</button>
+            <//>
+            ${fresh.overflow ? html`<${OverflowDraft} clip=${clip} overflow=${fresh.overflow} shown=${shown} />` : null}`
+      : null;
+
+  return html`
+    <div class="lirik-claude">
+      ${review}
+      ${finished}
+      <div class="button-row">
+        <button id=${startId} type="button" class="button" disabled=${busy || Boolean(blocked)} aria-describedby=${hintId} onClick=${start}>
+          ${busy ? 'Memulai…' : drafted ? 'Tulis ulang dengan Claude' : 'Sempurnakan dengan Claude'}
+        </button>
+      </div>
+      <p id=${hintId} class="meta">
+        ${blocked ||
+        'Claude menyusun ulang klip dari struktur cerita scene: Prompt adegan (siapa, di mana, urutan beat, ciri karakter) yang menggantikan prompt panel frame, dan Prompt gerak sebagai arahan sutradara, dengan wajah karakter dijaga sesuai acuan di canvas Topview. Keduanya dibuat muat batas prompt Topview. Hasilnya draf yang kamu tinjau dulu, dan tidak memotong kredit Topview.'}
+      </p>
+      ${problemBlock}
+    </div>
+  `;
+}
+
+/**
+ * Tulisan Claude yang tetap terlalu panjang sesudah ditulis ulang: ditampilkan supaya Ay bisa menyalin dan menyunting
+ * sendiri. Pakai nonaktif karena prompt itu akan ditolak pratinjau.
+ */
+function OverflowDraft({ clip, overflow, shown }) {
+  const reasonId = `clip-claude-${clip.id}-panjang-alasan`;
+  const n = (value) => value.toLocaleString('id-ID');
+  const reason = `Tidak bisa dipakai: prompt akhirnya ${n(overflow.chars)} karakter, lebih ${n(overflow.chars - overflow.limit)} dari batas Topview ${n(overflow.limit)}. Salin bagian yang kamu mau ke kotak di atas lalu pendekkan, atau tekan Coba lagi.`;
+  return html`
+    <section class="lirik-claude" aria-labelledby=${`clip-claude-${clip.id}-panjang`}>
+      <h3 id=${`clip-claude-${clip.id}-panjang`} class="field-label">Tulisan Claude yang terlalu panjang</h3>
+      <${DiffBoxes}
+        current=${clip.scenePrompt ? shown(clip.scenePrompt) : '(kosong: prompt panel frame dan deskripsi karakter dipakai)'}
+        proposed=${shown(overflow.scenePrompt)}
+        labels=${['Prompt adegan, sekarang', 'Prompt adegan, tulisan Claude']}
+      />
+      <${DiffBoxes} current=${shown(clip.prompt)} proposed=${shown(overflow.prompt)} labels=${['Prompt gerak, sekarang', 'Prompt gerak, tulisan Claude']} />
+      <p id=${reasonId} class="message" role="status">${reason}</p>
+      <div class="button-row">
+        <button type="button" class="button" disabled aria-describedby=${reasonId}>Pakai tulisan Claude</button>
+      </div>
+    </section>
+  `;
+}
+
+/** Panel frame (beserta sub adegan bila framenya lembar storyboard, frameSourcePanelsOf di server) punya Karakter. */
+function framesHaveCharacter(project, scene, frames) {
+  const sources = frames.filter(Boolean).flatMap((frame) => {
+    const panel = scene.panels.find((item) => item.id === frame.panelId);
+    const sheet = panel?.images.find((image) => image.id === frame.imageId)?.storyboard;
+    const subs = sheet ? (sheet.panelIds?.length ? sheet.panelIds : scene.panels.filter((item) => item.parentId === panel.id).map((item) => item.id)) : [];
+    return [panel, ...subs.map((id) => scene.panels.find((item) => item.id === id))].filter(Boolean);
+  });
+  return sources.some((panel) => (panel.assetIds || []).some((id) => project.assets.find((asset) => asset.id === id)?.kind === 'character'));
+}
+
+/** Isian yang ikut berubah saat mode klip diganti: parameter yang tidak sah di mode baru dibuang, frame disesuaikan. */
+function modePatch(list, project, scene, clip, mode) {
+  const next = clipModel(list, { ...clip, mode }, project.settings).entry?.tasks[mode];
+  const patch = { mode, params: cleanParams(next, clip.params) };
+  if (mode === 'text_to_video') Object.assign(patch, { startFrame: null, endFrame: null });
+  else if (!clip.startFrame) {
+    // Sama dengan addClip di server: lembar storyboard tidak pernah dipilih otomatis sebagai frame.
+    const panel = scene.panels.find((item) => item.activeImageId && !item.images.find((image) => image.id === item.activeImageId)?.storyboard);
+    if (panel) patch.startFrame = { panelId: panel.id, imageId: panel.activeImageId };
+  }
+  return patch;
+}
+
+export const FRAME_MODE_NOTICE =
+  'Mode klip pindah ke "Edit dengan acuan" karena frame yang dipilih punya Karakter, supaya wajah aset ikut dikirim. Frame ini jadi acuan aksi dan latar. Kalau tidak mau, pilih lagi "Dari gambar panel" di Mode klip.';
+
+/**
+ * Ganti frame awal atau gambar acuan klip (kontrak-video.md butir 14). Satu arah: klip "Dari gambar panel" yang frame-nya
+ * pindah ke panel berkarakter ikut pindah ke "Edit dengan acuan", karena wajah aset hanya terkirim di mode itu.
+ */
+export function pickStartFrame({ project, scene, clip, list }, frame) {
+  const toFaces = clip.mode === 'image_to_video' && framesHaveCharacter(project, scene, [frame]) && editTakesFaces(list, clip, project.settings);
+  if (!toFaces) return editClip(clip.id, { startFrame: frame });
+  editClip(clip.id, { ...modePatch(list, project, scene, clip, 'video_edit'), startFrame: frame });
+  notify('info', FRAME_MODE_NOTICE);
+}
+
 export function ClipFields({ project, scene, clip, videoModels, connected }) {
   const locked = isBusy(clip);
   const ready = connected && Boolean(project.settings.canvasId);
@@ -368,18 +647,18 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
   const name = entry?.displayName || clip.model || '';
   const titleId = `clip-title-input-${clip.id}`;
   const promptId = `clip-prompt-${clip.id}`;
+  const sceneId = `clip-scene-prompt-${clip.id}`;
   const defaultEntry = clipModel(list, { ...clip, model: null }, project.settings).entry;
+  // Sama dengan planClip: kunci wajah hanya masuk bila sakelarnya menyala dan panel frame punya Karakter.
+  const frames = { image_to_video: [clip.startFrame, clip.endFrame], video_edit: [clip.startFrame] }[clip.mode] || [];
+  const frameHasCharacter = framesHaveCharacter(project, scene, frames);
+  const faceLockHint = (project.settings.faceLock ?? true) && frameHasCharacter;
+  // Peringatan mode (kontrak-video.md butir 14): wajah aset hanya terkirim di "Edit dengan acuan".
+  const startPanel = scene.panels.find((panel) => panel.id === clip.startFrame?.panelId);
+  const startSheet = clip.mode !== 'text_to_video' ? startPanel?.images.find((image) => image.id === clip.startFrame?.imageId)?.storyboard || null : null;
+  const facesOff = clip.mode === 'image_to_video' && frameHasCharacter && editTakesFaces(list, clip, project.settings);
 
-  const chooseMode = (mode) => {
-    const next = clipModel(list, { ...clip, mode }, project.settings).entry?.tasks[mode];
-    const patch = { mode, params: cleanParams(next, clip.params) };
-    if (mode === 'text_to_video') Object.assign(patch, { startFrame: null, endFrame: null });
-    else if (!clip.startFrame) {
-      const panel = scene.panels.find((item) => item.activeImageId);
-      if (panel) patch.startFrame = { panelId: panel.id, imageId: panel.activeImageId };
-    }
-    editClip(clip.id, patch);
-  };
+  const chooseMode = (mode) => editClip(clip.id, modePatch(list, project, scene, clip, mode));
   const chooseModel = (value) => {
     const model = value || null;
     const next = clipModel(list, { ...clip, model }, project.settings).entry?.tasks[clip.mode];
@@ -450,6 +729,8 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
   const ratios = task && Array.isArray(task.enums.aspectRatio) ? task.enums.aspectRatio : null;
   const hasAudio = task && ('nativeAudio' in task.enums || 'nativeAudio' in task.defaults);
   const audioOn = typeof clip.params.nativeAudio === 'boolean' ? clip.params.nativeAudio : clip.purpose === 'uji-lipsync';
+  // Rekomendasi durasi dari fungsi yang sama dengan pratinjau server (public/js/durasi-klip.js).
+  const advice = task ? recommendDuration({ scene, clip, options: durationOptions(task), soundOn: Boolean(hasAudio && audioOn) }) : null;
   const resolution = resolutions?.find((item) => sameValue(item, clip.params.resolution)) ?? resolutions?.find((item) => sameValue(item, task.defaults.resolution));
   const testSetup = task && durationOptions(task).length && resolutions?.length
     ? { duration: durationOptions(task)[0], resolution: resolutions.reduce((low, item) => (parseInt(item, 10) < parseInt(low, 10) ? item : low)) }
@@ -477,12 +758,53 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
           <legend class="field-label">Mode klip</legend>
           ${MODES.map(
             (mode) => html`<label class="mode-option" key=${mode}>
-              <input type="radio" name=${`clip-mode-${clip.id}`} checked=${clip.mode === mode} onChange=${() => chooseMode(mode)} />
+              <input id=${`clip-mode-${clip.id}-${mode}`} type="radio" name=${`clip-mode-${clip.id}`} checked=${clip.mode === mode} onChange=${() => chooseMode(mode)} />
               <strong>${MODE_TEXT[mode].label}</strong>
               <span class="meta">${MODE_TEXT[mode].hint}</span>
             </label>`,
           )}
         </fieldset>
+        ${facesOff || startSheet
+          ? html`<div class="message" role="note" data-testid="peringatan-wajah-aset">
+              ${facesOff
+                ? html`<p class="message-title">Wajah aset karakter tidak dikirim di mode ini.</p>
+                    <p>
+                      Video mengikuti wajah yang tergambar di frame awal${startSheet ? ' (lembar storyboard)' : ''}, jadi wajahnya bisa kurang mirip.
+                      "Pakai acuan wajah aset" mengganti mode ke Edit dengan acuan: gambar wajah dari aset Karakter jadi acuan wajah, dan frame
+                      ini tetap ikut sebagai acuan aksi dan latar.
+                    </p>
+                    <div class="button-row">
+                      <button
+                        type="button"
+                        class="button"
+                        disabled=${locked}
+                        onClick=${() => {
+                          // Tombol ini hilang bersama peringatannya; fokus pindah ke pilihan mode yang baru (BUG-W3).
+                          document.getElementById(`clip-mode-${clip.id}-video_edit`)?.focus();
+                          chooseMode('video_edit');
+                        }}
+                      >
+                        Pakai acuan wajah aset
+                      </button>
+                    </div>`
+                : null}
+              ${startSheet && clip.mode === 'image_to_video'
+                ? html`<p class="message-title">Lembar storyboard tidak bisa jadi frame awal.</p>
+                    <p>
+                      Frame awal ini lembar storyboard ${startSheet.frames} frame, jadi video akan mulai dari gambar grid itu. Klip ini ditahan saat
+                      generate. "Buat klip per sub" membuat satu klip per sub adegan, masing-masing dengan gambar sub sebagai frame.
+                    </p>
+                    <div class="button-row">
+                      <button type="button" class="button" disabled=${locked} onClick=${() => attempt(() => addSubClips(scene.id, startPanel.id))}>Buat klip per sub</button>
+                    </div>`
+                : startSheet
+                  ? html`<p>
+                      Gambar acuan adalah lembar storyboard ${startSheet.frames} frame, jadi grid-nya bisa muncul di video. Untuk adegan per sub, pakai
+                      "Buat klip per sub" di daftar klip scene.
+                    </p>`
+                  : null}
+            </div>`
+          : null}
         <label class="choice">
           <input
             type="checkbox"
@@ -493,9 +815,19 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
           Klip uji lip sync (tidak dihitung di durasi klip proyek)
         </label>
         ${modelField}
+        ${clip.mode === 'text_to_video'
+          ? null
+          : // Satu FramePick untuk dua mode: saat mode ikut pindah (pickStartFrame), radio yang sedang difokus tidak dipasang ulang.
+            html`<${FramePick}
+              scene=${scene}
+              legend=${clip.mode === 'video_edit' ? 'Gambar acuan' : 'Frame awal (wajib)'}
+              name=${`start-${clip.id}`}
+              value=${clip.startFrame}
+              disabled=${locked}
+              onPick=${(frame) => pickStartFrame({ project, scene, clip, list }, frame)}
+            />`}
         ${clip.mode === 'image_to_video'
           ? html`
-              <${FramePick} scene=${scene} legend="Frame awal (wajib)" name=${`start-${clip.id}`} value=${clip.startFrame} disabled=${locked} onPick=${(frame) => editClip(clip.id, { startFrame: frame })} />
               ${task && !acceptsEnd
                 ? html`<p class="meta">${name} hanya menerima frame awal.${clip.endFrame ? ' Frame akhir yang dipilih tidak bisa dikirim; pilih "Tanpa frame akhir" atau model lain.' : ''}</p>`
                 : null}
@@ -506,13 +838,30 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
           : null}
         ${clip.mode === 'video_edit'
           ? html`
-              <${FramePick} scene=${scene} legend="Gambar acuan" name=${`ref-${clip.id}`} value=${clip.startFrame} disabled=${locked} onPick=${(frame) => editClip(clip.id, { startFrame: frame })} />
+              ${clip.endFrame
+                ? html`<p class="meta" data-testid="frame-akhir-tidak-dipakai">
+                    Frame akhir yang dipilih di mode "Dari gambar panel" tidak dipakai di mode ini; pilihannya tetap tersimpan bila kamu kembali ke mode itu.
+                  </p>`
+                : null}
               ${ready ? html`<${AudioPick} clip=${clip} disabled=${locked} />` : null}
             `
           : null}
         ${task
           ? html`
-              <${DurationPick} clip=${clip} task=${task} name=${name} disabled=${locked} />
+              <${DurationPick} clip=${clip} task=${task} name=${name} disabled=${locked} advice=${advice} />
+              <fieldset class="mode-pick" disabled=${locked}>
+                <legend class="field-label">Tempo</legend>
+                ${[
+                  ['normal', 'Normal', 'Kecepatan nyata: gerak dan bicara wajar, tanpa slow motion.'],
+                  ['lambat', 'Lambat', 'Slow motion yang disengaja, untuk momen tertentu saja.'],
+                ].map(
+                  ([value, label, hint]) => html`<label class="mode-option" key=${value}>
+                    <input type="radio" name=${`clip-tempo-${clip.id}`} checked=${(clip.tempo || 'normal') === value} onChange=${() => editClip(clip.id, { tempo: value })} />
+                    <strong>${label}</strong>
+                    <span class="meta">${hint}</span>
+                  </label>`,
+                )}
+              </fieldset>
               <div class="field">
                 <span class="field-label" id=${`clip-res-${clip.id}`}>Resolusi</span>
                 ${resolutions
@@ -560,22 +909,37 @@ export function ClipFields({ project, scene, clip, videoModels, connected }) {
               </div>
             `
           : null}
+        ${clip.scenePrompt
+          ? html`<div class="field">
+              <div class="field-head">
+                <label class="field-label" for=${sceneId}>Prompt adegan klip</label>
+                <span class="field-hint numeric">${clip.scenePrompt.length} / ${PROMPT_LIMIT}</span>
+              </div>
+              <${MotionPrompt} clip=${clip} id=${sceneId} disabled=${locked} field="scenePrompt" />
+              <span id=${`${sceneId}-hint`} class="field-hint">
+                Ditulis Claude dari struktur cerita scene. Dikirim menggantikan prompt panel frame dan deskripsi karakter, supaya
+                prompt akhir muat batas Topview.
+              </span>
+              <div class="button-row">
+                <button type="button" class="button" disabled=${locked} onClick=${() => askBackToPanel(clip)}>Kembali ke prompt panel</button>
+              </div>
+            </div>`
+          : null}
         <div class="field">
           <div class="field-head">
             <label class="field-label" for=${promptId}>Prompt gerak</label>
             <span class="field-hint numeric">${clip.prompt.length} / ${PROMPT_LIMIT}</span>
           </div>
-          <textarea
-            id=${promptId}
-            class="textarea textarea-prompt"
-            rows="5"
-            maxlength=${PROMPT_LIMIT}
-            value=${clip.prompt}
-            disabled=${locked}
-            onInput=${(event) => editClip(clip.id, { prompt: event.target.value })}
-          ></textarea>
-          <span class="field-hint">Ikut dikirim ke Topview, jadi ditulis dalam bahasa Inggris. Gaya visual ditambahkan di belakangnya.</span>
+          <${MotionPrompt} clip=${clip} id=${promptId} disabled=${locked} />
+          <span id=${`${promptId}-hint`} class="field-hint">
+            Ikut dikirim ke Topview, jadi ditulis dalam bahasa Inggris.${clip.scenePrompt
+              ? ` Prompt adegan klip di atas dipakai menggantikan prompt panel frame dan deskripsi karakter; gaya visual${faceLockHint ? ' dan kunci wajah' : ''} di belakangnya.`
+              : clip.mode === 'text_to_video'
+                ? ' Gaya visual ditambahkan di belakangnya.'
+                : ` Prompt panel frame beserta tag wajahnya ikut dikirim di depannya${task?.roles.some((role) => role.role === 'reference_image') ? ', kartu wajah karakter panel itu dilampirkan sebagai acuan' : ''}; gaya visual${faceLockHint ? ' dan kunci wajah' : ''} di belakangnya.`}
+          </span>
         </div>
+        <${ClipClaude} clip=${clip} locked=${locked} ready=${ready} />
         ${!locked && ready && videoModels.status === 'ready' && source !== 'none' ? html`<${ClipEstimate} clip=${clip} ready=${Boolean(clip.prompt.trim())} />` : null}
         <div class="button-row">
           <button
@@ -617,6 +981,19 @@ export const askDeleteClip = (clip) =>
       : 'Klip ini dihapus dari proyek. Canvas Topview tidak berubah.',
     confirmLabel: 'Hapus klip',
     onConfirm: () => deleteClip(clip.id),
+  });
+
+/** Kosongkan Prompt adegan klip, supaya prompt panel frame dan deskripsi karakter dipakai lagi. */
+const askBackToPanel = (clip) =>
+  openDialog({
+    type: 'confirm',
+    title: 'Kembali ke prompt panel?',
+    body: 'Prompt adegan klip ini dikosongkan. Prompt panel frame dan deskripsi karakter dipakai lagi; Prompt gerak tidak berubah. Bila prompt panel terlalu panjang, pratinjau akan menyebut porsinya.',
+    confirmLabel: 'Kosongkan prompt adegan',
+    onConfirm: () => {
+      editClip(clip.id, { scenePrompt: '' });
+      setTimeout(() => document.getElementById(`clip-prompt-${clip.id}`)?.focus());
+    },
   });
 
 // ---------- Ringkasan durasi (V5) ----------
@@ -694,6 +1071,19 @@ export function VideoGenerateDialog({ clipIds }) {
   const sceneOf = (sceneId) => project.scenes.find((scene) => scene.id === sceneId);
   const times = useSceneTimes();
 
+  // Klip yang durasinya berbeda dari rekomendasi (kontrak-video.md butir 15). Memakai rekomendasi mengubah durasi klip
+  // lalu menghitung ulang pratinjau, jadi perkiraan kredit ikut berubah.
+  const offAdvice = plan ? plan.items.filter((item) => item.durationAdvice && item.parameters?.duration !== item.durationAdvice.recommended) : [];
+  const useAdvice = async () => {
+    for (const item of offAdvice) {
+      const clip = project.scenes.flatMap((scene) => scene.clips).find((entry) => entry.id === item.clipId);
+      if (clip) editClip(clip.id, { params: { ...clip.params, duration: item.durationAdvice.recommended } });
+    }
+    await flushSaves();
+    setPlan(null);
+    setRound((n) => n + 1);
+  };
+
   const send = async () => {
     setSending(true);
     try {
@@ -734,6 +1124,16 @@ export function VideoGenerateDialog({ clipIds }) {
                 const scene = sceneOf(item.sceneId);
                 const frames = (item.inputDetails || []).filter((input) => input.panelId);
                 const audio = (item.inputDetails || []).filter((input) => input.role === 'reference_audio');
+                // Acuan utama per karakter: gambar wajah aset (`face`), atau kartu bila wajah aset tidak bermention.
+                const primaryOf = (assetId) => (item.inputDetails || []).find((input) => input.assetId === assetId && input.face === 'face');
+                const faces = (item.inputDetails || []).filter((input) => input.face === 'face' || (input.face === 'card' && !primaryOf(input.assetId)));
+                const wardrobe = (assetId) => Boolean(primaryOf(assetId) && (item.inputDetails || []).some((input) => input.face === 'card' && input.assetId === assetId));
+                // "Wajah aset Vinka (+1 detail wajah, kartu busana)": tambahan per karakter dalam satu kurung.
+                const extras = (assetId) => {
+                  const parts = [details(assetId) ? `+${details(assetId)} detail wajah` : null, wardrobe(assetId) ? 'kartu busana' : null].filter(Boolean);
+                  return parts.length ? ` (${parts.join(', ')})` : '';
+                };
+                const details = (assetId) => (item.inputDetails || []).filter((input) => input.face === 'detail' && input.assetId === assetId).length;
                 return html`
                   <li class="plan-item" key=${item.clipId}>
                     <div class="plan-row">
@@ -742,6 +1142,14 @@ export function VideoGenerateDialog({ clipIds }) {
                     </div>
                     ${item.problems.map((problem) => html`<p class="plan-problem">Dilewati: ${problem}</p>`)}
                     ${item.taskType ? html`<p class="meta">${planMeta(item)}</p>` : null}
+                    ${item.durationAdvice
+                      ? html`<p class="meta" data-testid="durasi-vs-rekomendasi">
+                          Durasi ${item.parameters?.duration ?? '?'} detik${item.durationAdvice.chosen === null ? ' (belum dipilih, memakai rekomendasi)' : ''} · rekomendasi ${item.durationAdvice.recommended} detik (${item.durationAdvice.reason}).
+                        </p>
+                        ${item.durationAdvice.warning
+                          ? html`<p class="ref-state"><${Icon} name="warning" /><span>Durasi ini ${DURATION_WARNING_TEXT[item.durationAdvice.warning]}.</span></p>`
+                          : null}`
+                      : null}
                     ${times.get(item.sceneId)?.kind === 'perkiraan'
                       ? html`<p class="ref-state waktu-perkiraan">
                           <${Icon} name="info" />
@@ -762,6 +1170,9 @@ export function VideoGenerateDialog({ clipIds }) {
                           })}
                         </div>`
                       : null}
+                    ${faces.length
+                      ? html`<p>Acuan wajah otomatis: ${faces.map((input) => `${input.title}${extras(input.assetId)}`).join(', ')}.</p>`
+                      : null}
                     ${audio.length
                       ? html`<p>Audio acuan: ${audio.map((input) => `${input.title || 'tanpa judul'}${input.durationMs !== null ? ` (${Math.round(input.durationMs / 100) / 10} detik)` : ''}`).join(', ')}.</p>`
                       : null}
@@ -777,6 +1188,12 @@ export function VideoGenerateDialog({ clipIds }) {
                 `;
               })}
             </ul>
+            ${offAdvice.length
+              ? html`<div class="button-row">
+                  <button type="button" class="button" onClick=${() => attempt(useAdvice)}>Pakai rekomendasi untuk semua klip</button>
+                  <span class="meta">${offAdvice.length} klip memakai durasi yang berbeda dari rekomendasi. Perkiraan biaya dihitung ulang.</span>
+                </div>`
+              : null}
             <${CreditNotice} items=${ready} total=${plan.total} balance=${plan.balance} />
             <div class="totals">
               <div class="totals-row"><span>Perkiraan biaya ${ready.length} klip</span><strong>${formatCredit(plan.total)} kredit</strong></div>
