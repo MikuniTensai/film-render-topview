@@ -4,7 +4,7 @@
 
 // Naikkan tiap kali ambang, pemetaan persen, atau aturan terukur di berkas ini berubah. Ikut disimpan di tiap hasil,
 // jadi hasil dari aturan lama dikenali dan diukur ulang oleh "ukur yang belum diukur".
-export const SCORE_VERSION = 1;
+export const SCORE_VERSION = 2;
 
 // Wajah yang tidak memenuhi ini "tidak terukur", bukan 0%. Angka dari uji 29 Nov 2026 pada 76 gambar panel:
 // di bawah skor deteksi 0,80 kotaknya sering bukan wajah, dan di bawah sisi 40 px tebakan identitas mendekati acak.
@@ -13,6 +13,12 @@ export const SIDE_MIN = 40;
 // Hidung di luar garis mata. Acuannya wajah depan, dan pada uji yang sama skor wajah profil tidak memisahkan Karakter
 // yang benar dari yang salah (kontrol: benar 0,25, salah sampai 0,31).
 export const PROFILE_FROM = 0.5;
+
+// Wajah terukur yang skornya ke Karakter di bawah ini dianggap wajah orang lain (foto di layar, figuran), bukan
+// Karakter yang meleset. Dari 156 pasangan di 100 gambar uji (29 Nov 2026, dilihat satu per satu): 28 wajah foto di
+// monitor berskor -0,10 sampai 0,10, wajah Karakter yang bergeser paling rendah 0,21, di antaranya kosong. 0,15 titik
+// tengah celah itu. Orang lain bisa berskor sampai 0,34 (kontrol), jadi ini hanya menyaring yang jauh.
+export const OTHER_BELOW = 0.15;
 
 // Ambang label atas skor cosine SFace. Belum dikalibrasi dengan penilaian mata Ay.
 export const SIMILAR_FROM = 0.45;
@@ -81,13 +87,14 @@ const round = (value) => Math.round(value * 10_000) / 10_000;
  * pasangan (wajah terukur, Karakter) berskor tertinggi dipasangkan dulu, supaya dua Karakter tidak mengaku wajah yang
  * sama. `references`: `{ id: sebab acuan tidak terbaca | null }`.
  * Hasil per Karakter `{ assetId, status, score, percent }`, atau `{ assetId, status: 'tidak-terukur', reason, detail? }`
- * dengan `reason` 'acuan', 'tanpa-wajah', 'deteksi-lemah', 'wajah-kecil', 'menyamping', atau 'tanpa-pasangan' (semua
- * wajah di daerah itu terukur dan sudah dipasangkan ke Karakter lain).
+ * dengan `reason` 'acuan', 'tanpa-wajah', 'deteksi-lemah', 'wajah-kecil', 'menyamping', 'wajah-lain' (wajah terukur
+ * yang tersisa berskor di bawah OTHER_BELOW ke Karakter ini), atau 'tanpa-pasangan' (semua wajah di daerah itu terukur
+ * dan sudah dipasangkan ke Karakter lain).
  */
 export function scoreRegion(faces, characterIds, references) {
   const usable = faces.filter((face) => !faceProblem(face));
   const pairs = usable
-    .flatMap((face) => characterIds.filter((id) => !references[id] && face.scores[id] !== undefined).map((id) => ({ face, id, score: face.scores[id] })))
+    .flatMap((face) => characterIds.filter((id) => !references[id] && face.scores[id] >= OTHER_BELOW).map((id) => ({ face, id, score: face.scores[id] })))
     .sort((a, b) => b.score - a.score);
   const matched = new Map();
   const taken = new Set();
@@ -97,22 +104,25 @@ export function scoreRegion(faces, characterIds, references) {
     taken.add(face);
   }
   // Karakter yang tidak kebagian wajah: bila ada wajah tidak terukur di daerah ini, wajah itu mungkin miliknya, jadi
-  // sebabnya diambil dari yang paling jelas terdeteksi di antara wajah tidak terukur.
+  // sebabnya diambil dari yang paling jelas terdeteksi di antara wajah tidak terukur. Baru sesudah itu wajah orang lain.
   const skipped = faces.filter(faceProblem).sort((a, b) => b.det - a.det)[0];
+  const leftover = usable.some((face) => !taken.has(face)) ? 'wajah-lain' : usable.length ? 'tanpa-pasangan' : 'tanpa-wajah';
   return characterIds.map((assetId) => {
     if (references[assetId]) return { assetId, status: 'tidak-terukur', reason: 'acuan', detail: references[assetId] };
     if (matched.has(assetId)) {
       const score = matched.get(assetId);
       return { assetId, status: similarityStatus(score), score: round(score), percent: similarityPercent(score) };
     }
-    return { assetId, status: 'tidak-terukur', reason: skipped ? faceProblem(skipped) : usable.length ? 'tanpa-pasangan' : 'tanpa-wajah' };
+    return { assetId, status: 'tidak-terukur', reason: skipped ? faceProblem(skipped) : leftover };
   });
 }
 
 /**
  * Hasil mesin ukur (`{ faces, references }`) menjadi isi rekaman gambar. Gambar biasa: `characters`. Lembar: `frames`
- * per frame, dan `characters` berisi nilai terlemah tiap Karakter di antara frame yang mengharapkannya (dengan nomor
- * `frame`-nya), karena satu frame yang meleset sudah berarti lembarnya perlu dilihat.
+ * per frame, dan `characters` meringkas tiap Karakter di antara frame yang mengharapkannya: `measured` dari `expected`
+ * frame terukur, nilai dan label frame terukur terlemah (dengan `frame`-nya), dan `best` frame terukur terbaik. Frame
+ * tidak terukur tidak menurunkan label. Tidak terukur di semua frame: 'tidak-terukur' dengan sebab yang sama di semua
+ * frame, atau 'beragam'.
  */
 export function scoreImage({ faces, references }, targets) {
   if (!targets.frames) return { faces: faces.length, characters: scoreRegion(faces, targets.characterIds, references) };
@@ -126,7 +136,13 @@ export function scoreImage({ faces, references }, targets) {
   const characters = targets.characterIds.map((assetId) => {
     const found = frames.flatMap(({ frame, characters: list }) => list.filter((item) => item.assetId === assetId).map((item) => ({ ...item, frame })));
     const measured = found.filter((item) => item.status !== 'tidak-terukur').sort((a, b) => a.score - b.score);
-    return measured[0] || found[0];
+    const count = { measured: measured.length, expected: found.length };
+    if (measured.length) {
+      const { score, percent, frame } = measured.at(-1);
+      return { ...measured[0], best: { score, percent, frame }, ...count };
+    }
+    const { frame, ...first } = found[0];
+    return found.every((item) => item.reason === first.reason) ? { ...first, ...count } : { assetId, status: 'tidak-terukur', reason: 'beragam', ...count };
   });
   return { faces: faces.length, characters, frames };
 }

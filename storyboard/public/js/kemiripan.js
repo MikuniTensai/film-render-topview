@@ -10,7 +10,9 @@ const REASON = {
   'deteksi-lemah': 'wajahnya tidak cukup jelas',
   'wajah-kecil': 'wajahnya lebih kecil dari 40 piksel',
   menyamping: 'wajahnya menyamping, acuannya wajah depan',
+  'wajah-lain': 'wajah yang ada jauh berbeda dari detail wajahnya, kemungkinan wajah orang lain',
   'tanpa-pasangan': 'wajah yang terukur lebih cocok dengan Karakter lain',
+  beragam: 'sebabnya berbeda per frame',
 };
 
 export const SIMILARITY_NOTE =
@@ -34,14 +36,28 @@ const scoreText = (score) => score.toFixed(2).replace('.', ',');
 
 /**
  * Satu baris hasil untuk layar: `{ key, name, status, label, value, detail }`. `value` teks persen ("kira-kira 82%")
- * atau null bila tidak terukur; `detail` skor mentah dan frame terlemah, atau sebab tidak terukur. `assets`: aset
- * proyek untuk nama; Karakter yang asetnya sudah dihapus disebut apa adanya.
+ * atau null bila tidak terukur; `detail` skor mentah, atau sebab tidak terukur. Ringkasan lembar (`item.expected`
+ * ada): label dan persen frame terukur terlemah, persen terbaik bila frame-nya lain, dan berapa frame yang terukur.
+ * `assets`: aset proyek untuk nama; Karakter yang asetnya sudah dihapus disebut apa adanya.
  */
 export function similarityRow(item, assets) {
   const name = assets.find((asset) => asset.id === item.assetId)?.name || 'Karakter yang sudah dihapus';
   const row = { key: item.assetId, name, status: item.status, label: SIMILARITY_LABEL[item.status] };
-  if (item.status === 'tidak-terukur') return { ...row, value: null, detail: REASON[item.reason] || 'sebabnya tidak tercatat' };
-  return { ...row, value: `kira-kira ${item.percent}%`, detail: `skor ${scoreText(item.score)}${item.frame ? `, terendah di frame ${item.frame}` : ''}` };
+  if (item.status === 'tidak-terukur') {
+    const reason = REASON[item.reason] || 'sebabnya tidak tercatat';
+    return { ...row, value: null, detail: item.expected ? `${reason}. Tidak terukur di ${item.expected} dari ${item.expected} frame.` : reason };
+  }
+  const percent = `kira-kira ${item.percent}%`;
+  const score = `skor ${scoreText(item.score)}`;
+  // Rekaman aturan nilai versi 1: satu angka terlemah saja.
+  if (!item.expected) return { ...row, value: percent, detail: `${score}${item.frame ? `, terendah di frame ${item.frame}` : ''}` };
+  const counted = `Terukur di ${item.measured} dari ${item.expected} frame.`;
+  if (item.best.frame === item.frame) return { ...row, value: percent, detail: `${score} di frame ${item.frame}. ${counted}` };
+  return {
+    ...row,
+    value: `terlemah ${percent}, terbaik kira-kira ${item.best.percent}%`,
+    detail: `${score} di frame ${item.frame} dan ${scoreText(item.best.score)} di frame ${item.best.frame}. ${counted}`,
+  };
 }
 
 /** Pesan gagal ukur: sebabnya dari server, dan penegasan bahwa gambarnya tetap ada. */

@@ -129,11 +129,40 @@ sekaligus. Karakter yang tidak kebagian wajah menjadi "tidak terukur": bila di d
 (wajah itu mungkin miliknya), sebabnya sebab wajah tidak terukur yang paling jelas terdeteksi; bila semua wajah di situ
 terukur dan sudah dipasangkan, sebabnya `tanpa-pasangan`; bila tidak ada wajah sama sekali, `tanpa-wajah`.
 
-Wajah terukur yang tersisa selalu dipasangkan ke Karakter yang tersisa, walau skornya rendah. Orang lain yang ikut
-tergambar (figuran) karena itu bisa membuat Karakter yang sebenarnya tidak tampak wajahnya ditulis "Tidak mirip".
-
 Sebab "tidak terukur" yang mungkin: `acuan`, `tanpa-wajah`, `deteksi-lemah`, `wajah-kecil`, `menyamping`,
-`tanpa-pasangan`.
+`wajah-lain`, `tanpa-pasangan`, dan di ringkasan lembar `beragam` (5.6).
+
+### 5.3a Wajah orang lain
+
+Pasangan wajah dan Karakter berskor di bawah `OTHER_BELOW` (0,15) tidak dibuat: wajah sejauh itu dianggap wajah orang
+lain (foto di layar, figuran), bukan Karakter yang meleset. Karakter yang karena itu tidak kebagian wajah ditulis
+"tidak terukur": sebab wajah tidak terukur di daerah itu bila ada (wajah itu mungkin miliknya), selain itu `wajah-lain`
+bila masih ada wajah terukur yang tidak terpasang, selain itu `tanpa-pasangan` atau `tanpa-wajah` seperti 5.3.
+Berlaku sama untuk gambar tunggal dan tiap frame lembar. Tidak ada skor dan persen yang disimpan untuk `wajah-lain`.
+
+Asal angka (29 Nov 2026, mesin ukur produksi pada dua salinan proyek, 100 gambar, 156 pasangan menurut aturan versi
+1; 56 pasangan di bawah 0,36 dilihat satu per satu):
+
+| Kelompok | Jumlah | Skor ke Karakter pasangannya |
+| --- | --- | --- |
+| Foto perempuan berkacamata di monitor (aset prop "Dokumen Foto") | 28 | -0,10 sampai 0,10 |
+| Sosok buram di latar | 1 | -0,24 |
+| Karakter dari sudut bawah, wajah terpotong tepi frame | 1 | 0,07 |
+| Wajah Karakter yang tergambar (bergeser atau miring), di bawah 0,36 | 26 | 0,21 sampai 0,36 |
+
+Di antara 0,10 dan 0,21 tidak ada satu pasangan pun; 0,15 titik tengah celah itu. Batas yang lebih rendah lebih
+aman: yang dihindari adalah Karakter yang benar-benar meleset tersembunyi sebagai "tidak terukur".
+
+Batasnya:
+
+- Bukti "wajah bukan Karakter" hampir seluruhnya satu orang (foto yang sama di 28 frame) dalam satu proyek.
+- Orang lain bisa berskor lebih tinggi: antar tiga Karakter di gambar kontrol, wajah depan orang yang salah berskor
+  0,03 sampai 0,34 (median 0,20), dan foto di monitor itu berskor sampai 0,24 terhadap Vinka. Figuran seperti itu
+  tetap dipasangkan dan bisa ditulis "Tidak mirip". Aturan ini hanya menyaring wajah yang jauh.
+- Karakter yang tergambar sangat berbeda (di bawah 0,15) ikut ditulis `wajah-lain`. Di data uji ada satu: sudut
+  bawah dengan wajah terpotong (0,07).
+- Yang sudah dicoba dan tidak dipakai: memeriksa apakah panel frame memuat aset bukan Karakter. Di 11 dari 11
+  lembar "Berkas rahasia" foto itu juga muncul di frame 3, yang panelnya tidak memuat aset "Dokumen Foto".
 
 ### 5.4 Label
 
@@ -162,9 +191,20 @@ Mengkalibrasi ulang cukup mengganti titik di `PERCENT_ANCHORS` dan menaikkan `SC
 
 ### 5.6 Lembar storyboard
 
-Tiap frame yang punya Karakter terukur dinilai sendiri (`frames`). Ringkasan lembar (`characters`) memakai frame
-terlemah tiap Karakter di antara frame yang terukur, dengan nomor `frame`-nya, karena satu frame yang meleset sudah
-berarti lembarnya perlu dilihat.
+Tiap frame yang punya Karakter terukur dinilai sendiri (`frames`). Ringkasan lembar (`characters`) per Karakter, di
+antara frame yang mengharapkannya:
+
+- `expected`: jumlah frame yang mengharapkan Karakter itu. `measured`: berapa di antaranya yang terukur.
+- Terukur di paling sedikit satu frame: `status`, `score`, `percent`, dan `frame` milik frame terukur terlemah, dan
+  `best: { score, percent, frame }` milik frame terukur terbaik (sama dengan yang terlemah bila hanya satu frame
+  terukur). Label kepala ringkasan adalah label frame terlemah itu: satu frame terukur yang meleset sudah berarti
+  lembarnya perlu dilihat, dan nilai terbaik tetap tampil di sebelahnya.
+- Frame tidak terukur (termasuk `wajah-lain`) tidak pernah menurunkan label; ia hanya mengurangi `measured`.
+- Tidak terukur di semua frame: `status: 'tidak-terukur'`, `measured: 0`, tanpa `frame`, dengan `reason` yang sama
+  di semua frame itu, atau `beragam` bila sebabnya berbeda (rinciannya di `frames`).
+
+Sampai versi 1 ringkasan hanya berisi frame terlemah. Bersama wajah orang lain yang dihitung "tidak mirip", semua
+varian satu lembar bisa tampil "5%" walau Karakternya berskor 0,82 di frame lain.
 
 ## 6. Rekaman di gambar
 
@@ -175,13 +215,18 @@ berarti lembarnya perlu dilihat.
   status: 'done' | 'failed',
   measuredAt: '2026-11-29T15:30:06.568Z',
   model: 'yunet-2026may+sface-2021dec',   // FACE_MODEL_VERSION
-  scoring: 1,                             // SCORE_VERSION
+  scoring: 2,                             // SCORE_VERSION
   // status 'done':
   ms: 498,                                // lama ukur di worker
   faces: 3,                               // jumlah kotak wajah terdeteksi, termasuk yang tidak terukur
+  characters: [                           // gambar tunggal, dan isi `frames[].characters`
+    { assetId, status: 'mirip' | 'ragu' | 'tidak-mirip', score: 0.6726, percent: 94 },
+    { assetId, status: 'tidak-terukur', reason, detail? },
+  ],
+  // lembar storyboard: `characters` adalah ringkasan (5.6)
   characters: [
-    { assetId, status: 'mirip' | 'ragu' | 'tidak-mirip', score: 0.6726, percent: 94, frame?: 4 },
-    { assetId, status: 'tidak-terukur', reason, detail?, frame? },
+    { assetId, status, score: 0.4633, percent: 72, frame: 5, best: { score: 0.5287, percent: 79, frame: 3 }, measured: 2, expected: 5 },
+    { assetId, status: 'tidak-terukur', reason, detail?, measured: 0, expected: 3 },
   ],
   frames?: [{ frame: 1, panelId, characters: [...] }],   // hanya lembar storyboard
   // status 'failed':
@@ -191,7 +236,10 @@ berarti lembarnya perlu dilihat.
 
 - `score` adalah cosine mentah dibulatkan 4 angka. `percent` dan `status` dihitung server saat ukur dan disimpan.
 - `model` dan `scoring` membuat hasil lama dikenali bila model atau aturan nilai berganti: "ukur yang belum diukur"
-  (bagian 7) mengukur ulang rekaman yang versinya bukan versi sekarang. Layar menampilkan rekaman apa adanya.
+  (bagian 7) mengukur ulang rekaman yang versinya bukan versi sekarang. Layar menampilkan rekaman apa adanya, jadi
+  rekaman versi lama tetap tampil dengan nilai lamanya sampai diukur ulang.
+- Riwayat `scoring`: 1 (29 Nov 2026) aturan awal; 2 (29 Nov 2026) wajah orang lain (5.3a) dan ringkasan lembar
+  bentuk baru (5.6). Ringkasan lembar versi 1 hanya `{ ..., frame }` tanpa `best`, `measured`, `expected`.
 - Menulis rekaman ini tidak mengubah `updatedAt` proyek.
 - Potongan lembar tidak mewarisi rekaman lembarnya (`cropSheetImage` membuangnya) dan diukur sendiri. Salinan lembar
   utuh (`copyOf`) membawa rekaman lembar asalnya, karena gambarnya sama.
@@ -224,17 +272,33 @@ gambar yang sama: di bawah gambar aktif tab Scene, di pulau gambar Galeri, dan d
 | --- | --- |
 | Panel tanpa Karakter terukur dan gambar tanpa rekaman | tidak ada apa-apa |
 | Belum diukur | "Belum diukur." dan tombol "Ukur kemiripan wajah" |
-| Sedang atau menunggu diukur | "Mengukur kemiripan wajah…" (`role="status"`), tombol mati |
-| Selesai | Per Karakter: nama, label, "kira-kira N%", skor mentah ("skor 0,62"), dan untuk lembar frame terlemahnya. Tombol "Ukur ulang" |
-| Selesai, lembar | Tambahan "Lihat per frame" (buka tutup) |
-| Tidak terukur | Label "Tidak terukur" dan sebabnya, tanpa persen |
-| Gagal | "Cek kemiripan wajah gagal. <sebab> Gambarnya tidak terpengaruh." (`role="alert"`) dan tombol "Ukur ulang" |
+| Sedang atau menunggu diukur | Kotak `.run` (`role="status"`) berisi "Mengukur kemiripan wajah…" dan `progress-line`, pola yang sama dengan proses lain di aplikasi. Hasil sebelumnya, bila ada, tetap tampil di atasnya. Tombol mati |
+| Selesai, gambar tunggal | Per Karakter: nama, label, "kira-kira N%", skor mentah ("skor 0,62"). Tombol "Ukur ulang" bergaya tenang (`button-quiet`) |
+| Selesai, lembar | Ringkasan per Karakter (di bawah), lalu catatan perkiraan, lalu "Lihat per frame" (buka tutup) berisi baris gambar tunggal per frame |
+| Tidak terukur | Label "Tidak terukur" tidak tebal dengan teks sekunder, lalu sebabnya, tanpa persen |
+| Gagal | "Cek kemiripan wajah gagal. <sebab> Gambarnya tidak terpengaruh." (`role="status"`) dan tombol "Ukur ulang" bergaya biasa |
 
-- Label selalu teks ("Mirip", "Ragu", "Tidak mirip", "Tidak terukur"), tidak bergantung pada warna.
-- Di bawah hasil yang memuat persen selalu ada catatan bahwa persen itu perkiraan yang belum dikalibrasi dengan
-  penilaian mata, dan bahwa gambarnya tidak dikirim ke mana pun.
-- Galeri, baris alat penampil: tombol "Ukur kemiripan wajah yang belum diukur" memanggil `POST /similarity` dan
-  menampilkan jumlah gambar yang masuk antrean.
+Ringkasan lembar per Karakter (`similarityRow`, teks persis):
+
+| Keadaan | Baris nilai | Baris rincian |
+| --- | --- | --- |
+| Terukur di lebih dari satu frame | "Mirip, terlemah kira-kira 72%, terbaik kira-kira 79%" | "skor 0,46 di frame 5 dan 0,53 di frame 3. Terukur di 2 dari 5 frame." |
+| Terukur di satu frame | "Mirip, kira-kira 99%" | "skor 0,82 di frame 6. Terukur di 1 dari 5 frame." |
+| Tidak terukur di semua frame, sebab sama | "Tidak terukur" | "wajahnya lebih kecil dari 40 piksel. Tidak terukur di 4 dari 4 frame." |
+| Tidak terukur di semua frame, sebab berbeda | "Tidak terukur" | "sebabnya berbeda per frame. Tidak terukur di 2 dari 2 frame." |
+| Rekaman versi 1 yang belum diukur ulang | "Mirip, kira-kira 72%" | "skor 0,46, terendah di frame 5" |
+
+Label di baris nilai adalah label frame terukur terlemah (5.6). Sebab `wajah-lain` ditulis "wajah yang ada jauh
+berbeda dari detail wajahnya, kemungkinan wajah orang lain".
+
+- Label selalu teks ("Mirip", "Ragu", "Tidak mirip", "Tidak terukur"), tidak bergantung pada warna dan tidak diberi
+  warna status (putusan Uci, alasannya di `public/css/kemiripan.css`).
+- Catatan bahwa persen itu perkiraan yang belum dikalibrasi dengan penilaian mata, dan bahwa gambarnya tidak dikirim
+  ke mana pun, tampil langsung di bawah ringkasan (di atas "Lihat per frame"), hanya bila ada persen yang tampil.
+- Rekaman gagal yang tersimpan memakai `role="status"`, bukan `role="alert"`: ia sudah ada saat gambar dibuka, jadi
+  tidak boleh diumumkan pembaca layar sebagai galat baru tiap kali.
+- Galeri, baris alat penampil: tombol "Ukur wajah yang belum diukur" memanggil `POST /similarity` dan menampilkan
+  jumlah gambar yang masuk antrean.
 - Daftar Karakter yang membuat bagian ini tampil (`similarityCharacterIds`) adalah salinan `similarityTargets`.
 
 ## 9. Bukti dan yang belum
@@ -242,8 +306,9 @@ gambar yang sama: di bawah gambar aktif tab Scene, di pulau gambar Galeri, dan d
 Terbukti:
 
 - `test/kemiripan-wajah.test.mjs`: titik persen dan sifatnya (tidak turun, tidak 0, tidak 100), ambang label, tiga
-  aturan tidak terukur, tidak terukur tanpa skor dan tanpa persen, pasangan satu wajah satu Karakter, lembar per frame
-  dan ringkasan frame terlemah, Karakter yang diukur (panel, lembar, panel tanpa Karakter), daftar layar sama dengan
+  aturan tidak terukur, tidak terukur tanpa skor dan tanpa persen, pasangan satu wajah satu Karakter, wajah orang
+  lain tidak menjadi "tidak mirip" (termasuk tepat di batas 0,15), lembar per frame dan ringkasan (terlemah, terbaik,
+  jumlah frame terukur, sebab beragam), Karakter yang diukur (panel, lembar, panel tanpa Karakter), daftar layar sama dengan
   server, teks baris hasil, langkah murni mesin (pembulatan, skala, saluran, urai YuNet, NMS, matriks pelurus, potongan
   wajah, baca PNG dan JPEG), model tidak ada atau sha256 salah. Satu tes memuat model asli dan dilewati dengan
   keterangan bila bobot belum diunduh.
@@ -258,8 +323,15 @@ Terbukti:
   57 pasangan kontrol (satu yang berbeda berskor 0,3595 lawan 0,3603, tepat di ambang 0,36).
 - Folder paket hasil `siapkan-tauri.mjs` di Windows menjalankan mesin ukur dengan Node bawaan paket (v24.22.3).
 
+- Aturan versi 2 pada wajah mentah 100 gambar yang sama (29 Nov 2026): dari 443 hasil per frame dan gambar tunggal, 32
+  berubah, semuanya dari "tidak mirip" atau `tanpa-pasangan` menjadi "tidak terukur" (26 `wajah-lain`, 4
+  `menyamping`, 2 `deteksi-lemah`); dari 123 ringkasan lembar, 27 berubah (11 "tidak mirip" menjadi "mirip", 6
+  menjadi "ragu", 1 menjadi tidak terukur, 9 tidak terukur yang sebabnya kini `beragam`).
+
 Belum terbukti:
 
+- Batas wajah orang lain (0,15) berasal dari satu proyek dan praktis satu wajah bukan Karakter (5.3a). Belum diuji
+  dengan figuran, kerumunan, atau poster berwajah lain.
 - Ambang label dan titik persen belum dibandingkan dengan penilaian mata Ay. Angkanya berasal dari tiga Karakter satu
   proyek.
 - Detail wajah JPEG dan gambar panel JPEG dari Topview: semua gambar di data uji adalah PNG. Yang diukur 29 Nov 2026

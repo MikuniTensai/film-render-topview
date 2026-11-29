@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   DETECTION_MIN,
+  OTHER_BELOW,
   PERCENT_ANCHORS,
   PROFILE_FROM,
   SIDE_MIN,
@@ -116,7 +117,26 @@ test('Karakter yang tidak kebagian wajah: sebabnya wajah tidak terukur yang ada,
   assert.deepEqual(scoreRegion(faces, ['a', 'b'], { a: null, b: null })[1], { assetId: 'b', status: 'tidak-terukur', reason: 'menyamping' });
 });
 
-test('lembar storyboard: nilai per frame, ringkasan memakai frame terlemah tiap Karakter', () => {
+test('wajah orang lain (foto di layar, figuran) tidak dihitung sebagai Karakter yang tidak mirip', () => {
+  assert.equal(OTHER_BELOW, 0.15);
+  const refs = { yusuf: null, siswandi: null };
+  // Close-up foto di monitor: satu-satunya wajah bukan Karakter panel itu (data Ay: skor 0,05 ke Yusuf).
+  assert.deepEqual(scoreRegion([face({ yusuf: 0.0505 })], ['yusuf'], refs), [{ assetId: 'yusuf', status: 'tidak-terukur', reason: 'wajah-lain' }]);
+  // Yusuf terukur, wajah kedua adalah foto di monitor: Siswandi tidak terukur, bukan "tidak mirip -0,03".
+  assert.deepEqual(scoreRegion([face({ yusuf: 0.5287, siswandi: 0.34 }), face({ yusuf: 0.08, siswandi: -0.0318 })], ['yusuf', 'siswandi'], refs), [
+    { assetId: 'yusuf', status: 'mirip', score: 0.5287, percent: 79 },
+    { assetId: 'siswandi', status: 'tidak-terukur', reason: 'wajah-lain' },
+  ]);
+  // Satu wajah orang lain, dua Karakter: keduanya "wajah lain", bukan "lebih cocok dengan Karakter lain".
+  assert.deepEqual(scoreRegion([face({ yusuf: 0.02, siswandi: -0.05 })], ['siswandi', 'yusuf'], refs).map((item) => item.reason), ['wajah-lain', 'wajah-lain']);
+  // Tepat di batas tetap dinilai: Karakter yang bergeser di data uji paling rendah 0,21.
+  assert.equal(scoreRegion([face({ yusuf: 0.15 })], ['yusuf'], refs)[0].status, 'tidak-mirip');
+  assert.equal(scoreRegion([face({ yusuf: 0.1499 })], ['yusuf'], refs)[0].reason, 'wajah-lain');
+  // Ada wajah tidak terukur yang mungkin miliknya: sebab itu yang disebut, seperti sebelumnya.
+  assert.equal(scoreRegion([face({ siswandi: -0.24 }), face({ siswandi: 0.4 }, { facing: 0.67 })], ['siswandi'], refs)[0].reason, 'menyamping');
+});
+
+test('lembar storyboard: nilai per frame; ringkasan berisi terlemah, terbaik, dan jumlah frame terukur', () => {
   const targets = { characterIds: ['a', 'b'], frames: [
     { frame: 1, panelId: 'pn_1', characterIds: ['a'] },
     { frame: 2, panelId: 'pn_2', characterIds: [] },
@@ -132,8 +152,34 @@ test('lembar storyboard: nilai per frame, ringkasan memakai frame terlemah tiap 
     { assetId: 'b', status: 'tidak-terukur', reason: 'tanpa-pasangan' },
   ]);
   assert.deepEqual(record.characters, [
-    { assetId: 'a', status: 'ragu', score: 0.38, percent: 54, frame: 3 },
-    { assetId: 'b', status: 'tidak-terukur', reason: 'tanpa-pasangan', frame: 3 },
+    { assetId: 'a', status: 'ragu', score: 0.38, percent: 54, frame: 3, best: { score: 0.7, percent: 96, frame: 1 }, measured: 2, expected: 2 },
+    { assetId: 'b', status: 'tidak-terukur', reason: 'tanpa-pasangan', measured: 0, expected: 1 },
+  ]);
+});
+
+test('ringkasan lembar: frame tidak terukur tidak menurunkan label, dan sebab yang berbeda per frame disebut begitu', () => {
+  // Bentuk data Ay (img_f756fb01dddc): Siswandi 0,82 di frame 6, wajah kecil di frame 1, foto orang lain di frame 3.
+  const targets = { characterIds: ['s', 'y'], frames: [
+    { frame: 1, panelId: 'pn_1', characterIds: ['s', 'y'] },
+    { frame: 2, panelId: 'pn_2', characterIds: ['y'] },
+    { frame: 3, panelId: 'pn_3', characterIds: ['y', 's'] },
+    { frame: 6, panelId: 'pn_6', characterIds: ['s'] },
+  ] };
+  const faces = [
+    face({ s: -0.03, y: -0.02 }, { frame: 1, side: 39 }),
+    face({ s: 0.03, y: 0.0505 }, { frame: 2 }),
+    face({ s: 0.34, y: 0.5287 }, { frame: 3 }),
+    face({ s: -0.0318, y: 0.08 }, { frame: 3 }),
+    face({ s: 0.8151, y: 0.19 }, { frame: 6 }),
+  ];
+  assert.deepEqual(scoreImage({ faces, references: { s: null, y: null } }, targets).characters, [
+    { assetId: 's', status: 'mirip', score: 0.8151, percent: 99, frame: 6, best: { score: 0.8151, percent: 99, frame: 6 }, measured: 1, expected: 3 },
+    { assetId: 'y', status: 'mirip', score: 0.5287, percent: 79, frame: 3, best: { score: 0.5287, percent: 79, frame: 3 }, measured: 1, expected: 3 },
+  ]);
+  // Tidak terukur di semua frame dengan sebab berbeda: "beragam", rinciannya di per frame.
+  const onlyYusuf = { characterIds: ['y'], frames: targets.frames.slice(0, 2).map((item) => ({ ...item, characterIds: ['y'] })) };
+  assert.deepEqual(scoreImage({ faces: faces.slice(0, 2), references: { y: null } }, onlyYusuf).characters, [
+    { assetId: 'y', status: 'tidak-terukur', reason: 'beragam', measured: 0, expected: 2 },
   ]);
 });
 
@@ -194,6 +240,15 @@ test('baris hasil: label teks, persen berkata "kira-kira", skor mentah, dan seba
   assert.deepEqual(similarityRow({ assetId: 'as_vinka', status: 'mirip', score: 0.6234, percent: 90 }, project.assets), {
     key: 'as_vinka', name: 'Vinka', status: 'mirip', label: 'Mirip', value: 'kira-kira 90%', detail: 'skor 0,62',
   });
+  // Ringkasan lembar: terlemah dan terbaik dengan frame-nya, dan berapa frame yang terukur.
+  const sheet = similarityRow({ assetId: 'as_vinka', status: 'tidak-mirip', score: 0.2301, percent: 28, frame: 4, best: { score: 0.8151, percent: 99, frame: 6 }, measured: 3, expected: 5 }, project.assets);
+  assert.deepEqual([sheet.label, sheet.value, sheet.detail], ['Tidak mirip', 'terlemah kira-kira 28%, terbaik kira-kira 99%', 'skor 0,23 di frame 4 dan 0,82 di frame 6. Terukur di 3 dari 5 frame.']);
+  const single = similarityRow({ assetId: 'as_vinka', status: 'mirip', score: 0.8151, percent: 99, frame: 6, best: { score: 0.8151, percent: 99, frame: 6 }, measured: 1, expected: 3 }, project.assets);
+  assert.deepEqual([single.value, single.detail], ['kira-kira 99%', 'skor 0,82 di frame 6. Terukur di 1 dari 3 frame.']);
+  const never = similarityRow({ assetId: 'as_yusuf', status: 'tidak-terukur', reason: 'beragam', measured: 0, expected: 2 }, project.assets);
+  assert.deepEqual([never.value, never.detail], [null, 'sebabnya berbeda per frame. Tidak terukur di 2 dari 2 frame.']);
+  assert.equal(similarityRow({ assetId: 'as_yusuf', status: 'tidak-terukur', reason: 'wajah-lain' }, project.assets).detail, 'wajah yang ada jauh berbeda dari detail wajahnya, kemungkinan wajah orang lain');
+  // Rekaman aturan lama (belum diukur ulang) tetap terbaca.
   assert.equal(similarityRow({ assetId: 'as_vinka', status: 'ragu', score: 0.38, percent: 54, frame: 3 }, project.assets).detail, 'skor 0,38, terendah di frame 3');
   const unmeasured = similarityRow({ assetId: 'as_yusuf', status: 'tidak-terukur', reason: 'wajah-kecil' }, project.assets);
   assert.deepEqual([unmeasured.label, unmeasured.value, unmeasured.detail], ['Tidak terukur', null, 'wajahnya lebih kecil dari 40 piksel']);

@@ -424,7 +424,7 @@ export function GalleryView() {
                     Hanya gambar aktif tiap panel
                   </label>
                   <button type="button" class="button" onClick=${() => attempt(measureMissingSimilarity)}>
-                    Ukur kemiripan wajah yang belum diukur
+                    Ukur wajah yang belum diukur
                   </button>
                 `
               : null}

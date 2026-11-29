@@ -4,16 +4,7 @@ import { html } from '/vendor/preact-htm.js';
 import { attempt, measureSimilarity, useStore } from './store.js';
 import { SIMILARITY_NOTE, similarityCharacterIds, similarityFailure, similarityRow } from './kemiripan.js';
 
-// Ringkasan lembar memakai frame terlemah di antara yang terukur. Frame yang tidak terukur ikut disebut, supaya
-// "Mirip" di ringkasan tidak terbaca sebagai "semua frame sudah dicek".
-function unmeasuredFrames(item, frames) {
-  if (!frames || item.status === 'tidak-terukur') return '';
-  const own = frames.flatMap((frame) => frame.characters.filter((entry) => entry.assetId === item.assetId));
-  const missing = own.filter((entry) => entry.status === 'tidak-terukur').length;
-  return missing ? `. Tidak terukur di ${missing} dari ${own.length} frame.` : '';
-}
-
-function Rows({ items, assets, frames }) {
+function Rows({ items, assets }) {
   return html`
     <ul class="kemiripan-daftar">
       ${items.map((item) => {
@@ -22,7 +13,7 @@ function Rows({ items, assets, frames }) {
           <li key=${row.key} data-status=${row.status}>
             <span class="kemiripan-nama">${row.name}</span>
             <span class="kemiripan-nilai numeric"><strong>${row.label}</strong>${row.value ? `, ${row.value}` : ''}</span>
-            <span class="meta numeric">${row.detail}${unmeasuredFrames(item, frames)}</span>
+            <span class="meta numeric">${row.detail}</span>
           </li>
         `;
       })}
@@ -43,7 +34,7 @@ export function Similarity({ panel, image }) {
   return html`
     <section class="kemiripan" aria-label="Kemiripan wajah dengan detail wajah Karakter" data-testid="kemiripan">
       <h3 class="label-caps">Kemiripan wajah</h3>
-      ${done ? html`<${Rows} items=${record.characters} assets=${project.assets} frames=${record.frames} />` : null}
+      ${done ? html`<${Rows} items=${record.characters} assets=${project.assets} />` : null}
       ${hasPercent ? html`<p class="meta">${SIMILARITY_NOTE}</p>` : null}
       ${done && record.frames
         ? html`<details class="prompt-details">
@@ -58,9 +49,14 @@ export function Similarity({ panel, image }) {
             </ul>
           </details>`
         : null}
-      ${record?.status === 'failed' && !running ? html`<p class="message message-error" role="alert">${similarityFailure(record)}</p>` : null}
+      ${record?.status === 'failed' && !running ? html`<p class="message message-error" role="status">${similarityFailure(record)}</p>` : null}
       ${!record && !running ? html`<p class="meta">Belum diukur.</p>` : null}
-      ${running ? html`<p class="meta" role="status">Mengukur kemiripan wajah…</p>` : null}
+      ${running
+        ? html`<div class="run" role="status">
+            <p class="run-title">Mengukur kemiripan wajah…</p>
+            <div class="progress-line" aria-hidden="true"></div>
+          </div>`
+        : null}
       <div class="button-row">
         <button type="button" class=${done ? 'button button-quiet' : 'button'} disabled=${running} onClick=${() => attempt(() => measureSimilarity(panel.id, image.id))}>
           ${record ? 'Ukur ulang' : 'Ukur kemiripan wajah'}

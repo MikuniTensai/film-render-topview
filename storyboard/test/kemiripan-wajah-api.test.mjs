@@ -132,7 +132,7 @@ test('Topview: gambar tersimpan dulu, lalu diukur di latar dan hasilnya datang l
   assert.deepEqual(similarity, {
     status: 'done',
     model: 'yunet-2026may+sface-2021dec',
-    scoring: 1,
+    scoring: 2,
     ms: 7,
     faces: 1,
     characters: [{ assetId: vinka.id, status: 'mirip', score: 0.62, percent: 90 }],
@@ -169,7 +169,7 @@ test('gagal ukur tidak menggagalkan generate: gambar tetap ada, sebabnya tercata
   assert.equal(failed.images.length, 1);
   assert.equal(failed.activeImageId, failed.images[0].id);
   const { measuredAt, ...similarity } = failed.images[0].similarity;
-  assert.deepEqual(similarity, { status: 'failed', model: 'yunet-2026may+sface-2021dec', scoring: 1, error: 'Model wajah face_recognition_sface_2021dec.onnx tidak ada di C:\\models.' });
+  assert.deepEqual(similarity, { status: 'failed', model: 'yunet-2026may+sface-2021dec', scoring: 2, error: 'Model wajah face_recognition_sface_2021dec.onnx tidak ada di C:\\models.' });
   const logged = (await api('GET', inProject('/log'))).data.filter((entry) => /cek kemiripan wajah .+ gagal/.test(entry.message));
   assert.equal(logged.at(-1).level, 'warn');
 
@@ -207,12 +207,12 @@ test('ukur yang belum diukur: gambar gagal dan hasil aturan lama masuk antrean, 
   const first = await panelOf(panels[0]);
   const second = await panelOf(panels[1]);
   // Gambar pertama seolah diukur dengan aturan nilai lama, gambar kedua seolah gagal diukur.
-  store.setImageSimilarity(first.id, first.images[0].id, { ...first.images[0].similarity, scoring: 0 });
-  store.setImageSimilarity(second.id, second.images[0].id, { status: 'failed', model: 'yunet-2026may+sface-2021dec', scoring: 1, error: 'x' });
+  store.setImageSimilarity(first.id, first.images[0].id, { ...first.images[0].similarity, scoring: 1 });
+  store.setImageSimilarity(second.id, second.images[0].id, { status: 'failed', model: 'yunet-2026may+sface-2021dec', scoring: 2, error: 'x' });
   measurer = async (job) => oneFace(job, 0.2);
   const before = jobs.length;
   assert.deepEqual((await api('POST', inProject('/similarity'))).data, { queued: 2 });
-  await waitFor(project, (data) => data.scenes.flatMap((scene) => scene.panels).flatMap((panel) => panel.images).every((image) => !image.similarity || (image.similarity.status === 'done' && image.similarity.scoring === 1)), 'semua terukur');
+  await waitFor(project, (data) => data.scenes.flatMap((scene) => scene.panels).flatMap((panel) => panel.images).every((image) => !image.similarity || (image.similarity.status === 'done' && image.similarity.scoring === 2)), 'semua terukur');
   assert.equal(jobs.length, before + 2);
   assert.deepEqual((await panelOf(panels[0])).images[0].similarity.characters, [{ assetId: vinka.id, status: 'tidak-mirip', score: 0.2, percent: 22 }]);
   assert.deepEqual((await api('POST', inProject('/similarity'))).data, { queued: 0 });
@@ -244,7 +244,9 @@ test('lembar storyboard diukur per frame; potongannya diukur sendiri dan tidak m
 
   const sheet = (await waitFor(() => panelOf(parent), measured, 'lembar terukur')).images[0];
   assert.deepEqual(sheet.similarity.frames, [{ frame: 1, panelId: subs[0], characters: [{ assetId: vinka.id, status: 'mirip', score: 0.7, percent: 96 }] }]);
-  assert.deepEqual(sheet.similarity.characters, [{ assetId: vinka.id, status: 'mirip', score: 0.7, percent: 96, frame: 1 }]);
+  assert.deepEqual(sheet.similarity.characters, [
+    { assetId: vinka.id, status: 'mirip', score: 0.7, percent: 96, frame: 1, best: { score: 0.7, percent: 96, frame: 1 }, measured: 1, expected: 1 },
+  ]);
   const crop = (await waitFor(() => panelOf(subs[0]), measured, 'potongan terukur')).images[0];
   assert.equal(crop.cropOf.imageId, 'img_0000005e1a8a');
   assert.equal(crop.similarity.frames, undefined);
