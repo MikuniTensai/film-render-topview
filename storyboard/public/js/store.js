@@ -52,6 +52,8 @@ const state = {
   musicModels: { status: 'idle', list: [], error: null },
   // GET /music/lyrics/compiled terakhir: teks yang akan dikirim ke model musik dan hitungannya.
   compiled: { status: 'idle', data: null, error: null },
+  // Id gambar yang sedang atau menunggu diukur kemiripan wajahnya (event `similarity`, kontrak-kemiripan-wajah.md).
+  similarityRunning: [],
 };
 
 const listeners = new Set();
@@ -378,6 +380,7 @@ export async function openProject(projectId) {
     music: { status: 'idle', data: null, songDurationSec: null, error: null },
     musicModels: { status: 'idle', list: [], error: null },
     compiled: { status: 'idle', data: null, error: null },
+    similarityRunning: [],
   });
   // Menyambung ke penulisan Claude yang masih berjalan setelah halaman dimuat ulang (activeJob).
   checkClaude();
@@ -581,6 +584,19 @@ export async function setActiveImage(panelId, imageId) {
 export const deleteImage = (panelId, imageId) => api.delete(`${base()}/panels/${panelId}/images/${imageId}`);
 export const copySheetImage = (panelId, imageId) => api.post(`${base()}/panels/${panelId}/images/${imageId}/sheet-copies`);
 export const cropSheetImage = (panelId, imageId) => api.post(`${base()}/panels/${panelId}/images/${imageId}/crops`);
+
+// Cek kemiripan wajah (docs/kontrak-kemiripan-wajah.md bagian 7): hasilnya datang lewat event `panel`, tanpa kredit.
+export const measureSimilarity = (panelId, imageId) => api.post(`${base()}/panels/${panelId}/images/${imageId}/similarity`);
+
+export async function measureMissingSimilarity() {
+  const { queued } = await api.post(`${base()}/similarity`);
+  notify(
+    'info',
+    queued
+      ? `${queued} gambar masuk antrean ukur kemiripan wajah. Hasilnya muncul di tiap gambar begitu selesai, tanpa kredit.`
+      : 'Tidak ada gambar yang perlu diukur: semua gambar yang memakai Karakter berdetail wajah sudah punya hasil.',
+  );
+}
 
 /** Lembar induk disusun ulang dari gambar aktif sub adegannya, tanpa generate (kontrak-sub-adegan.md bagian 10). */
 export async function composeSubSheet(panelId) {
@@ -1468,6 +1484,9 @@ export function connectEvents() {
     found.panel.activeImageId = data.activeImageId;
     found.panel.variants = data.variants;
     changed();
+  });
+  on('similarity', (data) => {
+    if (isOpen(data.projectId)) setState({ similarityRunning: data.imageIds });
   });
   on('settings', (data) => {
     if (!isOpen(data.projectId)) return;

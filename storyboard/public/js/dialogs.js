@@ -32,6 +32,7 @@ import { ClaudeWriteDialog } from './claude-view.js';
 import { VideoGenerateDialog } from './video-view.js';
 import { AddAssetDialog, AssetGalleryDialog, FaceCropDialog, GenerateAssets, MakeAssetDialog, PickAssetsDialog, makeAsset } from './aset-view.js';
 import { CostFact, CreditNotice } from './biaya-view.js';
+import { Similarity } from './kemiripan-view.js';
 import { OutfitGalleryDialog, RedesignDialog } from './busana-view.js';
 import { MarkCompareDialog } from './tandai-view.js';
 import { ArrangeDialog } from './scene-lagu-view.js';
@@ -442,6 +443,7 @@ function ImageDialog({ panelId, imageId }) {
                 </div>`
               : null}
           </dl>
+          <${Similarity} panel=${panel} image=${image} />
           ${image.prompt
             ? html`<details class="prompt-details">
                 <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>

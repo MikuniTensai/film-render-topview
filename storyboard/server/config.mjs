@@ -15,6 +15,12 @@ export const REFERENCE_LIMITS_FILE = path.join(DATA_DIR, 'reference-limits.json'
 // Profil Claude Code terpilih untuk seluruh aplikasi (server/claude-profile.mjs).
 export const CLAUDE_PROFILE_FILE = path.join(DATA_DIR, 'claude-profile.json');
 
+// Bobot model cek kemiripan wajah (server/face-models.mjs). Tidak ikut git: diunduh `npm run model:wajah`, dan ikut
+// paket NiteMovie lewat scripts/siapkan-tauri.mjs.
+export const FACE_MODELS_DIR = process.env.STORYBOARD_FACE_MODELS_DIR
+  ? path.resolve(process.env.STORYBOARD_FACE_MODELS_DIR)
+  : path.join(ROOT, 'models');
+
 // Satu folder per proyek: data/projects/<id>/{project.json, images/, trash/}.
 export const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 // Proyek yang dihapus dipindah ke sini, tidak dimusnahkan.

@@ -6,6 +6,7 @@ import {
   cropSheetImage,
   findPanel,
   imageUrl,
+  measureMissingSimilarity,
   openAsset,
   openDialog,
   projectAssets,
@@ -19,6 +20,7 @@ import { Icon } from './icons.js';
 import { Frame, JobError, Rail, RailButton, activeImage, isBusy, sheetCaption } from './komponen.js';
 import { askDeleteImage } from './dialogs.js';
 import { barsCaption, barsProblem } from './versi.js';
+import { Similarity } from './kemiripan-view.js';
 import { makeAsset, makeFace } from './aset-view.js';
 import { LogMini } from './log-view.js';
 import { defaultPanelId, stepPanel, stripSlots } from './strip.js';
@@ -198,6 +200,7 @@ function ImageIsland({ panel, image }) {
                   `
                 : null}
             </dl>
+            <${Similarity} panel=${panel} image=${image} />
             ${image.prompt
               ? html`<details class="prompt-details">
                   <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
@@ -420,6 +423,9 @@ export function GalleryView() {
                     />
                     Hanya gambar aktif tiap panel
                   </label>
+                  <button type="button" class="button" onClick=${() => attempt(measureMissingSimilarity)}>
+                    Ukur kemiripan wajah yang belum diukur
+                  </button>
                 `
               : null}
             <p class="meta numeric viewer-count">

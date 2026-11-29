@@ -39,6 +39,7 @@ import { Frame, JobError, LockedModel, ModelPicker, Rail, RailButton, ScenePicke
 import { Icon } from './icons.js';
 import { askDeleteImage } from './dialogs.js';
 import { barsCaption, barsProblem } from './versi.js';
+import { Similarity } from './kemiripan-view.js';
 import { VariantPicker } from './varian-view.js';
 import { Estimate } from './settings-view.js';
 import { LogMini } from './log-view.js';
@@ -374,6 +375,7 @@ function PanelViewer({ scene, panel, ratio }) {
               <span>${formatTime(image.createdAt)}</span>
             </p>
             ${barsProblem(image) ? html`<p class="meta" data-testid="bar-note">${barsProblem(image)}</p>` : null}
+            <${Similarity} panel=${panel} image=${image} />
           `
         : null}
       ${latestSheet && latestSheet !== image

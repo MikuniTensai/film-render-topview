@@ -15,6 +15,9 @@ import path from 'node:path';
 const missing = path.join(os.tmpdir(), 'storyboard-tes-tanpa-cli-asli');
 process.env.STORYBOARD_CLAUDE_BIN ||= path.join(missing, 'claude.exe');
 process.env.STORYBOARD_CODEX_BIN ||= path.join(missing, 'codex.exe');
+// 3. Cek kemiripan wajah otomatis mati di tes, supaya rekaman gambar tes lain tidak bertambah isian `similarity` dan
+//    model ONNX tidak ikut jalan. Tes kemiripan menyalakannya sendiri dengan mesin ukur tiruan.
+process.env.STORYBOARD_FACE_CHECK ||= 'off';
 
 if (process.platform === 'win32') {
   const childProcess = createRequire(import.meta.url)('node:child_process');

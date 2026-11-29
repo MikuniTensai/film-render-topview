@@ -12,6 +12,14 @@ npm start
 
 Buka http://localhost:4317. Server hanya menerima sambungan dari komputer ini.
 
+Cek kemiripan wajah (gambar panel terhadap detail wajah Karakter, `docs/kontrak-kemiripan-wajah.md`) butuh bobot model yang tidak ikut git. Unduh sekali, 39 MB dari repo resmi OpenCV Zoo dengan sha256 dicek:
+
+```
+npm run model:wajah
+```
+
+Tanpa bobot itu aplikasi tetap jalan; gambar yang seharusnya diukur diberi catatan "cek kemiripan wajah gagal" beserta sebabnya, dan bisa diukur ulang sesudah bobotnya ada. `npm run tauri:build` mengunduh dan memaketkannya sendiri.
+
 ## Aplikasi desktop NiteMovie (Tauri)
 
 Keputusan Ay no. 23: NiteMovie dibungkus Tauri (Rust). Server Node dan tampilan `public/` tidak berubah; Tauri hanya membuka jendela dan menjalankan server sebagai proses anak. Versi Electron di bawah tetap ada sebagai cadangan sampai Ay menyetujui versi Tauri.
@@ -144,6 +152,8 @@ Semua ada di `storyboard/data/` (tidak ikut git):
 | `auth.json` | Pendaftaran klien dan token OAuth Topview. Rahasia. |
 | `log.jsonl` | Arsip log semua proyek |
 | `claude-profile.json` | Profil Claude Code yang dipilih di Pengaturan, berlaku untuk semua proyek. Tidak ada berarti ikut lingkungan aplikasi |
+
+Di luar `data/`: `storyboard/models/` berisi bobot model cek kemiripan wajah (tidak ikut git, `npm run model:wajah`).
 
 Data versi pertama (satu proyek langsung di `data/`) dipindahkan otomatis ke `projects/<id>/` saat server mulai.
 

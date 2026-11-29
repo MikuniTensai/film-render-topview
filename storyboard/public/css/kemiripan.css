@@ -1,0 +1,76 @@
+/* Kemiripan wajah satu gambar (docs/kontrak-kemiripan-wajah.md bagian 8): tab Scene, pulau gambar Galeri, dialog Gambar.
+   Label selalu teks ("Mirip", "Ragu", "Tidak mirip", "Tidak terukur") dan tidak diberi warna status (putusan Uci,
+   29 Nov 2026): palet hanya punya kuning yang berarti "aktif" dan merah yang berarti galat atau hapus, dan persennya
+   belum dikalibrasi, jadi merah atau kuning di sini akan terbaca sebagai vonis. Tiga label terukur tebal dengan teks
+   utama; "Tidak terukur" bukan nilai, jadi tidak tebal dan memakai teks sekunder. */
+
+.kemiripan {
+  container-type: inline-size;
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+/* Anak grid bawaannya selebar kata terpanjang: tanpa ini path berkas di pesan gagal mendorong halaman melebar di HP. */
+.kemiripan > * {
+  min-width: 0;
+}
+
+.kemiripan .message {
+  overflow-wrap: anywhere;
+}
+
+.kemiripan-daftar {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Sempit: nama, nilai, dan rincian bertumpuk. Dari 30rem: nama di kiri, nilai dan rincian di kanan. */
+.kemiripan-daftar li {
+  display: grid;
+  gap: 0 var(--space-3);
+  font-size: var(--text-md);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.kemiripan-nama {
+  color: var(--color-text-secondary);
+}
+
+.kemiripan-daftar li[data-status="tidak-terukur"] strong {
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+
+@container (min-width: 30rem) {
+  .kemiripan-daftar li {
+    grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  }
+  /* Nama yang turun baris tidak boleh merenggangkan nilai dari rinciannya. */
+  .kemiripan-nama {
+    grid-row: span 2;
+  }
+  .kemiripan-daftar .meta {
+    grid-column: 2;
+  }
+}
+
+/* Per frame lembar: nomor frame bergaya penomoran frame (slate), lalu baris Karakter frame itu. */
+.kemiripan-frame {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kemiripan-frame > li {
+  display: grid;
+  gap: var(--space-1);
+}

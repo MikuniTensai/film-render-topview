@@ -5,3 +5,5 @@ data/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/aplikasi-node/
+# Bobot model cek kemiripan wajah (39 MB), diunduh `npm run model:wajah` dengan sha256 dicek.
+models/

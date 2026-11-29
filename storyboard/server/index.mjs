@@ -15,6 +15,7 @@ import { resumeMusicJobs } from './music-topview.mjs';
 import { handleMarkApi, markFile } from './mark-routes.mjs';
 import { handleSceneSongApi } from './scene-lagu-routes.mjs';
 import { handleCanvasApi } from './canvas-routes.mjs';
+import * as faceSimilarity from './face-similarity.mjs';
 
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
 const ALLOWED_ORIGINS = new Set([ORIGIN, `http://127.0.0.1:${PORT}`]);
@@ -229,6 +230,10 @@ async function handleProjectApi({ method, parts, body, url, ok }, projectId) {
     if (parts[2] === 'images' && parts[3] && parts[4] === 'frames' && parts[5] && parts.length === 6 && method === 'POST') {
       return ok(await store.pickSheetFrame(projectId, panelId, parts[3], parts[5]));
     }
+    // Cek kemiripan wajah satu gambar, diulang atas permintaan (kontrak-kemiripan-wajah.md bagian 7). Tanpa kredit.
+    if (parts[2] === 'images' && parts[3] && parts[4] === 'similarity' && parts.length === 5 && method === 'POST') {
+      return ok(faceSimilarity.measureImage(projectId, panelId, parts[3]));
+    }
     if (parts[2] === 'images' && parts[3] && parts.length === 4 && method === 'DELETE') {
       await store.deleteImage(projectId, panelId, parts[3]);
       return ok();
@@ -246,6 +251,8 @@ async function handleProjectApi({ method, parts, body, url, ok }, projectId) {
   // --- generate ---
   if (route === 'POST /generate/preview') return ok(await generate.previewGeneration(projectId, body.panelIds, body));
   if (route === 'POST /generate') return ok(await generate.enqueueGeneration(projectId, body.panelIds, body));
+  // Semua gambar proyek yang belum punya hasil ukur kemiripan wajah yang berlaku. Tanpa kredit.
+  if (route === 'POST /similarity') return ok(faceSimilarity.measureMissing(projectId));
 
   // --- canvas dan model proyek ini ---
   if (route === 'POST /canvases') {
@@ -439,6 +446,7 @@ store.loadProjects();
 generate.resumeRunningJobs();
 resumeRunningClips();
 resumeMusicJobs();
+faceSimilarity.startFaceCheck();
 
 const server = http.createServer(handleRequest);
 server.on('error', (err) => {
@@ -469,6 +477,7 @@ export async function stop() {
     item.closeAllConnections();
   }
   await topview.disconnectClient();
+  await faceSimilarity.stopFaceCheck();
   await store.flushWrites();
 }
 

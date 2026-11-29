@@ -8,6 +8,7 @@
     "start": "node server/index.mjs",
     "test": "node --import ./test/spawn-windows.mjs --test test/",
     "desktop": "electron desktop/main.mjs",
+    "model:wajah": "node scripts/unduh-model-wajah.mjs",
     "tauri:siapkan": "node scripts/siapkan-tauri.mjs",
     "tauri:build": "tauri build"
   },
@@ -17,7 +18,9 @@
   "dependencies": {
     "@fontsource/lato": "^5.3.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "htm": "^3.1.1"
+    "htm": "^3.1.1",
+    "jpeg-js": "0.4.4",
+    "onnxruntime-web": "1.31.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.4",

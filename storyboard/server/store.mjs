@@ -1045,7 +1045,8 @@ export async function cropSheetImage(projectId, panelId, imageId, { replaceCrops
       await trashPanelImages(project, [saved]);
       continue;
     }
-    const { storyboard, copyOf, variantOf, ...rest } = image;
+    // `similarity` lembar tidak ikut: potongan diukur sendiri terhadap Karakter sub-nya.
+    const { storyboard, copyOf, variantOf, similarity, ...rest } = image;
     target.images.push({
       ...rest,
       id,
@@ -1502,6 +1503,19 @@ export function setPanelImageNode(panelId, imageId, { canvasId, nodeId }) {
   if (!image) throw new NotFoundError('Gambar');
   Object.assign(image, { canvasId, nodeId });
   save(project);
+  emitPanel(project, panel);
+}
+
+/**
+ * Hasil cek kemiripan wajah satu gambar (kontrak-kemiripan-wajah.md bagian 6). Isian opsional di rekaman gambar; skema
+ * proyek tidak naik versi. `updatedAt` proyek tidak diubah: ini hasil hitung, bukan suntingan Ay.
+ */
+export function setImageSimilarity(panelId, imageId, similarity) {
+  const { project, panel } = locatePanel(panelId);
+  const image = panel.images.find((item) => item.id === imageId);
+  if (!image) throw new NotFoundError('Gambar');
+  image.similarity = similarity;
+  persist(project);
   emitPanel(project, panel);
 }
 

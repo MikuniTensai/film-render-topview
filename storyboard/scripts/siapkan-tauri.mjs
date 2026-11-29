@@ -4,9 +4,10 @@
 // Dijalankan otomatis oleh `npm run tauri:build`; jalankan manual sebelum `cargo build`.
 import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchFaceModels } from './unduh-model-wajah.mjs';
 
 // Node LTS (Krypton) rilis 10 Nov 2026, rilis keamanan. sha256 dari
 // https://nodejs.org/dist/v24.22.3/SHASUMS256.txt baris node-v24.22.3-linux-x64.tar.xz dan node-v24.22.3-win-x64.zip.
@@ -53,6 +54,16 @@ const npmArgs = ['ci', '--omit=dev', '--ignore-scripts', '--no-bin-links', '--no
 // npm di Windows adalah npm.cmd, yang hanya bisa dijalankan lewat shell; argumennya tetap tanpa spasi.
 if (WINDOWS) execSync(`npm ${npmArgs.join(' ')}`, { cwd: dest, stdio: 'inherit' });
 else execFileSync('npm', npmArgs, { cwd: dest, stdio: 'inherit' });
+
+// onnxruntime-web membawa 145 MB varian browser (WebGPU, WebGL, JSEP). Server hanya memuat entri Node dan satu wasm
+// (server/face-engine.mjs), jadi sisanya tidak ikut paket.
+const ORT_KEEP = ['ort.node.min.mjs', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'];
+const ortDist = path.join(dest, 'node_modules', 'onnxruntime-web', 'dist');
+for (const name of ORT_KEEP) if (!existsSync(path.join(ortDist, name))) throw new Error(`onnxruntime-web tidak punya dist/${name}; cek versinya.`);
+for (const name of readdirSync(ortDist)) if (!ORT_KEEP.includes(name)) rmSync(path.join(ortDist, name), { recursive: true });
+
+// Bobot model cek kemiripan wajah: diunduh sekali ke storyboard/models (sha256 dicek), lalu disalin ke paket.
+cpSync(await fetchFaceModels(), path.join(dest, 'models'), { recursive: true });
 
 // Hanya node (Windows: node.exe) dan LICENSE; npm, corepack, dan header tidak dipakai server.
 // Letaknya harus sama dengan node_bin() di src-tauri/src/main.rs.
