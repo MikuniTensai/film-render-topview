@@ -130,8 +130,9 @@ lain dari itu tidak ada (`outfitSource`: `token`, `main`, `null`).
 - Ada setelan: gambar aktif setelan **menggantikan** gambar utama aset sebagai acuan (BQ3). Detail wajah tetap ikut dan
   dipangkas `shareFaces` seperti sekarang. Tidak ada setelan: perilaku v7, rencana sama persis (dibuktikan
   `test/busana-snapshot.test.mjs` terhadap snapshot yang dibuat kode v7).
-- Codex: lampiran `--image` = gambar setelan; teks lampiran `<<@image1>>: main character reference "Afris", wardrobe
-  "Glam hitam".` Tidak butuh canvas.
+- Codex: lampiran `--image` = gambar setelan; teks lampiran `<<@image1>> is Afris: main character reference, wardrobe
+  "Glam hitam".` (sebelum 27 Nov 2026: `<<@image1>>: main character reference "Afris", wardrobe "Glam hitam".`; lihat
+  kontrak-aset.md 10.7). Tidak butuh canvas.
 - Topview: acuan = kartu setelan di canvas (`outfit.topview[canvasId]`), detail wajah = media node aset
   (`asset.topview[canvasId].faceNodes`).
 - Status acuan (Topview), menahan generate dengan pesan `Setelan "<setelan>" milik <nama> …`:
@@ -223,7 +224,8 @@ from the identity and face references. Take clothing only from the wardrobe refe
 
 ### 6.4 Antrean
 
-- Satu antrean Codex untuk panel dan setelan, semua proyek, urut masuk; satu proses sekaligus. `CODEX_TIMEOUT_MS` sama.
+- Satu antrean Codex untuk panel dan setelan, semua proyek, urut masuk; satu proses sekaligus. `CODEX_TIMEOUT_MS` sama,
+  termasuk aturan gambar yang sudah jadi saat batas waktu habis (kontrak-tandai.md bagian 5).
 - Satu job aktif per setelan. Batal: antre dibuang, berjalan dihentikan (proses Codex dimatikan), job `failed`
   dibersihkan; tanpa job 400.
 - Aplikasi ditutup saat job berjalan: saat server mulai, job ditandai `failed` dengan `errorCode: "interrupted"`.

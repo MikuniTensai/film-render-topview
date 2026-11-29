@@ -12,6 +12,12 @@
 
 ## Perubahan
 
+### 2026-11-27, lembar storyboard per scene (Tia)
+
+1. **Panel punya `storyboardSheet`** (opsional, bagian 10.1). `PATCH panels/<pid>` menerima `{ storyboardSheet: true | false }`.
+2. **Rencana generate bertambah `storyboard`** untuk panel yang dicentang (bagian 10.2); panel lain tidak berubah.
+3. **Job dan gambar panel bertambah `storyboard`** (bagian 10.3). Lembar tidak mengganti gambar aktif yang sudah ada.
+
 ### 2026-11-25, B1 + B2 + G1 (Tia, `jalur/aset`)
 
 Untuk sesi UI A5/A6 di `aset-ui`. Yang lama tetap berlaku kecuali disebut di sini.
@@ -163,6 +169,8 @@ Event `project` (seluruh proyek) tidak dikirim untuk perubahan aset, supaya teks
 - Prompt akhir lebih dari 4000: masuk `problems` di preview dan `POST generate` menjawab 400 dengan pesan "Prompt akhir N
   karakter, batas Topview 4000. Deskripsi aset menyumbang M karakter. …". Tidak ada submit.
 - Token `<<@shortCode>>` dan acuan gambar: bagian 8.
+- Paragraf kunci wajah paling akhir untuk panel dengan Karakter acuan, setelan `faceLock` bawaan menyala:
+  `kontrak-kunci-wajah.md` (29 Nov 2026).
 
 ## 5. Claude untuk aset (A4)
 
@@ -413,3 +421,341 @@ tidak diisi.
   model tidak dikirim (contoh: Imagen 4 tanpa `resolution`).
 - Kombinasi taskType: tanpa aset visual → `text_to_image` model panel; dengan acuan siap → `image_edit` model panel bila
   ada role `reference_image`, selain itu aturan 8.1 (tawarkan kirim tanpa acuan).
+
+## 10. Lembar storyboard per scene
+
+Permintaan Ay 27 Nov 2026 (lewat Nisa). Ditulis Tia, 2026-11-27. Skema proyek tidak naik versi: semua yang baru field
+opsional, data lama tanpa field berarti tidak dicentang dan bukan lembar storyboard.
+
+### 10.1 Centang per panel
+
+- `panel.storyboardSheet: true` bila centang "Buat lembar storyboard scene ini" (di bawah pemilih Model gambar) aktif.
+  Tidak ada field = tidak dicentang. `PATCH panels/<pid>` dengan `{ storyboardSheet: true | false }`: `true` menyimpan
+  field, `false` menghapusnya; nilai selain boolean 400.
+- Bawaan tidak dicentang: generate panel tetap 1 gambar dari panel itu, rencana tidak membawa field `storyboard`.
+
+### 10.2 Rencana (`POST generate/preview` dan `POST generate`)
+
+Bila centang aktif, `planPanel` (Topview) dan `planCodexPanel` (Codex, bagian 10.6) memakai panel semu dari scene
+(`sheetOf`, yang memanggil `sheetFrames`, `sheetGrid`, `sheetPanel` di `server/plan.mjs`), lalu aturan yang sudah ada
+berlaku apa adanya: status acuan (bagian 7.4 dan 8.1), batas acuan dan bagi
+rata detail wajah (`kontrak-mention-wajah.md` 6.3), setelan (`kontrak-busana.md` bagian 4), perkiraan kredit, dan kirim
+tanpa acuan.
+
+- Frame: panel scene urut, tiap panel satu frame dari Judul panel dan Prompt visualnya. Panel dengan Prompt visual
+  kosong dilewati. Paling banyak `SHEET_FRAMES_MAX` = 9 frame; panel sesudahnya tidak ikut. Kurang dari 2 frame:
+  `problems` ("Lembar storyboard butuh paling sedikit 2 panel berisi Prompt visual…") dan `POST generate` 400.
+- Grid (Topview): 2 → 2 x 1, 3 → 3 x 1, 4 → 2 x 2, 5 dan 6 → 3 x 2, 7 sampai 9 → 3 x 3 (paling banyak 3 kolom). Sejak
+  28 Nov 2026 lembar Codex memilih grid dan kanvasnya bersama (bagian 10.9), jadi tabel ini hanya untuk Topview dan
+  untuk lembar susunan (`kontrak-sub-adegan.md` bagian 10).
+- Prompt panel semu: satu kalimat permintaan grid bernomor (N frame, kolom x baris, kiri ke kanan lalu atas ke bawah,
+  nomor kecil di pojok kiri atas tiap frame, tanpa teks lain), lalu satu baris per frame
+  `Frame <n> (<judul>): <Prompt visual>`. Sejak 28 Nov 2026 kalimat kepala menyebut bentuk frame dari rasionya
+  (bagian 10.9). Sejak 27 Nov 2026 kalimat kepala ditutup aturan identitas tanpa nama aset
+  ("Every referenced character keeps exactly the face of their reference images in every frame … Do not add extra people
+  who look like a referenced character; a person without a reference image must look clearly different …"), berlaku
+  untuk Topview dan Codex. Sebutan `@` di Prompt visual tetap token, jadi `composePrompt` memakai
+  `<<@shortCode>>` untuk sebutan pertama tiap acuan dan nama aset untuk sebutan berikutnya. Deskripsi aset dan gaya
+  visual (gaya scene atau proyek) ditulis sekali sesudahnya.
+- Aset: gabungan `assetIds` panel-panel frame, urut kemunculan, tanpa duplikat. Setelan tiap Karakter: token setelan
+  pertama di lembar, lain dari itu setelan utama.
+- Rasio: rasio model (enum `aspectRatio` task yang dipakai) yang paling dekat, dalam skala log, dengan
+  `kolom x rasio frame : baris`. Rasio frame = rasio panel ini atau rasio proyek. Contoh: 3 x 2 frame 16:9 di Seedream
+  5.5 = 21:9, di GPT Image 2 = 16:9. Bila enum tidak punya rasio yang bisa dibandingkan, aturan rasio biasa dipakai.
+- Prompt akhir lebih dari 4000 karakter: `problems` "Prompt lembar storyboard <n> karakter, batas Topview 4000…".
+- Acuan lebih dari batas model: pesan diawali "Lembar storyboard ini punya <n> acuan gambar … dari panel-panel scene".
+- Item rencana bertambah `storyboard: { panelIds, frames, columns, rows, skipped }`; `skipped` berisi
+  `{ panelId, title, reason: "empty" | "over" }` dan disebut juga di `notes`.
+- Panel bermodel Codex dengan centang aktif tidak lagi ditahan (sebelum 27 Nov sore ada `problems` "Lembar storyboard
+  baru bisa dibuat dengan model Topview…"; dihapus karena akun Topview Ay belum berlangganan, jadi Codex satu-satunya
+  jalur generate). Aturannya di bagian 10.6.
+- Panel generate tidak memakai `planSha` (berbeda dari Tandai, musik, dan Rapikan canvas): rencana dihitung ulang saat
+  `POST generate`, dan perkiraan kredit hanya disimpan bila rencananya sama dengan yang tampil di dialog (perilaku lama).
+
+### 10.3 Job dan rekaman gambar
+
+- `panel.job` bertambah `storyboard: { panelIds, frames, columns, rows }` (tanpa `skipped`). Submit, refresh, dan
+  download sama dengan generate panel biasa.
+- Gambar hasilnya masuk `panel.images` dengan field yang sama ditambah `storyboard: { panelIds, frames, columns, rows }`.
+  Gambar tidak dipotong. `assetIds` dan `outfitIds` dari panel semu.
+- Gambar aktif: lembar hanya acuan, jadi `panel.activeImageId` yang sudah ada tidak diganti (frame klip tetap). Panel
+  yang belum punya gambar aktif mendapat lembar itu sebagai gambar aktif supaya langsung terlihat. Log menyebut
+  "lembar storyboard <n> frame tersimpan … Gambar aktif panel tidak berubah."
+- Sesudah tersimpan, lembar dipasang juga di panel frame lain (bagian 10.8).
+
+### 10.4 Layar
+
+- Centang di isian panel dengan keterangan jumlah frame (hitungan klien, aturan sama dengan server) dan panel yang
+  dilewati. Tombol Generate panel berbunyi "Generate lembar storyboard" dan tetap aktif walau Prompt visual panel ini
+  kosong, karena frame diambil dari panel lain.
+- Dialog Generate: judul "Generate lembar storyboard" (satu panel), baris "Lembar storyboard dari N panel, satu gambar
+  grid C kolom x R baris" ("N sub adegan" untuk lembar dari sub, dengan kalimat potong dan gambar aktifnya,
+  `kontrak-sub-adegan.md` bagian 11), dan daftar judul panel urut frame.
+- Dialog Generate, teks acuan (laporan Ay 27 Nov 2026, berlaku untuk semua panel, bukan hanya lembar):
+  - Ringkasan dari `referenceSummary` (`public/js/aset.js`): "<n> gambar acuan dari <m> aset ikut dikirim: …" bila
+    detail wajah ikut, "<m> gambar acuan ikut dikirim: …" bila tidak.
+  - Baris batas: "Batas image_gen Codex." untuk panel Codex, "Batas <model> di Topview." untuk model Topview.
+  - Detail wajah yang tidak muat (gambar utama masih muat) adalah catatan, bukan galat: judul "Detail wajah dibagi
+    otomatis, batas <model> <max> gambar acuan.", satu baris jumlah detail wajah yang tidak dikirim dan aturan
+    giliran, lalu "Generate tetap jalan, tidak ada yang perlu diubah." Rencana Codex tidak lagi menulis catatan
+    "<n> detail wajah tidak ikut dikirim ke Codex…" di `notes`, supaya tidak dobel; dialog menghitungnya dari
+    `droppedFaces`. Gambar utama yang tidak muat tetap galat ("Acuan melebihi batas…", Generate ditolak).
+  - Tidak ada panel siap: `blockedText` menulis "Belum bisa dikirim: <penyebab>" bila hanya ada satu `problems`, dan
+    menunjuk baris bertanda "Dilewati" bila lebih dari satu. `notes` tidak pernah disebut sebagai penyebab.
+- Centang di isian panel sama untuk model Topview dan Codex.
+- "Prompt akhir" di isian panel bercentang berjudul "Prompt akhir lembar storyboard" dan berisi prompt lembar yang
+  dikirim, dengan hitungan dan pesan batas lembar (29 Nov 2026, `kontrak-sub-adegan.md` bagian 7).
+- Penanda: label "Lembar" di deretan versi, " · lembar storyboard N frame" di keterangan gambar Scene dan kartu Galeri,
+  baris "Jenis" di pulau gambar Galeri, dan catatan di panel bila lembar terbaru bukan gambar aktif.
+
+### 10.5 Bukti dan yang belum
+
+- Tes: `test/lembar-storyboard.test.mjs` (fungsi murni, teks acuan dialog, alur HTTP dengan MCP Topview tiruan, salinan
+  lembar ke panel frame, dan lembar Codex dengan `test/fake-codex.mjs`), `test/identitas-acuan.test.mjs` (daftar acuan
+  klien untuk bentuk data Ay).
+- Belum terverifikasi: generate asli di Topview maupun Codex (apakah model benar-benar menggambar grid bernomor yang
+  rapi dan menghormati jumlah frame, dan ukuran yang dipilih image_gen untuk rasio 3:2 atau 2:3), dan pencocokan biaya
+  Topview asli. Dilakukan Ay dari tombol di aplikasi.
+
+### 10.6 Lembar dengan model Codex
+
+Ditambahkan Tia, 2026-11-27, dari laporan Ay (dialog menolak lembar di panel Codex).
+
+- Prompt: `composePrompt` atas panel semu yang sama dengan Topview, jadi baris grid dan baris `Frame <n>` identik;
+  sebutan pertama tiap acuan menjadi `<<@imageN>>` (nomor lampiran) seperti panel Codex biasa.
+- Instruksi ke Codex memakai kepala `sheet`: "Create exactly one image with the image_gen tool: one storyboard sheet
+  of a music video, a grid of numbered frames exactly as the image prompt describes."
+- Acuan: lampiran dari gabungan aset panel-panel frame dengan aturan Codex yang ada: paling banyak
+  `CODEX_REFERENCE_MAX` = 5 gambar, gambar utama atau setelan tidak pernah dibuang, detail wajah dibagi bergilir urut
+  sebutan di prompt lembar (`shareFaces`). Lebih dari 5 aset bergambar: `problems` "Lembar storyboard ini punya <n>
+  aset bergambar … dari panel-panel scene, Codex (image_gen) menerima paling banyak 5 gambar acuan…".
+- Grid dan rasio: sejak 28 Nov 2026 dipilih bersama oleh `sheetLayout` dari `CODEX_CANVASES` (ukuran tetap image_gen
+  1024x1024, 1536x1024, 1024x1536), bagian 10.9. Sebelumnya grid dari tabel 10.2 dan rasio dari
+  `sheetRatio(CODEX_SHEET_RATIOS, rasio frame, grid)`.
+- Aturan frame (minimal 2, maksimal 9, panel kosong dilewati) dan `notes` panel yang dilewati sama dengan Topview.
+  Prompt visual panel ini sendiri boleh kosong. Batas 4000 karakter Topview tidak berlaku untuk Codex.
+- Job Codex bertambah `storyboard` (tanpa `skipped`); hasil disimpan seperti 10.3, dengan `cost.quota: "codex"`. Log:
+  "lembar storyboard Codex <n> frame tersimpan …".
+
+### 10.7 Daftar acuan bernama di prompt Codex
+
+Ditambahkan Tia, 2026-11-27, dari laporan Ay: wajah Vinka dan Yusuf di lembar Codex pertama bergeser dari acuannya.
+
+Penyebab yang terbukti dari prompt tersimpan (`img_34085c8f5ef3`, direkonstruksi ulang dari salinan data dan sama persis):
+nama hanya terikat ke gambar di daftar lampiran instruksi Codex, bukan di prompt gambar. Di prompt gambar, sebutan
+pertama berupa token (`<<@image1>> dan <<@image4>> duduk …`) dan semua sebutan berikutnya, termasuk frame 2 sampai 4,
+berupa nama polos (`Vinka di sisi kiri …`); kalimat aset juga bernama polos (`Identity and wardrobe reference Vinka.`).
+Detail wajah hanya disebut jumlahnya. Selain itu, detail wajah Yusuf tidak ikut karena batas 5 lampiran image_gen: slot
+ke-5 dipakai ITEM CADEB (dipilih di panel 1, tidak disebut di teks frame), jadi wajah Yusuf hanya dari gambar setelan.
+
+Perubahan (panel Codex biasa dan lembar Codex; Topview tidak berubah karena token Topview menunjuk kartu aset yang
+berjudul nama aset, dan token harus satu per acuan):
+- Teks lampiran: `<<@image1>> is <nama>: main character reference[, wardrobe "<setelan>"].`, untuk aset lain
+  `main environment reference`, `main object reference`, `main reference image`. Detail wajah:
+  `<<@image2>> is a face close-up of <nama>, the same person as <<@image1>>.` (sebelumnya `<<@image1>>: main character
+  reference "<nama>"` dan `Face close-up of "<nama>".`, serta `main reference reference` untuk aset Lainnya).
+- Prompt gambar (`composedPrompt`, yang juga disimpan di `image.prompt`) diawali daftar yang sama:
+  `Reference images, in attachment order:` lalu `<n>. <teks lampiran>`, lalu `Wherever this prompt names a referenced
+  person or object, draw exactly the one in its reference images. A face close-up decides that person's face.` Panel
+  tanpa lampiran tidak mendapat daftar.
+- Penutup daftar lampiran instruksi (panel dan lembar) ditambah: `Each line above names who or what the attachment shows,
+  and a plain name in the prompt means that same person. Pass the image prompt below to image_gen in full, including the
+  reference list at its top.`
+- Pratinjau prompt di panel (`public/js/aset.js` `codexMentions` mengembalikan `key`, `finalPrompt` menerimanya) sama
+  dengan server.
+- Tolok ukur 1 busana (`test/fixtures/busana-v7-plan.json`) diperbarui sengaja hanya di bagian Codex `inputs[].text`,
+  `composedPrompt`, `prompt`; bagian Topview dan isian Codex lain sama persis dengan sebelumnya (dicek per kunci).
+- Tidak diubah: aturan bagi rata detail wajah (`shareFaces`, gambar utama tidak pernah dibuang). Untuk kasus Ay, melepas
+  ITEM CADEB dari panel 1 (atau tidak memilihnya) memberi slot ke-5 untuk detail wajah Yusuf.
+- Belum terbukti: apakah Codex benar-benar meneruskan daftar itu ke image_gen dan apakah wajah jadi lebih setia. Butuh
+  generate asli oleh Ay.
+
+### 10.8 Lembar tampil di semua panel frame-nya
+
+Permintaan Ay 27 Nov 2026 ("semua adegan harusnya sama gambarnya"), tafsiran Nisa: lembar yang jadi juga tampil di panel
+lain yang menjadi frame-nya.
+
+- Sesudah lembar tersimpan (Topview `download` dan Codex `runJob`), `copySheetToFrames` memanggil
+  `store.copySheetImage`: tiap panel di `image.storyboard.panelIds` selain panel asal mendapat **salinan berkas** dengan
+  id dan nama berkas sendiri (`img_<baru>.png`), rekaman sama dengan lembar asli ditambah
+  `copyOf: { panelId, imageId }`, dan `canvasId`, `nodeId`, `taskId` null.
+- Kenapa salinan, bukan berkas bersama: hapus versi memindah `image.file` ke `trash/` (Urungkan di klien hanya menunda
+  permintaan hapus). Berkas bersama akan hilang dari panel lain saat satu panel menghapusnya, dan nama di trash akan
+  bertabrakan. Node canvas tidak ikut karena Rapikan canvas dan frame klip memetakan satu node ke satu gambar.
+- Gambar aktif mengikuti aturan 10.3: salinan jadi aktif hanya bila panel itu belum punya gambar aktif. Job panel lain
+  tidak disentuh. Panel yang sudah dihapus atau sudah punya salinan lembar itu dilewati. Gagal menyalin hanya dicatat di
+  log (`warn`); lembar asli tetap tersimpan dan job tidak gagal.
+- Biaya: `projectCost` (`public/js/biaya.js`) tidak menghitung rekaman ber-`copyOf`, jadi salinan bukan pesanan baru.
+- Lembar yang dibuat sebelum aturan ini (misalnya `img_34085c8f5ef3` milik Ay) tidak dimigrasi otomatis.
+  `POST panels/<pid>/images/<imageId>/sheet-copies` → `{ panelIds }` (panel yang baru mendapat salinan; `[]` bila
+  semua sudah punya). Bukan lembar asli (gambar biasa atau salinan): 400. Di Galeri, pulau gambar lembar asli yang belum
+  terpasang di semua panel frame-nya menampilkan tombol "Pasang lembar di panel frame lain". Baris "Jenis" menyebut
+  "salinan dari panel lain" untuk salinan.
+- Sejak 27 Nov 2026 malam (`docs/kontrak-sub-adegan.md`): panel yang punya sub adegan membuat lembar dari sub-subnya
+  (`storyboard.subs: true`), dan lembar itu **dipotong** per frame ke sub, bukan disalin utuh; `sheet-copies` menolaknya
+  (400). Panel tanpa sub memakai panel sejajarnya, yang untuk data tanpa sub sama dengan aturan di atas, dan tetap
+  disalin utuh.
+- Sejak 28 Nov 2026 (`docs/kontrak-sub-adegan.md` bagian 10): lembar induk juga bisa disusun dari gambar sub tanpa
+  generate (`composedOf`). Lembar itu menjadi gambar aktif panel induk (berbeda dari 10.3), tidak dihitung `projectCost`,
+  dan tidak disalin maupun dipotong: `sheet-copies` dan `crops` menolaknya (400).
+- Tes: `test/lembar-storyboard.test.mjs` (salinan Topview, idempoten, 400, biaya, hapus salinan dan hapus asli dengan
+  trash; salinan Codex lewat shim di Windows).
+
+### 10.9 Tata letak lembar Codex dan bentuk frame di prompt
+
+Ditambahkan Tia, 2026-11-28, dari putusan Ay (lewat Nisa): frame lembar harus landscape. Temuan di data Ay: lembar 6
+frame 16:9 disusun 3 x 2 di kanvas 1536 x 1024, selnya 512 x 512, dan potongannya keluar persegi (502 x 500).
+
+- `sheetLayout(jumlah frame, rasio frame, kanvas)` di `server/plan.mjs` memilih grid dan kanvas bersama. Calon: 1 sampai
+  3 kolom (tidak lebih dari jumlah frame), baris secukupnya (tanpa baris kosong), di tiap kanvas.
+  1. Calon yang cocok: rasio selnya berbeda paling banyak 1,2 kali dari rasio frame (`SHEET_FIT_MAX`), artinya frame
+     mengisi paling sedikit 83% sel. Angka 1,2: sel terdekat yang bisa dibuat tiga kanvas image_gen untuk frame 16:9
+     adalah 2:1 (1,125 kali) dan 3:2 (1,185 kali), sedangkan sel 4:3 (1,33 kali) dan 2,25:1 (1,27 kali) sudah membuat
+     model harus menyisakan seperempat sel.
+  2. Dari yang cocok dipilih yang frame-nya paling besar: persegi panjang berasio frame terbesar yang muat di sel.
+  3. Bila tidak ada yang cocok, dipilih dari calon yang rasionya terdekat.
+  4. Seri: sel kosong paling sedikit, rasio terdekat, lalu kolom terbanyak (seperti tabel lama).
+- Hasil untuk tiga kanvas Codex (sel dalam piksel; "lama" = tabel 10.2 dengan `sheetRatio`):
+
+  | Frame | 16:9 | lama 16:9 | 9:16 | 1:1 |
+  | --- | --- | --- | --- | --- |
+  | 2 | 1 x 2 di 1024 x 1024, sel 1024 x 512 | 2 x 1 di 1536 x 1024, sel 768 x 1024 | 2 x 1 di 1024 x 1024, sel 512 x 1024 | 2 x 1 di 1536 x 1024, sel 768 x 1024 |
+  | 3 | 1 x 3 di 1024 x 1536, sel 1024 x 512 | 3 x 1 di 1536 x 1024, sel 512 x 1024 | 3 x 1 di 1536 x 1024, sel 512 x 1024 | 2 x 2 di 1024 x 1024, sel 512 x 512 |
+  | 4 | 2 x 2 di 1536 x 1024, sel 768 x 512 | sama | 2 x 2 di 1024 x 1536, sel 512 x 768 | 2 x 2 di 1024 x 1024, sel 512 x 512 |
+  | 5, 6 | 2 x 3 di 1024 x 1024, sel 512 x 341 | 3 x 2 di 1536 x 1024, sel 512 x 512 | 3 x 2 di 1024 x 1024, sel 341 x 512 | 3 x 2 di 1536 x 1024, sel 512 x 512 |
+  | 7, 8, 9 | 3 x 3 di 1536 x 1024, sel 512 x 341 | sama | 3 x 3 di 1024 x 1536, sel 341 x 512 | 3 x 3 di 1024 x 1024, sel 341 x 341 |
+
+  Tulisan "K x B" berarti K kolom x B baris. Untuk 9:16 dan 1:1 hasilnya sama dengan tabel lama, kecuali 3 frame 1:1
+  (dulu 3 x 1 bersel 512 x 1024). 2 frame 1:1 tidak punya susunan yang cocok; yang dipakai rasio terdekat.
+- Hanya jalur Codex. Topview tetap tabel 10.2 dan `sheetRatio`, karena tidak bisa diuji dengan akun Ay. Lembar susunan
+  tetap `sheetGrid`, karena selnya dibuat berasio frame.
+- `sheetOf(scene, panel, { frameRatio, canvases })`: dengan `canvases` (Codex) grid dari `sheetLayout` dan hasilnya
+  membawa `ratio` kanvas; tanpa `canvases` grid dari tabel. `storyboard.columns` dan `rows` di rencana, job, dan gambar
+  mengikuti grid terpilih, jadi pemotong (`kontrak-sub-adegan.md` bagian 4) memakai grid yang benar.
+- Prompt lembar (`sheetPanel`, dua jalur) menyebut bentuk frame dari rasio frame. Kalimat lama "Every frame is a
+  separate shot of the same scene, separated by thin even white gutters, with its frame number small in the top-left
+  corner of the frame." diganti:
+  "Every frame is a separate shot of the same scene and one landscape 16:9 picture; all frames are the same size. White
+  gutters separate the frames: where a grid cell is not 16:9, the frame keeps its 16:9 shape and the rest of the cell
+  stays white. Each frame has its frame number small in its top-left corner."
+  Kata bentuknya landscape, portrait, atau square sesuai rasio. Rasio yang tidak terbaca ("auto") tidak disebut:
+  "Every frame is a separate shot of the same scene; all frames are the same size and shape, separated by white
+  gutters." Alasan mengganti "thin even": gutter tipis dan rata menyuruh frame mengisi sel, padahal sel 3:2 atau 2:1
+  lebih tinggi atau lebih lebar daripada frame 16:9.
+- Pemotong: gutter antarframe dibuang utuh setebal apa pun; tepi putih di sisi luar lembar dibuang paling banyak 15%
+  bentang (aturan lama). Frame 16:9 yang mengisi lebar sel 512 x 341 menyisakan sekitar 27 px di atas dan bawah, masih di
+  dalam batas itu. Hitungan untuk sel 512 x 341: frame yang berjarak sampai 28 px dari sisi sel terpotong tepat; pada
+  jarak 32 px potongan baris paling luar membawa 1 baris putih, pada 40 px 6 baris. Potongan lembar Codex Ay yang
+  ukurannya dilaporkan Nisa (504 x 331 dari sel 512 x 341) berjarak sekitar 5 px.
+- Tes: `test/lembar-tata-letak.test.mjs` (tabel 16:9, 9:16, 1:1; aturan pilih; teks prompt; potong 2 x 3 berisi 5 dan 6
+  frame, 1 x 2, 1 x 3, 2 x 2, 3 x 3 berisi 7 dan 9 frame; batas 15%), `test/lembar-susun.test.mjs` (rencana Codex lewat
+  pratinjau), `test/lembar-storyboard.test.mjs` (lembar Codex 3 frame menjadi 1 x 3 di 2:3, lewat Codex tiruan).
+- Belum terbukti: apakah image_gen benar-benar menggambar frame 16:9 di sel 3:2 atau 2:1 dan menyisakan putih. Tidak ada
+  generate asli; terbukti setelah Ay generate sendiri.
+- Terjawab 29 Nov 2026 dari data Ay: tidak. Lembar 6 frame keluar 1254 x 1254 dengan frame sekitar 627 x 418 (3:2),
+  jadi diteruskan di 10.10.
+
+### 10.10 Pola tata letak lembar Codex dan potongan berasio frame
+
+Ditambahkan Tia, 2026-11-29, dari laporan Ay (lewat Nisa): lembar Codex 6 frame (2 x 3 di kanvas 1:1) keluar
+1254 x 1254, frame di dalamnya sekitar 627 x 418 (3:2) karena Codex mengisi sel penuh walau prompt meminta 16:9. Sesudah
+dipotong dan diberi bar 2.39:1, yang hilang 18,6% atas dan bawah, bukan 12,8%.
+
+- **Pola tata letak** (`layoutGuide`, `server/sheet-compose.mjs`): PNG seukuran kanvas lembar (`CODEX_CANVASES`,
+  1024 x 1024, 1536 x 1024, atau 1024 x 1536), latar putih, gutter 16 px di antara sel dan di tepi, dan di tengah tiap
+  sel satu kotak berasio frame (persegi panjang terbesar yang muat), isi abu terang 228 dengan garis 2 px abu 150. Sel
+  sisa di baris terakhir tetap putih. Tanpa nomor: menggambar angka butuh pengolah huruf yang tidak ada di repo, dan
+  prompt lembar sudah meminta nomor di pojok kiri atas tiap frame. Contoh 6 frame 2 x 3 di 1024 x 1024: sel 488 x 320,
+  kotak 488 x 275, kotak 1 di (16, 39).
+- Pola dibuat saat `codex exec` dijalankan, di folder masukan sementara yang sama dengan potongan Tandai
+  (`pola-tata-letak.png`), lalu dibuang bersama folder itu. Tidak disimpan di proyek. Rencana dan job hanya membawa
+  `{ layout: { width, height, columns, rows, frames, frameRatio }, text }`.
+- **Lampiran dan batas 5.** `CODEX_REFERENCE_MAX` = 5 tetap (uji nyata 25 Nov 2026 di komentar `codex-image.mjs` dan
+  `docs/kontrak-busana.md` bagian 4; instruksi Codex menulis "at most 5"). Batas itu belum pernah diuji dengan 6 gambar,
+  jadi pola tidak dikirim sebagai lampiran ke-6. Aturannya (putusan Ay 29 Nov 2026: wajah lebih penting daripada pola):
+  1. Gambar utama, gambar setelan, dan detail wajah dibagi seperti panel biasa (`shareFaces` dengan batas 5). Pola
+     tidak pernah menggeser detail wajah.
+  2. Pola dilampirkan **terakhir** hanya bila sesudah itu lampiran aset masih kurang dari 5.
+  3. Bila 5 lampiran sudah terpakai acuan aset, pola tidak ikut. Catatan di dialog: "Pola grid 16:9 tidak ikut karena 5
+     lampiran terpakai untuk acuan aset; potongan tetap diambil 16:9 dari tengah sel."
+  4. Bila pola ikut, catatan: "Pola grid 16:9 ikut sebagai lampiran N dari 5, di tempat yang tidak terpakai acuan aset."
+  Versi pertama 10.10 (pagi 29 Nov) menyisihkan satu tempat untuk pola dari jatah detail wajah; aturan itu dibatalkan.
+  Ringkasan acuan di dialog Generate menghitung gambar aset tanpa pola (`assetInputCount`, laporan Vinka B4); kotak
+  "Gambar acuan N dari 5" tetap menghitung semua lampiran termasuk pola.
+- Baris pola di daftar acuan (`guideText`, salinan klien `codexGuideText` di `public/js/aset.js`):
+  `<<@imageN>> is the layout guide for this sheet, not a picture to draw: each grey box marks where one frame goes, numbered left to right and top to bottom. Draw every frame exactly inside its box, at the box's shape and size, and keep everything outside the boxes plain white. Do not copy the guide's grey fill or outlines.`
+  Baris ini ikut di daftar acuan awal prompt gambar dan di daftar lampiran instruksi Codex. Lembar Codex tanpa aset kini
+  juga punya daftar acuan (berisi pola saja). Prompt akhir di panel (`panelFinalPrompt`) menghitung hal yang sama.
+- **Topview tidak memakai pola.** Lembar Topview memilih rasio gambar dari daftar rasio model yang paling dekat dengan
+  grid (`sheetRatio`), jadi selnya sudah mendekati 16:9. Pola untuk Topview harus diunggah dulu sebagai media node di
+  canvas Ay (langkah jaringan dan node tambahan) dan memakai satu tempat `reference_image` dari batas model; jalur itu
+  tidak bisa diuji tanpa akun Ay. Yang berlaku untuk Topview hanya potongan berasio frame di bawah.
+- **Potongan berasio frame** (`kontrak-sub-adegan.md` bagian 4 langkah 5): kotak tiap frame hasil pencarian gutter
+  dipersempit ke rasio frame panel induk, di tengah isinya. Tidak memakai posisi kotak pola apa adanya, karena ukuran
+  hasil image_gen tidak sama dengan kanvas yang diminta (1254 x 1254, bukan 1024 x 1024) dan model bisa menggeser frame;
+  pencarian gutter sudah menemukan posisi yang sama bila model patuh, dan tetap jalan bila tidak. Hasil:
+  - Model patuh (frame 16:9 di kotak, sisanya putih): potongan tepat di frame.
+  - Model mengisi sel 3:2 penuh: potongan 16:9 selebar sel, dipotong rata atas bawah (sel tiruan 609 x 402 menjadi
+    609 x 343). Isi atas dan bawah frame itu hilang, tetapi bentuknya tidak lagi 3:2 dan bar sinema memakai 12,8%.
+  - Rasio frame tidak terbaca: kotak apa adanya seperti sebelumnya.
+- Tes: `test/lembar-pola.test.mjs` (pola 2 sampai 9 frame: ukuran, posisi, warna; potong lembar yang mengisi sel penuh,
+  yang patuh, dan yang menyisakan putih di satu sisi; rencana Codex dengan detail wajah dan dengan 5 aset; kesamaan
+  klien dan server; satu generate lembar Codex lewat `runCodexImage` tiruan yang memeriksa pola terlampir dan potongan
+  16:9 di keenam sub).
+- Belum terbukti: apakah Codex atau image_gen benar-benar menggambar frame di dalam kotak pola. Tidak ada generate asli;
+  terbukti setelah Ay mencoba sendiri.
+
+## 11. Tinggi dan berat badan Karakter (28 Nov 2026)
+
+Permintaan Ay: proporsi tubuh karakter konsisten antar shot.
+
+### 11.1 Data
+
+| Isian aset | Nilai | Tanpa isian |
+| --- | --- | --- |
+| `heightCm` | bilangan bulat 50 sampai 250, atau `null` | tidak dipakai |
+| `weightKg` | bilangan bulat 20 sampai 250, atau `null` | tidak dipakai |
+
+- Hanya untuk aset `character`. Skema proyek tetap versi 9: aset lama tanpa kedua isian tetap sah dan tidak ditulis
+  ulang saat dimuat.
+- `POST assets` dan `PATCH assets/<aid>` menerima keduanya. Ditolak 400:
+  `Tinggi badan harus bilangan bulat 50 sampai 250 cm, atau kosong.`,
+  `Berat badan harus bilangan bulat 20 sampai 250 kg, atau kosong.`, dan untuk aset selain Karakter
+  `Tinggi dan berat badan hanya untuk aset Karakter.` Mengosongkan (`null`) selalu boleh.
+
+### 11.2 Prompt
+
+- Tiap Karakter yang punya isian mendapat satu frasa di akhir paragraf asetnya, dengan nama (bukan token acuan, supaya
+  token Topview tetap satu per acuan): `Vinka: about 158 cm tall, about 50 kg.` Hanya tinggi: `Yusuf: about 170 cm tall.`
+  Hanya berat: `Yusuf: about 68 kg.` Angkanya apa adanya, tanpa menebak bentuk tubuh.
+- Karakter tanpa deskripsi tetapi punya isian tetap mendapat paragraf berisi frasanya.
+- Bila panel atau lembar memuat **dua Karakter atau lebih yang punya tinggi**, ditambah satu paragraf sesudah paragraf
+  aset, karena model gambar lebih patuh pada perbandingan daripada angka mutlak:
+  `Height order when they stand together: Siswandi is the tallest (178 cm), then Yusuf (170 cm), then Vinka (158 cm).`
+  Yang sama tinggi disebut sama tinggi: `… then Yusuf and Bima at the same height (170 cm) …`,
+  `Siswandi and Dodi are the tallest, at the same height (178 cm), …`, dan bila semuanya sama
+  `Height when they stand together: Yusuf and Bima are the same height (170 cm).`
+- Berlaku di semua tempat teks aset masuk prompt, lewat `assetTexts` (`server/plan.mjs`): panel dan lembar storyboard,
+  Topview dan Codex. Lembar setelan (desain ulang busana, `outfitPrompt`) menaruh frasanya di baris `Person:`.
+- Frasa dan kalimat urutan ikut dihitung di `assetChars`, jadi pesan batas prompt Topview ("Deskripsi aset menyumbang
+  <n> karakter") sudah memuatnya.
+- Tidak menyentuh kalimat bentuk frame dan kalimat bar sinema: keduanya berbicara tentang frame, frasa ini tentang orang.
+- Salinan di klien: `bodyText`, `heightOrderText` (`public/js/versi.js`), dipakai `finalPrompt` (`public/js/aset.js`).
+
+### 11.3 Layar
+
+Tab Aset, detail aset Karakter, di bawah Deskripsi: dua isian angka berdampingan, "Tinggi badan (cm)" dan "Berat badan
+(kg)", dengan keterangan "Boleh kosong. 50 sampai 250." dan "Boleh kosong. 20 sampai 250.", lalu satu kalimat: "Angka ini
+ikut dikirim di prompt tiap panel yang memakai karakter ini, supaya proporsi tubuhnya konsisten antar shot. Bila dua
+karakter atau lebih di satu panel punya tinggi badan, urutan tingginya ikut disebut." Disimpan dengan simpan tertunda
+yang sama dengan isian aset lain. Angka yang belum sah (masih diketik, di luar batas, atau berkoma) tidak dikirim, dan
+keterangannya berganti menjadi "Isi bilangan bulat 50 sampai 250, atau kosongkan. Belum disimpan." Isian hanya sah bila
+ditulis dengan digit saja (`bodyValue` di `public/js/versi.js`); spasi di tepi diabaikan dan nol di depan boleh (`060`
+berarti 60). Tulisan lain yang dimengerti `Number()`, seperti `1e2`, `60.`, `+60`, atau `0x64`, dianggap belum sah.
+Server tidak berubah: rute aset hanya menerima JSON number bulat, jadi teks apa pun di isian itu sudah ditolak di sana.
+
+### 11.4 Bukti dan yang belum
+
+- Tes: `test/tinggi-berat.test.mjs` (validasi rute, satu Karakter, dua dan tiga Karakter, sama tinggi, tanpa isian,
+  lembar beberapa Karakter, lembar setelan, proyek lama, pratinjau lewat Topview tiruan, salinan klien).
+- Belum terbukti: apakah model gambar benar-benar mengikuti angka dan urutan tinggi. Tidak ada generate asli.

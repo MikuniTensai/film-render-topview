@@ -80,11 +80,12 @@
   min-width: 0;
 }
 
+/* anywhere, bukan break-word: judul satu kata panjang tidak boleh menjadi lebar minimum baris dan melebarkan menu. */
 .project-title {
   font-size: var(--text-base);
   font-weight: 700;
   line-height: 1.3;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 @media (hover: hover) {

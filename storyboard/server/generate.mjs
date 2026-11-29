@@ -1,23 +1,37 @@
-import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { POLL_INTERVAL, imagesDir } from './config.mjs';
+import { POLL_INTERVAL, PROMPT_MAX } from './config.mjs';
 import { emit, log } from './bus.mjs';
 import {
   InputError,
   addPanelImage,
+  VARIANT_KEPT,
+  barsNote,
+  checkVariantCount,
+  copySheetToFrames,
   allProjects,
   findPanel,
   getProject,
   hasActiveJob,
   locatePanel,
   newId,
+  nextVariant,
   setPanelJob,
+  sheetActivates,
+  startVariants,
+  stopVariants,
+  variantPrompt,
+  writePanelImage,
 } from './store.mjs';
 import * as topview from './topview.mjs';
 import {
   assetCharCount,
   cardSize,
+  cinemaBand,
+  cinemaCharsText,
+  cinemaSentence,
   composePrompt,
+  faceLockCharsText,
+  faceLockText,
   faceNodeIds,
   findFreeSlot,
   outfitCountText,
@@ -29,11 +43,16 @@ import {
   referenceStatus,
   resolveParameters,
   shareFaces,
+  sheetFramesProblem,
+  sheetNotes,
+  sheetOf,
+  sheetRatio,
   validatePrompt,
 } from './plan.mjs';
 import { refreshProjection } from './asset-topview.mjs';
 import { learnReferenceLimit, referenceLimit } from './reference-limits.mjs';
 import { cancelCodex, enqueueCodex, failInterruptedCodex, failInterruptedOutfits, isCodexPanel, planCodex } from './codex-image.mjs';
+import { finishTopviewMark, uploadMarkInputs } from './mark-topview.mjs';
 
 const POLL_TIMEOUT = 15 * 60_000;
 const POLL_MAX_FAILURES = 5;
@@ -95,9 +114,14 @@ function sortAssets(project, panel, canvasId, outfits) {
  * Menyusun rencana satu panel: model panel atau model proyek (G1, KV1), taskType
  * dari ada tidaknya acuan (B2), parameter dari pengaturan proyek yang disesuaikan
  * ke model itu. `withoutReferences` = Ay memilih "kirim tanpa acuan" di dialog.
+ * Dengan centang lembar storyboard, prompt dan aset diambil dari panel semu `sheetOf`.
  */
 function planPanel(projectId, panelId, capabilities, { withoutReferences = false } = {}) {
-  const { project, scene, panel } = findPanel(projectId, panelId);
+  const { project, scene, panel: own } = findPanel(projectId, panelId);
+  const frameRatio = own.aspectRatio || project.settings.aspectRatio;
+  // Bar sinema (kontrak-bar-sinema.md): lembar membawa kalimatnya per frame di prompt grid, panel tunggal di composePrompt.
+  const sheet = sheetOf(scene, own, { frameRatio, cinema: cinemaSentence(cinemaBand(project.settings, frameRatio), true) });
+  const panel = sheet ? sheet.panel : own;
   const canvasId = project.settings.canvasId;
   const modelId = panel.model || project.settings.model;
   const modelSource = panel.model ? 'panel' : 'project';
@@ -118,12 +142,16 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
     referenceIssues: sorted.issues,
     withoutReferences: Boolean(withoutReferences && wantsReferences),
     canSendWithoutReferences: false,
+    ...(sheet ? { storyboard: sheet.info } : {}),
   };
   const problems = [];
+  const notes = sheet ? sheetNotes(sheet.info) : [];
+  const framesProblem = sheet && sheetFramesProblem(sheet.info);
+  if (framesProblem) problems.push(framesProblem);
 
   if (!capability) {
     const where = modelSource === 'panel' ? 'Pilih model lain di panel ini.' : 'Pilih model lain di Pengaturan.';
-    const prompt = composePrompt(project, scene, panel, null, null, outfits);
+    const prompt = composePrompt(project, scene, panel, null, null, outfits, sheet ? '' : cinemaSentence(cinemaBand(project.settings, frameRatio)));
     return {
       ...base,
       prompt,
@@ -133,8 +161,8 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
       references: [],
       inputs: [],
       parameters: {},
-      notes: [],
-      problems: [`Model "${modelId}" tidak ada di daftar Topview. ${where}`],
+      notes,
+      problems: [...problems, `Model "${modelId}" tidak ada di daftar Topview. ${where}`],
     };
   }
 
@@ -156,7 +184,9 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
       if (references.length > role.max) {
         const faces = droppedFaces ? ' tanpa detail wajah' : '';
         problems.push(
-          `Panel ini punya ${references.length} acuan gambar${outfitCountText(references)}${faces}, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.`,
+          sheet
+            ? `Lembar storyboard ini punya ${references.length} acuan gambar${outfitCountText(references)}${faces} dari panel-panel scene, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset yang di-@ atau dipilih di panel scene ini, atau kirim tanpa acuan.`
+            : `Panel ini punya ${references.length} acuan gambar${outfitCountText(references)}${faces}, ${capability.displayName} menerima paling banyak ${role.max}. Kurangi aset yang di-@ atau dipilih di panel ini, atau kirim tanpa acuan.`,
         );
       }
     }
@@ -164,18 +194,31 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
 
   const taskType = references.length ? 'image_edit' : 'text_to_image';
   const task = capability.tasks[taskType];
+  let resolved = { parameters: {}, notes: [], problems: [] };
+  // Lembar memakai rasio model yang paling dekat dengan grid frame-nya, bukan rasio satu frame.
+  const gridRatio = sheet && task ? sheetRatio(task.enums?.aspectRatio, frameRatio, sheet.grid) : null;
+  const ratioPanel = gridRatio ? { ...panel, aspectRatio: gridRatio } : panel;
+  if (task) resolved = resolveParameters({ displayName: capability.displayName, ...task }, project.settings, ratioPanel);
+  else problems.push(`${capability.displayName} tidak bisa membuat gambar tanpa acuan. Pilih model lain.`);
+  // Panel tunggal: pita dihitung dari rasio yang benar-benar diminta ke model, yang bisa diganti resolveParameters.
+  const band = cinemaBand(project.settings, sheet ? frameRatio : resolved.parameters.aspectRatio || frameRatio);
+  const cinema = cinemaSentence(band, Boolean(sheet));
   const mentions = new Map(references.map((item) => [item.assetId, item.shortCode]));
   const faces = new Map(references.map((item) => [item.assetId, item.faceNodeIds.length]));
-  const prompt = composePrompt(project, scene, panel, mentions, faces, outfits);
+  const prompt = composePrompt(project, scene, panel, mentions, faces, outfits, sheet ? '' : cinema);
   const assetChars = assetCharCount(project, panel, mentions, faces, outfits);
   const outfitChars = outfits.size ? assetChars - assetCharCount(project, panel, mentions, faces) : 0;
   const inputs = referenceInputs(references);
-
-  let resolved = { parameters: {}, notes: [], problems: [] };
-  if (task) resolved = resolveParameters({ displayName: capability.displayName, ...task }, project.settings, panel);
-  else problems.push(`${capability.displayName} tidak bisa membuat gambar tanpa acuan. Pilih model lain.`);
-  const promptProblem = validatePrompt(panel, prompt, assetChars, outfitChars);
-  if (promptProblem) problems.push(promptProblem);
+  const promptProblem =
+    sheet && prompt.length > PROMPT_MAX
+      ? `Prompt lembar storyboard ${prompt.length} karakter, batas Topview ${PROMPT_MAX}. Pendekkan Prompt visual panel-panel scene ini, kurangi aset, atau matikan centang lembar storyboard.`
+      : validatePrompt(panel, prompt, assetChars, outfitChars);
+  // Kalimat bar sinema ikut dihitung di batas prompt, jadi disebut supaya Ay tahu apa yang bisa dimatikan.
+  if (promptProblem) {
+    const lock = faceLockText(project, panel, mentions);
+    const extra = prompt.length > PROMPT_MAX ? [cinema && cinemaCharsText(cinema), lock && faceLockCharsText(lock)].filter(Boolean) : [];
+    problems.push([promptProblem, ...extra].join(' '));
+  }
   if (hasActiveJob(panel)) problems.push('Panel ini masih membuat gambar.');
   return {
     ...base,
@@ -189,8 +232,9 @@ function planPanel(projectId, panelId, capabilities, { withoutReferences = false
     referenceMax: role?.max ?? null,
     inputs,
     parameters: resolved.parameters,
-    notes: resolved.notes,
+    notes: [...resolved.notes, ...notes],
     problems: [...resolved.problems, ...problems],
+    ...(band ? { cinema: { ratio: band.ratio, percent: band.percent } } : {}),
   };
 }
 
@@ -204,7 +248,8 @@ function checkWithoutReferences(panelIds, value) {
 
 /** Status proyeksi kartu aset yang dipakai panel terpilih, dibaca ulang sebelum merencanakan. Hanya baca. */
 async function refreshPanelAssets(project, panelIds) {
-  const assetIds = [...new Set(panelIds.flatMap((id) => findPanel(project.id, id).panel.assetIds))];
+  const sourceOf = ({ scene, panel }) => sheetOf(scene, panel)?.panel ?? panel;
+  const assetIds = [...new Set(panelIds.flatMap((id) => sourceOf(findPanel(project.id, id)).assetIds))];
   if (assetIds.length) await refreshProjection(project.id, assetIds, project.settings.canvasId);
 }
 
@@ -238,17 +283,58 @@ function confirmedEstimate(plan) {
 
 const creditText = (value) => (Number.isFinite(value) ? `${value.toLocaleString('id-ID')} kredit` : 'tidak diketahui');
 
-/** Rencana + perkiraan kredit, untuk dialog konfirmasi. Tidak mengirim apa pun yang berbayar. */
-export async function previewGeneration(projectId, panelIds, { withoutReferences } = {}) {
+/**
+ * Jumlah varian lembar (kontrak-sub-adegan.md bagian 13): 1 berarti generate biasa. Lebih dari 1 hanya untuk satu panel
+ * bercentang lembar storyboard yang frame-nya dari sub adegan, karena "Pakai lembar ini" memotongnya ke sub.
+ */
+function checkVariants(projectId, panelIds, value) {
+  const count = checkVariantCount(value);
+  if (count === 1) return 1;
+  if (panelIds.length !== 1) throw new InputError('Varian hanya untuk satu lembar storyboard sekali kirim.');
+  const { scene, panel } = findPanel(projectId, panelIds[0]);
+  if (!sheetOf(scene, panel)?.info.subs) {
+    throw new InputError('Varian hanya untuk lembar storyboard dari sub adegan: centang lembar storyboard di panel yang punya sub adegan.');
+  }
+  return count;
+}
+
+/**
+ * Batas prompt Topview untuk tiap varian Topview: arahan variasi menambah karakter di depan prompt lembar, jadi lembar
+ * yang muat sebagai satu gambar bisa lewat batas di varian tertentu. Masalahnya dicatat di rencana supaya dialog
+ * Generate menahan kiriman, bukan gagal di tengah antrean.
+ */
+function variantPromptProblem(plan, count) {
+  if (count < 2 || plan.prompt.length > PROMPT_MAX) return; // lembar yang sudah lewat batas punya pesannya sendiri
+  const over = [];
+  let longest = 0;
+  for (let index = 2; index <= count; index += 1) {
+    const length = variantPrompt(plan.prompt, index).length;
+    if (length > PROMPT_MAX) over.push(index);
+    longest = Math.max(longest, length);
+  }
+  if (!over.length) return;
+  const fit = over[0] - 1;
+  plan.problems.push(
+    `Dengan arahan variasi, prompt varian ${over.join(', ')} lewat batas Topview ${PROMPT_MAX} karakter (terpanjang ${longest}, prompt lembar ${plan.prompt.length}). Kurangi jumlah varian${fit > 1 ? ` menjadi paling banyak ${fit}` : ' menjadi 1'}, atau pendekkan Prompt visual sub adegan sebanyak ${longest - PROMPT_MAX} karakter.`,
+  );
+}
+
+/**
+ * Rencana + perkiraan kredit, untuk dialog konfirmasi. Tidak mengirim apa pun yang berbayar. `variants` (lebih dari 1)
+ * ikut di rencana lembarnya; `total` menghitung tiap varian sebagai satu gambar.
+ */
+export async function previewGeneration(projectId, panelIds, { withoutReferences, variants } = {}) {
   const project = getProject(projectId);
   checkPanelIds(projectId, panelIds);
   const textOnly = checkWithoutReferences(panelIds, withoutReferences);
+  const count = checkVariants(projectId, panelIds, variants);
   // Panel bermodel Codex tidak butuh Topview; yang tersisa tetap lewat alur Topview.
   const codexIds = panelIds.filter((id) => isCodexPanel(projectId, id));
   const topviewIds = panelIds.filter((id) => !codexIds.includes(id));
   const planned = new Map((await planCodex(projectId, codexIds)).map((item) => [item.panelId, item]));
   if (!topviewIds.length) {
     const items = panelIds.map((id) => planned.get(id));
+    if (count > 1) items[0].variants = count;
     return { items, readyCount: items.filter((item) => !item.problems.length).length, total: 0, balance: null, canvasName: project.settings.canvasName };
   }
   if (!topview.isConnected()) throw new topview.NotConnectedError();
@@ -257,6 +343,7 @@ export async function previewGeneration(projectId, panelIds, { withoutReferences
   const capabilities = await topview.getImageCapabilities(canvasId);
   for (const id of topviewIds) planned.set(id, planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
   const items = panelIds.map((id) => planned.get(id));
+  variantPromptProblem(items[0], count);
 
   const estimates = new Map();
   const at = new Date().toISOString();
@@ -274,9 +361,11 @@ export async function previewGeneration(projectId, panelIds, { withoutReferences
     item.estimate = item.costEstimate.credits;
     shownEstimates.set(item.panelId, { key, estimate: item.costEstimate, at: Date.now() });
   }
+  // `estimate` tetap biaya satu gambar; tiap varian adalah satu pesanan dengan biaya itu.
+  if (count > 1) items[0].variants = count;
 
   const ready = items.filter((item) => !item.problems.length);
-  const total = ready.reduce((sum, item) => sum + (Number.isFinite(item.estimate) ? item.estimate : 0), 0);
+  const total = ready.reduce((sum, item) => sum + (Number.isFinite(item.estimate) ? item.estimate * (item.variants || 1) : 0), 0);
   const balance = await topview.getCredit();
   return {
     items,
@@ -293,18 +382,19 @@ const queue = [];
 let inFlight = 0;
 let pumping = false;
 
-export async function enqueueGeneration(projectId, panelIds, { withoutReferences } = {}) {
+export async function enqueueGeneration(projectId, panelIds, { withoutReferences, variants } = {}) {
   const project = getProject(projectId);
   checkPanelIds(projectId, panelIds);
   const textOnly = checkWithoutReferences(panelIds, withoutReferences);
+  const count = checkVariants(projectId, panelIds, variants);
   const codexIds = panelIds.filter((id) => isCodexPanel(projectId, id));
   const topviewIds = panelIds.filter((id) => !codexIds.includes(id));
   const codexPlans = await planCodex(projectId, codexIds);
   const codexBlocked = codexPlans.find((plan) => plan.problems.length);
   if (codexBlocked) throw new InputError(`${codexBlocked.sceneTitle} / ${codexBlocked.panelTitle}: ${codexBlocked.problems[0]}`);
   if (!topviewIds.length) {
-    enqueueCodex(codexPlans, projectId);
-    return { queued: codexPlans.length };
+    enqueueCodex(codexPlans, projectId, count);
+    return { queued: codexPlans.length, ...(count > 1 ? { variants: count } : {}) };
   }
   if (!topview.isConnected()) throw new topview.NotConnectedError();
   const canvasId = requireCanvas(project);
@@ -312,6 +402,7 @@ export async function enqueueGeneration(projectId, panelIds, { withoutReferences
   const capabilities = await topview.getImageCapabilities(canvasId);
 
   const plans = topviewIds.map((id) => planPanel(projectId, id, capabilities, { withoutReferences: textOnly.has(id) }));
+  variantPromptProblem(plans[0], count);
   const blocked = plans.find((plan) => plan.problems.length);
   if (blocked) throw new InputError(`${blocked.sceneTitle} / ${blocked.panelTitle}: ${blocked.problems[0]}`);
   if (codexPlans.length) enqueueCodex(codexPlans, projectId);
@@ -320,7 +411,9 @@ export async function enqueueGeneration(projectId, panelIds, { withoutReferences
   for (const plan of plans) {
     const costEstimate = confirmedEstimate(plan);
     total += costEstimate?.credits ?? NaN;
-    setPanelJob(plan.panelId, {
+    const { scene, panel } = findPanel(projectId, plan.panelId);
+    const { skipped, ...storyboard } = plan.storyboard || {};
+    const job = {
       status: 'queued',
       queuedAt: new Date().toISOString(),
       canvasId,
@@ -331,21 +424,48 @@ export async function enqueueGeneration(projectId, panelIds, { withoutReferences
       prompt: plan.prompt,
       inputs: plan.inputs,
       assetIds: plan.assets.map((asset) => asset.id),
-      outfitIds: outfitIdsOf(project, findPanel(projectId, plan.panelId).panel),
+      outfitIds: outfitIdsOf(project, sheetOf(scene, panel)?.panel ?? panel),
       costEstimate,
-    });
+      ...(plan.storyboard ? { storyboard } : {}),
+    };
+    // Varian: hanya yang pertama masuk antrean sekarang; yang berikutnya menyusul begitu yang ini selesai (queueNextVariant).
+    if (count > 1) startVariants(plan.panelId, job, count);
+    else setPanelJob(plan.panelId, job);
     queue.push(plan.panelId);
   }
-  log('info', `${plans.length} panel masuk antrean generate. Perkiraan potongan ${creditText(total)} (kredit biasa).`, { projectId });
+  const what = count > 1 ? `Lembar storyboard masuk antrean generate dengan ${count} varian, dikerjakan satu per satu` : `${plans.length} panel masuk antrean generate`;
+  log('info', `${what}. Perkiraan potongan ${creditText(total * count)} (kredit biasa).`, { projectId });
   pump();
-  return { queued: plans.length + codexPlans.length };
+  return { queued: plans.length + codexPlans.length, ...(count > 1 ? { variants: count } : {}) };
+}
+
+/** Varian berikutnya dari kelompok job ini masuk antrean, bila masih ada dan kelompoknya tidak dibatalkan. */
+function queueNextVariant(panelId, job, failure = null) {
+  if (!nextVariant(panelId, job, failure)) return;
+  queue.push(panelId);
+  pump();
+}
+
+/** Job tandai Topview dari mark.mjs (kontrak-tandai.md bagian 13) masuk antrean yang sama dengan generate panel. */
+export function enqueueTopviewMark(projectId, panelId, job) {
+  const { scene, panel } = findPanel(projectId, panelId);
+  // Perkiraan biaya dibaca lewat Topview (await), jadi dua kiriman bisa sama-sama lolos pratinjau.
+  if (hasActiveJob(panel)) throw new InputError('Panel ini masih membuat gambar. Tunggu sampai selesai, atau batalkan.');
+  setPanelJob(panelId, job);
+  queue.push(panelId);
+  log('info', `${panelLabel(scene, panel)}: tandai masuk antrean Topview (${job.modelName}). Perkiraan potongan ${creditText(job.costEstimate?.credits ?? NaN)} (kredit biasa).`, { projectId });
+  pump();
 }
 
 export async function cancelQueued(projectId, panelId) {
   const { panel } = findPanel(projectId, panelId);
+  // Varian: sisa kelompok tidak dijalankan lagi, apa pun mesinnya dan apa pun keadaan varian yang sekarang.
+  const batch = Boolean(panel.job?.variant) && panel.job.status !== 'failed';
+  if (batch) stopVariants(panelId);
   // Proses Codex lokal bisa dihentikan juga saat berjalan; pesanan Topview tidak.
   if (panel.job?.engine === 'codex' && panel.job.status !== 'failed') return cancelCodex(panelId);
   if (panel.job?.status !== 'queued') {
+    if (batch) return; // varian yang sudah terkirim tetap diproses Topview, yang belum berjalan tidak dikirim
     throw new InputError('Hanya panel yang masih antre yang bisa dibatalkan. Yang sudah terkirim tetap diproses Topview.');
   }
   const index = queue.indexOf(panelId);
@@ -391,8 +511,13 @@ function failJob(panelId, job, stage, err) {
   const detail = {};
   if (err.code) detail.errorCode = err.code;
   if (err.fieldErrors) detail.fieldErrors = err.fieldErrors;
-  setPanelJob(panelId, { ...job, status: 'failed', stage, error: message, ...(err.code ? { errorCode: err.code } : {}) });
-  log('error', `${panelLabel(found.scene, found.panel)}: gagal (${stage}). ${message}`, {
+  // Varian yang gagal di Topview dicatat di kelompoknya lalu varian berikutnya jalan. Gagal kirim (submit) berlaku untuk
+  // semua varian, dan gagal pantau atau unduh masih bisa dilanjutkan tanpa kredit baru, jadi keduanya menghentikan
+  // kelompok dengan job gagal seperti biasa.
+  const skips = job.variant && stage === 'generate';
+  if (skips) queueNextVariant(panelId, job, message);
+  else setPanelJob(panelId, { ...job, status: 'failed', stage, error: message, ...(err.code ? { errorCode: err.code } : {}) });
+  log('error', `${panelLabel(found.scene, found.panel)}: ${job.variant ? `varian ${job.variant.index} dari ${job.variant.total} ` : ''}gagal (${stage}). ${message}`, {
     projectId: found.project.id,
     detail: Object.keys(detail).length ? detail : undefined,
   });
@@ -412,6 +537,11 @@ async function submit(panelId, queuedJob) {
   let job = { ...queuedJob, status: 'submitting', startedAt: new Date().toISOString(), commandId: newId('cmd_img') };
   setPanelJob(panelId, job);
   try {
+    // Tandai: potongan dan acuan diunggah dulu (tanpa kredit), lalu menjadi `inputs` seperti acuan panel.
+    if (job.kind === 'mark') {
+      job = { ...job, ...(await uploadMarkInputs(project, scene, panel, job)) };
+      setPanelJob(panelId, job);
+    }
     const size = cardSize(job.parameters.aspectRatio);
     const boxes = await topview.getCanvasNodeBoxes(job.canvasId);
     const slot = findFreeSlot(boxes, Math.max(0, project.scenes.indexOf(scene)), size);
@@ -448,10 +578,10 @@ async function submit(panelId, queuedJob) {
     }
 
     setPanelJob(panelId, { ...job, status: 'running', nodeId: result.nodeId, taskId: result.taskId });
-    log('info', `${label}: terkirim ke Topview (${job.modelName}).`, { projectId: project.id });
+    log('info', `${label}: ${job.kind === 'mark' ? 'tandai ' : ''}terkirim ke Topview (${job.modelName}).`, { projectId: project.id });
     return true;
   } catch (err) {
-    failJob(panelId, job, 'submit', err);
+    failJob(panelId, job, err.stage || 'submit', err);
     return false;
   }
 }
@@ -539,15 +669,28 @@ async function download(panelId, runningJob) {
 
     // Proyek dicari ulang di sini: panelnya bisa saja dihapus selama menunggu Topview.
     const { project, scene, panel } = locatePanel(panelId);
+    if (job.kind === 'mark') {
+      const fail = (code, message) => failJob(panelId, job, 'mark', Object.assign(new Error(message), { code }));
+      await finishTopviewMark(project, panel, job, { bytes, extension, actual }, fail);
+      logCharge(project.id, `${panelLabel(scene, panel)} (tandai)`, job.costEstimate, actual, fields);
+      refreshCredit();
+      return;
+    }
     const imageId = newId('img');
-    const file = `${imageId}.${extension}`;
-    await fsp.mkdir(imagesDir(project.id), { recursive: true });
-    await fsp.writeFile(path.join(imagesDir(project.id), file), bytes);
+    // Lembar disimpan apa adanya (potongannya yang mendapat bar sinema); gambar panel tunggal mengikuti setelan proyek.
+    const saved = await writePanelImage(project.id, {
+      id: imageId,
+      extension,
+      bytes,
+      frameRatio: job.storyboard ? null : job.parameters?.aspectRatio || panel.aspectRatio || project.settings.aspectRatio,
+      label: panelLabel(scene, panel),
+    });
+    const { file } = saved;
 
+    // Lembar tidak mengganti gambar aktif yang bukan lembar (frame klip); rinciannya di sheetActivates (store.mjs).
     addPanelImage(panelId, {
       id: imageId,
-      file,
-      bytes: bytes.length,
+      ...saved,
       model: job.model,
       modelName: job.modelName,
       taskType: job.taskType || 'text_to_image',
@@ -561,9 +704,16 @@ async function download(panelId, runningJob) {
       taskId: job.taskId,
       createdAt: new Date().toISOString(),
       cost: { estimate: job.costEstimate ?? null, actual },
-    });
-    log('info', `${panelLabel(scene, panel)}: gambar tersimpan (${file}).`, { projectId: project.id });
+      ...(job.storyboard ? { storyboard: job.storyboard } : {}),
+      ...(job.variant ? { variantOf: { ...job.variant } } : {}),
+    }, { activate: !job.variant && (!job.storyboard || sheetActivates(panel, job.storyboard)) });
+    const kept = job.storyboard && panel.activeImageId !== imageId ? ' Gambar aktif panel tidak berubah.' : '';
+    const what = job.variant ? `varian ${job.variant.index} dari ${job.variant.total} lembar storyboard` : job.storyboard ? `lembar storyboard ${job.storyboard.frames} frame` : 'gambar';
+    log('info', `${panelLabel(scene, panel)}: ${what} tersimpan (${file}).${barsNote(saved)}${job.variant ? VARIANT_KEPT : kept}`, { projectId: project.id });
     logCharge(project.id, panelLabel(scene, panel), job.costEstimate, actual, fields);
+    // Varian menunggu pilihan Ay ("Pakai lembar ini"): tidak dipotong ke sub, dan varian berikutnya masuk antrean.
+    if (job.variant) queueNextVariant(panelId, job);
+    else if (job.storyboard) await copySheetToFrames(project.id, panelId, imageId);
   } catch (err) {
     failJob(panelId, job, 'download', err);
   }

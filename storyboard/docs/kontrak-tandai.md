@@ -1,4 +1,4 @@
-# Kontrak Tandai: buat ulang satu bagian gambar panel lewat Codex
+# Kontrak Tandai: buat ulang satu bagian gambar panel lewat Codex atau Topview
 
 - Dasar: keputusan Ay no. 42 dan 43 di `docs/rencana-ui-referensi-4/KEPUTUSAN-G0.md` (repo utama), `RENCANA-TANDAI.md`
   (Sulastri, 26 Nov), mockup Tandai v1 yang sudah SETUJU (`mockup/2026-11-26-tandai/`), dan uji bukti
@@ -26,6 +26,36 @@
    beserta acuan yang akan dikirim untuk tiap cakupan (bagian 3.1).
 6. Status job tandai ada di `panel.job` dengan `kind: "mark"` (bagian 5). Event `panel` yang ada sudah membawanya.
 7. Berkas potongan dan hasil Codex ukuran penuh: `GET /mark-files/<id proyek>/<berkas>` (bagian 3.5).
+
+## Perubahan 27 Nov 2026: aset objek sebagai sasaran tanda (Tia)
+
+Bentuk rute tetap. Yang baru (rincian di bagian 12):
+
+1. `GET panels/<pid>/marks/options` bertambah `objects`: aset Prop, Lokasi, dan Lainnya beserta acuan gambar utamanya.
+   `characters` tidak berubah.
+2. Cakupan baru `object` untuk aset non-Karakter: isi kotak diganti dengan aset itu memakai gambar utama aset sebagai
+   acuan dan deskripsi aset. `scope` yang tidak dikirim kini bawaannya mengikuti jenis aset (`face` untuk Karakter,
+   `object` untuk aset lain).
+3. Pesan galat berubah: aset Gaya "Tanda hanya bisa ditujukan ke aset Karakter, Prop, Lokasi, atau Lainnya. "<nama>"
+   aset Gaya." dan cakupan tidak dikenal "Cakupan tanda harus "face", "region", atau "object"." (sebelumnya "… bukan
+   Karakter." dan "… "face" atau "region"."). Cakupan yang tidak cocok dengan jenis aset 400.
+4. Lampiran tanda objek ber-`role: "object"`, juga di `job.marks[i].attachments` dan `image.mark.marks[i].references`.
+5. `POST claude/mark-text` menerima aset objek dengan cakupan `object` (bahan Claude berbeda, bagian 12.4).
+
+## Perubahan 27 Nov 2026: Tandai lewat model gambar Topview (Tia)
+
+Permintaan Ay: hasil Codex kurang presisi dan kurang mirip, jadi Tandai juga bisa dikirim ke model gambar Topview.
+Bentuk rute tetap. Yang baru (rincian di bagian 13):
+
+1. Badan `marks/preview` dan `marks` menerima `model` (opsional). Tanpa `model` atau `"codex"`: Codex, sama persis dengan
+   sebelumnya (badan, `plan`, dan `planSha` tidak berubah). Lainnya: id model gambar Topview.
+2. `plan` Topview: `engine: "topview"`, `taskType: "image_edit"`, `parameters` dari capabilities (`aspectRatio` selalu
+   `1:1`), `referenceMax` dari role `reference_image` model itu, `costEstimate`/`estimate`, dan `balance` baru.
+3. Job Topview masuk antrean generate Topview yang ada (`generate.mjs`), bukan antrean Codex. Gagalnya memakai tahap
+   generate (`submit`, `poll`, `generate`, `download`) plus `mark`.
+4. Rekaman versi hasil tandai Topview: `model` dan `modelName` model Topview, `cost` Topview, dan `marks[i].engine:
+   "topview"` dengan node dan task. Tanpa `engine` berarti Codex.
+5. `settings.markModel` (opsional): pilihan terakhir di layar Tandai.
 
 ## Perubahan dari rencana
 
@@ -146,6 +176,10 @@ Rumus (fungsi murni di `server/mark-image.mjs`; `round` = `Math.round`, `w` dan 
 - **Tempel.** Hasil Codex diskalakan ke `crop.side` x `crop.side`, lalu hanya bagian di dalam kotak yang dicampur ke
   gambar asal dengan bobot di atas. Piksel di luar kotak disalin dari gambar asal tanpa dihitung ulang. Saluran alfa
   gambar asal (bila ada) tidak diubah.
+- **Bar sinema (28 Nov 2026, kontrak-bar-sinema.md bagian 5).** Sesudah tempel, hasil mengikuti aturan bar sinema:
+  gambar asal yang ber-bar dihitamkan lagi di baris bar yang sama; gambar asal tanpa bar mendapat bar bila centang
+  proyek hidup dan ukurannya berasio frame, dengan tempelan tanpa bar disimpan sebagai `unboxedFile`. Aturan "di luar
+  kotak tidak berubah" berlaku untuk gambar sebelum bar ditempel.
 - **Selisih sambungan** `seam: { mean, max }`: rata-rata dan nilai terbesar `abs(hasil - asal)` per saluran warna
   (0 sampai 255) pada piksel kotak yang bobotnya kurang dari 1. `mean` dibulatkan dua desimal. `{ mean: 0, max: 0 }`
   bila tidak ada jalur transisi.
@@ -201,7 +235,7 @@ Tidak menjalankan Codex, tidak menulis berkas, tidak memeriksa login Codex (itu 
 - `image`: gambar yang tidak didukung dijawab `{ id, width: null, height: null, side: null }` dan alasannya masuk
   `problems`. Gambar yang terlalu kecil (`side.max < side.min`) juga masuk `problems`.
 - `characters`: hanya aset Karakter. Yang tercatat di gambar itu (`image.assetIds`) lebih dulu dengan `inImage: true`,
-  lalu Karakter lain urut proyek.
+  lalu Karakter lain urut proyek. Aset Prop, Lokasi, dan Lainnya ada di `objects` (bagian 12.1).
 - `identity.kind`: `face` (detail wajah pertama) atau `main` (gambar utama, cadangan). `null` berarti tidak bisa dipilih
   dan `problem` berisi alasannya. `note` terisi pada cadangan `main`.
 - `wardrobe.kind`: `recorded` (setelan yang tercatat di gambar asal), `main-outfit` (setelan utama saat ini), atau
@@ -275,7 +309,7 @@ Urutan pemeriksaan dan galat:
 | `box` bukan `{ x, y, side }` bilangan bulat tidak negatif, `scope` tidak dikenal, `assetId` bukan teks | 400 |
 | `instruction` bukan teks atau lebih dari `instructionMax` karakter | 400 |
 | Proyek, panel, gambar, atau aset tidak ada | 404 |
-| Aset bukan Karakter | 400 |
+| Aset Gaya, atau cakupan yang tidak cocok dengan jenis aset (bagian 12.2) | 400 |
 | Kotak di bawah `side.min`, di atas `side.max`, atau keluar dari gambar | 400 (hanya bisa dicek pada gambar yang didukung) |
 | Gambar bukan PNG yang didukung, atau terlalu kecil | 200, `problems` |
 | Karakter tanpa detail wajah maupun gambar utama | 200, `problems` |
@@ -337,7 +371,7 @@ Alamat lengkap `POST /api/projects/<id>/claude/mark-text`. Pola `claude/outfit-t
 | Isian tidak dikenal; `panelId`, `imageId`, atau `assetId` kosong atau bukan teks | 400, Claude tidak dipanggil |
 | `scope` tidak dikenal; `draft` bukan teks atau lebih dari `instructionMax` karakter | 400 |
 | Proyek, panel, gambar (termasuk gambar milik panel lain), atau aset tidak ada | 404 |
-| Aset bukan Karakter | 400 |
+| Aset Gaya, atau cakupan yang tidak cocok dengan jenis aset | 400 |
 | Claude masih mengerjakan permintaan lain | 409 `{ error, code: "busy", jobId }` |
 | Claude belum terpasang, belum login, kena batas, atau batas waktu | 200 `{ job }`, lalu job `failed` dengan `error.code` yang ada (`not-installed`, `not-logged-in`, `usage-limit`, `timeout`) |
 
@@ -358,7 +392,8 @@ Urut kirim, paling banyak 3 dari batas 5 (`CODEX_REFERENCE_MAX`):
    satu pun: `problems`. Bila berkasnya sama dengan acuan identitas (cadangan gambar utama untuk keduanya), lampiran
    digabung jadi satu: `inputs` hanya berisi potongan dan satu butir `role: "identity"`.
 
-Sasaran tanda hanya aset Karakter. Aset Gaya, Prop, dan Lokasi tidak dikirim.
+Aturan di atas untuk sasaran Karakter. Sasaran Prop, Lokasi, dan Lainnya memakai cakupan `object` (bagian 12). Aset
+Gaya tidak bisa jadi sasaran.
 
 ### 4.2 Teks pembungkus (`prompt`)
 
@@ -476,6 +511,20 @@ berkas yang tertinggal di folder proyek. Job antre yang tertinggal saat aplikasi
 
 Log satu baris per job dengan `ms` dan `threadId` (pola `execCodex`). Batas waktu `CODEX_TIMEOUT_MS` (5 menit).
 
+Batas waktu habis tetapi gambarnya sudah jadi (ditambahkan 2026-11-27, laporan Ay: sesi Codex macet menunggu modelnya
+sesudah `image_gen` selesai). Berlaku untuk semua job lewat `runCodexImage`: gambar panel, lembar storyboard, Tandai,
+dan setelan.
+
+- Proses Codex tetap dihentikan pada batas waktu. Sesudah itu gambar dicari hanya di tempat milik job itu: `hasil.png`
+  atau gambar lain di folder job, lalu `$CODEX_HOME/generated_images/<thread_id>/` yang dibuat sejak job mulai.
+- Ada dan utuh (PNG berakhir dengan chunk IEND, JPEG dengan EOI): job berhasil dan gambar itu disimpan seperti biasa.
+  Log `warn`, "gambar sudah jadi, tetapi Codex tidak menutup sesinya sampai batas waktu …", dengan `timedOut: true` di
+  `detail.codex`.
+- Tidak ada, terpotong, atau `thread_id` tidak terbaca dari `--json`: tetap `timeout` seperti sebelumnya. Cadangan
+  "gambar `exec-*.png` terbaru" tidak dipakai di jalur ini, karena tanpa `thread_id` gambar baru itu bisa milik sesi
+  Codex lain. Cadangan itu tetap berlaku saat Codex keluar sendiri.
+- Dibatalkan tetap dibatalkan, walau gambarnya sudah ada.
+
 ## 6. Rekaman versi hasil tandai
 
 Versi baru adalah rekaman gambar panel biasa dengan field tambahan `mark`:
@@ -557,7 +606,7 @@ Folder `marks/` dibuat saat pertama kali dibutuhkan.
 - TD4: keterangan frame versi lama dan tombol "Pakai gambar aktif" di pemilih frame klip.
 - TD8: beberapa tanda per kirim.
 - Titik masuk Tandai dari Galeri dan dari dialog Gambar, build, dan pasang ke aplikasi Ay.
-- Model Topview untuk tandai, kotak tidak persegi, tanda tanpa karakter.
+- Kotak tidak persegi, tanda tanpa aset sasaran. (Model Topview untuk tandai: bagian 13.)
 
 ## 10. needs-verification
 
@@ -589,7 +638,235 @@ Folder `marks/` dibuat saat pertama kali dibutuhkan.
 | Tampilan (TD5) dan tombol tulis dengan Claude (TD6) | disalin dari jalur `tandai-ui` ke worktree ini dan dicocokkan (bagian "Perubahan saat integrasi tampilan"): `public/js/tandai.js`, `public/js/tandai-view.js`, `public/css/tandai.css`, dan tujuh berkas `public/` yang diubah; tes `test/tandai-ui.test.mjs` |
 | Integrasi (TD7, tanpa build dan tanpa pasang) | alur di browser dengan server ini, salinan data Ay, Codex tiruan, dan Claude tiruan sudah dijalankan. Gabung ke `jalur/tauri`, build, dan pasang belum |
 | Uji dengan Codex asli dan Claude asli | belum (dilakukan Ay dari tombol di aplikasi) |
+| Aset objek sebagai sasaran (bagian 12, 27 Nov) | dibangun: `server/mark.mjs`, `server/claude-content.mjs`, `public/js/tandai.js`, `public/js/tandai-view.js`; tes `test/tandai-objek.test.mjs` |
+| Tandai lewat Topview (bagian 13, 27 Nov) | dibangun: `server/mark.mjs`, `server/mark-topview.mjs`, `server/mark-result.mjs`, `server/generate.mjs`, `server/codex-image.mjs`, `server/store.mjs`, `server/clip-plan.mjs`, `public/js/tandai.js`, `public/js/tandai-view.js`, `public/js/komponen.js`; tes `test/tandai-topview.test.mjs`. Topview asli belum |
 | e2e | belum dijalankan |
 
 Bukti dan keluaran tes: `~/.agents/evidence/2026-11-26-tia-tandai-server.md` (server) dan
 `~/.agents/evidence/2026-11-26-tia-tandai-ui.md` (tampilan dan integrasi).
+
+## 12. Aset objek sebagai sasaran tanda (Prop, Lokasi, Lainnya)
+
+Permintaan Ay 27 Nov 2026 (lewat Nisa). Ditulis Tia. Skema tetap versi 9; semua yang baru field opsional.
+
+### 12.1 `objects` di `GET panels/<pid>/marks/options`
+
+```json
+"objects": [
+  { "assetId": "as_0b0b0b0b0b02", "name": "Kursi Kantor", "kind": "prop", "inImage": true,
+    "reference": { "kind": "main", "imageId": "ai_0b0b0b0b0b12", "file": "ai_0b0b0b0b0b12.png" }, "problem": null },
+  { "assetId": "as_0b0b0b0b0b04", "name": "Logo Panggung", "kind": "custom", "inImage": false,
+    "reference": null, "problem": "Logo Panggung belum punya gambar utama, jadi isi tanda tidak punya acuan. Tambahkan gambarnya dulu di tab Aset." }
+]
+```
+
+- Urut kelompok `prop`, `environment`, `custom` (label layar Prop, Lokasi, Lainnya). Di tiap kelompok, yang tercatat di
+  gambar (`image.assetIds`) lebih dulu, lalu urut proyek. Aset Gaya tidak ditawarkan.
+- `reference`: gambar utama aktif aset yang berkasnya ada. `null` berarti aset belum bisa dipilih dan `problem` berisi
+  alasannya.
+
+### 12.2 Cakupan `object`
+
+| Jenis aset | Cakupan yang diterima | Tanpa `scope` |
+|---|---|---|
+| Karakter | `face`, `region` | `face` |
+| Prop, Lokasi, Lainnya | `object` | `object` |
+| Gaya | tidak bisa jadi sasaran | |
+
+Cakupan yang tidak cocok dijawab 400 sebelum apa pun dijalankan, di `marks/preview`, `marks`, dan `claude/mark-text`.
+
+**Aset tanpa gambar utama ditahan** (`problems`, sama seperti busana tanpa gambar di baris 9 tabel perubahan). Alasan:
+tanda objek mengganti isi kotak; tanpa gambar Codex harus mengarang bentuknya dari teks, hasilnya tidak cocok dengan
+panel lain yang memakai gambar aset itu, dan jatah Codex terpakai untuk hasil yang hampir pasti ditolak. Deskripsi aset
+tetap ikut sebagai pelengkap gambar.
+
+### 12.3 Lampiran dan teks
+
+Lampiran (paling banyak 2 dari batas 5): potongan, lalu gambar utama aset.
+
+| Jenis | Baris lampiran 2 |
+|---|---|
+| Prop | `Object reference for "<nama>": main asset image. Use it for the look of the object only.` |
+| Lokasi | `Location reference for "<nama>": main asset image. Use it for the look of the place only.` |
+| Lainnya | `Reference for "<nama>": main asset image. Use it for the look of that element only.` |
+
+Butir `inputs`: `{ role: "object", kind: "main", imageId, file, text }`. `outfitId` selalu `null`.
+
+`composedPrompt` (`markObjectPrompt`), `<l> <r> <t> <b>` seperti bagian 4.3:
+
+```
+Edit attachment 1. The area to edit is the square from <l>% to <r>% of the width and from <t>% to <b>% of the height of attachment 1. The rest of attachment 1 is surrounding context.
+Replace what is inside that area with "<nama>" so that it matches attachment 2: shape, proportions, colors, materials, and details follow attachment 2. Fit it into the scene with the same perspective, a scale that suits the surroundings, and the lighting and colors of attachment 1.
+Do not change any person, inside or outside that area: face, body, clothing, and pose stay exactly as they are.
+Keep everything outside that area exactly as it is: background, lighting, colors, and sharpness.
+Do not shift, zoom, or re-crop the composition: the edges of the result must still match the edges of attachment 1.
+No text, no watermark.
+```
+
+- Lokasi mengganti baris kedua dengan: `Inside that area, replace the setting (background, walls, floor, and set pieces)
+  with the location "<nama>" so that it matches attachment 2: architecture, materials, colors, and details follow
+  attachment 2. Match the perspective, lighting, and colors of attachment 1.`
+- Sesudahnya: `Additional instruction: <instruction>` bila terisi, lalu baris kosong dan
+  `Description of "<nama>": <deskripsi aset>` bila deskripsinya terisi.
+- Aturan gaya proyek tidak ikut: gambar asal sudah membawa gayanya, dan teks objek meminta pencahayaan dan warna
+  mengikuti potongan.
+- Teks pembungkus (`prompt`) sama dengan bagian 4.2.
+- `composedPrompt` dan `prompt` `null` bila aset tanpa gambar utama atau gambar panel tidak didukung.
+
+### 12.4 `POST claude/mark-text` untuk objek
+
+Badan sama (bagian 3.6), `assetId` aset objek, `scope` `object` atau tidak dikirim. Bahan ke Claude: nama proyek, gaya
+visual proyek, jenis aset (Prop (benda), Lokasi, Lainnya), nama dan deskripsi aset, cakupan "isi kotak tanda diganti
+dengan aset ini", dan catatan Ay. Instruksinya meminta ciri yang perlu tepat (bentuk, bahan, warna, ukuran relatif;
+untuk lokasi arsitektur dan suasana), melarang perubahan pada orang dan di luar kotak, dan tetap tanpa gambar, nama
+berkas, atau path.
+
+### 12.5 Layar
+
+- Di bawah daftar "Karakter yang seharusnya di tanda ini" ada kelompok "Atau benda, lokasi, dan aset lain" dengan
+  subjudul Prop, Lokasi, Lainnya. Pilihan memakai grup radio yang sama dengan karakter, jadi satu tanda tetap satu
+  sasaran. Aset tanpa gambar tampil nonaktif dengan alasan dan tautan "Buka aset <nama>".
+- Tanda di klien bertambah `target: "character" | "object"`; `markScope` mengirim `object` untuk target objek.
+- Acuan yang dikirim: gambar utama aset dengan keterangan "Isi tanda diganti mengikuti gambar ini dan deskripsi aset."
+  Kartu tanda menulis "<nama> · isi tanda". Layar hasil dan dialog Perbesar memakai acuan `role: "object"`.
+
+### 12.6 Bukti dan yang belum
+
+- Tes: `test/tandai-objek.test.mjs` (options, pratinjau Prop dan Lokasi, aset tanpa gambar, cakupan salah, bahan
+  Claude, dan alur lengkap lewat antrean Codex tiruan sampai versi baru dengan 0 piksel berbeda di luar kotak).
+- Belum terverifikasi: Codex asli mengganti benda atau latar di dalam kotak sesuai acuan (teks edit objek belum pernah
+  diuji lewat Codex), dan instruksi Claude asli untuk objek.
+
+## 13. Tandai lewat model gambar Topview
+
+Permintaan Ay 27 Nov 2026 (lewat Nisa). Ditulis Tia. Skema tetap versi 9; semua yang baru field opsional. Batas kotak,
+potongan, skala, dan tempel sama dengan Codex (`MARK_LIMITS`, bagian 2); yang berbeda hanya siapa yang membuat ulang
+potongan.
+
+### 13.1 Pilihan mesin dan model
+
+- Layar Tandai punya kelompok "Dibuat ulang oleh": Codex di PC ini, atau Model gambar Topview. Dengan Topview, pemilih
+  model (`ModelPicker` yang sama dengan Pengaturan) hanya menawarkan model dari `GET models` (capabilities hidup canvas
+  proyek) yang punya task `image_edit` dengan role `reference_image`. Catatan tiap model: "default Topview" untuk model
+  `preferred` dan "acuan paling banyak N" dari `max` role itu (batas efektif, `reference-limits.mjs`). Tidak ada nama
+  model yang ditulis di kode.
+- Pilihan disimpan di `settings.markModel` lewat `PATCH settings` yang ada: `null` (atau `"codex"`) berarti Codex,
+  lainnya id model Topview. Panjang paling banyak 160 karakter; teks kosong menjadi `null`. Bila model tersimpan tidak
+  ada lagi di daftar, layar memakai model `preferred` lalu model pertama.
+- Topview tidak bisa dipilih (radio nonaktif dengan alasan) bila Topview belum terhubung, canvas belum dipilih, daftar
+  model gagal dibaca (tombol "Muat ulang daftar model"), atau tidak ada model yang memenuhi syarat.
+
+### 13.2 Pratinjau (`POST panels/<pid>/marks/preview` dengan `model`)
+
+Urutan: 400 dan 404 bagian 3.2 lebih dulu (tanpa panggilan Topview), lalu capabilities dibaca, lalu perkiraan.
+
+```json
+{
+  "engine": "topview", "model": "gpt-image-2", "modelName": "GPT Image 2", "taskType": "image_edit",
+  "parameters": { "aspectRatio": "1:1", "resolution": "1K", "quality": "medium" },
+  "referenceMax": 16,
+  "marks": [ { "...": "sama dengan bagian 3.2", "prompt": "Reference images, in input order:\nimage 1 <<@ref1>>: ..." } ],
+  "costEstimate": { "credits": 0.4, "...": "bentuk readEstimate" }, "estimate": 0.4, "balance": 10,
+  "notes": [ "Memakai kredit Topview (kredit biasa). ..." ], "problems": [], "planSha": "…"
+}
+```
+
+- `parameters`: `resolveParameters` dengan pengaturan resolusi dan kualitas proyek dan rasio `1:1`. Model yang tidak
+  menawarkan `1:1` ditahan: hasil yang tidak persegi tidak bisa ditempel, sedangkan kreditnya tetap terpotong.
+- `inputs` dan `composedPrompt` sama dengan Codex (bagian 4 dan 12). `prompt` untuk Topview (`topviewMarkPrompt`):
+  daftar acuan di awal dengan satu penanda per gambar (`image N <<@refN>>: <teks lampiran>`), kalimat "Image 1 is the
+  image to edit. Every other image is a reference only: ...", baris kosong, lalu `composedPrompt` dengan "attachment N"
+  menjadi "image N". Aturan satu token per acuan mengikuti `renderMentions` (kontrak-aset.md bagian 8).
+- Perkiraan: `topview_estimate_task_credits` dengan `taskType: "image_edit"`, model, `inputImageCount` = jumlah gambar
+  yang dikirim (potongan ditambah acuan), dan `parameters`. Saldo dari `topview_get_credit` (`null` bila tidak terbaca).
+  Angka perkiraan ikut `planSha`, jadi harga yang berubah antara konfirmasi dan kirim dijawab 409 `plan-changed`.
+- Rencana Codex tidak memanggil Topview dan `planSha`-nya sama dengan sebelum bagian ini.
+
+Masuk `problems` (200, kirim ditahan), urut kira-kira:
+
+| Keadaan | Pesan (awal) |
+|---|---|
+| Topview belum terhubung | `Topview belum terhubung. Hubungkan di Pengaturan, atau pilih Codex.` |
+| Canvas belum dipilih | `Canvas tujuan belum dipilih. ...` |
+| Capabilities gagal dibaca | `Daftar model Topview tidak terbaca: <pesan Topview>` |
+| Model tidak ada di daftar | `Model "<id>" tidak ada di daftar model gambar Topview untuk canvas ini. ...` |
+| Model tanpa `image_edit` atau tanpa role `reference_image` | `<nama> tidak bisa mengedit gambar dengan acuan, jadi tidak bisa dipakai Tandai. ...` |
+| Rasio `1:1` tidak ada | `<nama> tidak menawarkan rasio 1:1, padahal potongan tanda persegi. ...` |
+| Jumlah gambar di atas `max` role | `Tanda ini mengirim <n> gambar (potongan dan <n-1> acuan), <nama> menerima paling banyak <max>. ...` |
+| Berkas acuan bukan PNG atau JPEG | `Gambar acuan <file> bukan PNG atau JPEG, jadi tidak bisa diunggah ke Topview. ...` |
+| `prompt` lebih dari `PROMPT_MAX` (4000) | `Prompt tanda <n> karakter, batas Topview 4000. ...` |
+| Perkiraan gagal dibaca | `Perkiraan biaya Topview tidak terbaca, jadi tanda belum bisa dikirim. ...` |
+
+`model` yang bukan teks, kosong, atau lebih dari 160 karakter: 400.
+
+### 13.3 Konfirmasi dan kirim
+
+- Layar: tombol "Buat ulang 1 bagian" untuk Topview membuka dialog "Kirim tanda ke Topview?" (dialog `confirm` yang
+  ada) berisi model, perkiraan, saldo, jumlah acuan yang diunggah, nomor versi hasil, dan bahwa pesanan yang sudah
+  diterima tidak bisa dihentikan. Tombolnya "Kirim, perkiraan <n> kredit". Tanpa menekannya tidak ada unggah atau
+  submit. Baris di bawah tombol kirim menulis model dan perkiraan.
+- Server: `POST panels/<pid>/marks` sama dengan bagian 3.3 (`confirm: true`, `planSha` terbaru). Job:
+
+```json
+{ "engine": "topview", "kind": "mark", "status": "queued", "canvasId": "canvas_a",
+  "model": "gpt-image-2", "modelName": "GPT Image 2", "taskType": "image_edit", "parameters": { "aspectRatio": "1:1", "...": "" },
+  "fromImageId": "img_…", "marks": [ { "id": "mk_…", "...": "", "prompt": "<prompt dengan penanda <<@refN>>>", "attachments": [ "..." ] } ],
+  "planSha": "…", "costEstimate": { "credits": 0.4, "...": "" } }
+```
+
+- Job masuk antrean generate Topview (`enqueueTopviewMark`, paling banyak 3 pesanan berjalan). Saat giliran:
+  1. Potongan dibuat dari gambar asal (sama dengan Codex, `sendSize` 1024) dan diunggah bersama tiap berkas acuan lewat
+     `prepare_topview_canvas_media_upload`, PUT, dan `create_topview_canvas_media_node` (pola frame Codex), satu node
+     gambar per berkas di baris scene panel itu. Tanpa kredit. Job mencatat `marks[i].inputNodes`.
+  2. Penanda `<<@refN>>` diganti `<<@shortCode>>` node ke-N, dan tiap input `{ role: "reference_image", source:
+     { kind: "canvas_node", nodeId }, mention: { shortCode } }`. Bila satu node tidak punya shortCode (dibaca ulang
+     sekali), penanda dibuang dan input dikirim tanpa mention.
+  3. Submit `image_edit` dengan `capabilityVersion` terbaru, lalu refresh dan unduh seperti generate panel (termasuk
+     batas acuan yang dipelajari, coba ulang `CAPABILITY_VERSION_EXPIRED`, dan "Cek lagi" untuk tahap `poll`/`download`).
+  4. Hasil unduhan ditempel dengan aturan yang sama (`storeMarkResult` di `server/mark-result.mjs`, dipakai juga job
+     Codex). Potongan kirim dan hasil Topview apa adanya disimpan di `marks/`.
+- Batal: yang masih antre bisa dibatalkan (`POST panels/<pid>/cancel`). Yang sudah terkirim tidak; layar tidak
+  menampilkan tombol hentikan untuk pesanan Topview yang berjalan.
+
+### 13.4 Gagal
+
+| `stage` | `errorCode` | Kapan | Kredit |
+|---|---|---|---|
+| `submit` | dari Topview | Penolakan submit, termasuk `Please subscribe to generate.` (disimpan apa adanya, tanpa coba ulang) | tidak terpotong |
+| `mark` | `source-missing`, `bad-source` | Gambar asal hilang atau berubah sebelum unggah | tidak terpotong |
+| `mark` | `reference-missing` | Berkas acuan hilang sebelum unggah | tidak terpotong |
+| `poll`, `download` | | Pemantauan atau unduh terhenti; "Cek lagi tanpa kredit baru" melanjutkan pesanan yang sama | sudah terpotong |
+| `generate` | | Topview melaporkan generate gagal | menurut Topview |
+| `mark` | `source-missing`, `not-png`, `bad-result`, `not-square` | Sesudah unduh, hasil tidak bisa ditempel. Hasil disimpan ke `trash/mk_<id>-hasil-ditolak.<ext>`; pesan "Hasil Topview ..." | sudah terpotong |
+
+Layar (`markFailure`): penolakan langganan berjudul "Topview menolak tanda ini: akun belum berlangganan paket." dengan
+keterangan bahwa kredit tidak terpotong, tanpa ajakan kirim ulang. Tahap `poll`/`download` bernode menampilkan tombol
+"Cek lagi tanpa kredit baru", bukan ajakan kirim ulang. Teks belum ditinjau Uci.
+
+### 13.5 Rekaman versi
+
+Sama dengan bagian 6, dengan perbedaan:
+
+- `model`, `modelName`: model Topview. `taskType: "mark"`. `canvasId`, `nodeId`, `taskId` versi tetap `null` (node
+  Topview berisi potongan, bukan gambar gabungan).
+- `cost: { estimate, actual }` seperti gambar Topview lain (`actual` dari log kredit, bisa "belum terkonfirmasi").
+- `mark.marks[i]` ditambah `engine: "topview"`, `model`, `canvasId`, `nodeId`, `taskId`, `inputNodeIds`, `ms`; `prompt`
+  berisi teks yang benar-benar dikirim (dengan shortCode). Tidak ada `threadId`.
+- Frame klip: versi hasil tandai (Codex maupun Topview) diunggah ke canvas saat klip dikirim (`clip-plan.mjs` dan
+  `placeCodexFrames` kini memeriksa `image.mark` selain `model: "codex"`).
+
+### 13.6 Bukti dan yang belum
+
+- Tes: `test/tandai-topview.test.mjs` (MCP Topview tiruan, tanpa kredit): pratinjau dengan capabilities dan perkiraan
+  tanpa unggah atau submit, model yang tidak bisa dipakai, batas acuan dari capabilities, tanpa konfirmasi dan
+  `planSha` lama, alur lengkap sampai versi baru dengan 0 piksel berbeda di luar kotak, `Please subscribe to generate.`
+  tanpa task dan tanpa potongan kredit, hasil tidak persegi dan JPEG ke `trash/`, `settings.markModel`, dan logika
+  layar.
+- Alur layar dijalankan di Chrome headless melawan server uji (port 4391, MCP tiruan, data sementara): pilih Topview,
+  dialog konfirmasi berisi perkiraan dan saldo, kirim, layar hasil "dibuat ulang oleh Topview (GPT Image 2)".
+- needs-verification: belum pernah dengan Topview asli. Belum terbukti: model mana yang benar-benar mengikuti
+  instruksi edit potongan dan wajah acuan; format berkas hasil (bila Topview mengirim JPEG atau WebP, hasil ditolak
+  `not-png` setelah kredit terpotong, karena `png.mjs` hanya membaca PNG); ukuran hasil `1:1` per model; apakah token
+  `<<@shortCode>>` node gambar unggahan diterima seperti kartu aset; dan apakah node unggahan langsung punya shortCode.
+  Uji pertama sebaiknya satu tanda dengan model murah sesudah akun berlangganan.
+- Node unggahan (potongan dan acuan, 2 sampai 3 per tanda) menumpuk di canvas proyek; belum ada pembersihan.

@@ -135,6 +135,9 @@ before(async () => {
   codex('success');
   app = await import('../server/index.mjs');
   await app.ready;
+  // Bar sinema (bawaan tercentang sejak 28 Nov 2026) dimatikan: berkas ini memeriksa aturan tempel "di luar kotak 0
+  // piksel berbeda" pada gambar asal 400 x 300. Hasil Tandai dengan bar diuji di bar-sinema.test.mjs.
+  await api('PATCH', inProject('/settings'), { cinemaBars: false });
 });
 
 after(async () => {

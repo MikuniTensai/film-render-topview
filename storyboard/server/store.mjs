@@ -21,7 +21,28 @@ import {
 } from './config.mjs';
 import { buildGreatToGrowContent } from './seed.mjs';
 import { emit, log } from './bus.mjs';
-import { MENTION_PATTERN, mentionToken, outfitMentions, outfitToken, parseMentions } from './plan.mjs';
+import {
+  CINEMA_RATIOS,
+  MENTION_PATTERN,
+  SHEET_FRAMES_MAX,
+  SUB_DEPTH_MAX,
+  childrenOf,
+  cinemaBand,
+  depthOf,
+  descendantIds,
+  mentionToken,
+  outfitMentions,
+  outfitToken,
+  panelCode,
+  parseMentions,
+  ratioValue,
+  sheetGrid,
+  treeOrder,
+} from './plan.mjs';
+import { PngError, decodePng, encodePng, pngInfo } from './png.mjs';
+import { letterboxPng } from './letterbox.mjs';
+import { cutRect, sheetCells } from './sheet-crop.mjs';
+import { SHEET_FIT, blankSheet, placeFrame, sheetSize } from './sheet-compose.mjs';
 import { ALL_SINGERS, lyricsFingerprint } from './lyrics.mjs';
 
 export function newId(prefix) {
@@ -486,10 +507,12 @@ export function updateSettings(projectId, patch) {
   const project = getProject(projectId);
   const next = pickStrings(
     patch,
-    ['canvasId', 'canvasName', 'model', 'aspectRatio', 'resolution', 'quality', 'stylePrompt', 'videoModel'],
-    { stylePrompt: 2000, canvasName: 200, videoModel: 160 },
+    ['canvasId', 'canvasName', 'model', 'aspectRatio', 'resolution', 'quality', 'stylePrompt', 'videoModel', 'markModel'],
+    { stylePrompt: 2000, canvasName: 200, videoModel: 160, markModel: 160 },
   );
   if ('videoModel' in next) next.videoModel = next.videoModel?.trim() || null;
+  // Pilihan terakhir di layar Tandai (kontrak-tandai.md 13.1): null atau "codex" berarti Codex, lainnya id model Topview.
+  if ('markModel' in next) next.markModel = next.markModel?.trim() || null;
   if ('songDurationSec' in patch) {
     const value = patch.songDurationSec;
     // Diketik Ay di Pengaturan (KV3). Batas atas hanya penjaga salah ketik.
@@ -497,6 +520,20 @@ export function updateSettings(projectId, patch) {
       throw new InputError(`Panjang lagu harus bilangan bulat 1 sampai ${SONG_MAX_SEC} detik, atau kosong.`);
     }
     next.songDurationSec = value;
+  }
+  // Bar hitam sinema (kontrak-bar-sinema.md): tanpa isian berarti tercentang 2.39:1, jadi proyek lama ikut bawaan.
+  if ('cinemaBars' in patch) {
+    if (typeof patch.cinemaBars !== 'boolean') throw new InputError('Isian "cinemaBars" harus true atau false.');
+    next.cinemaBars = patch.cinemaBars;
+  }
+  if ('cinemaBarsRatio' in patch) {
+    if (!CINEMA_RATIOS.includes(patch.cinemaBarsRatio)) throw new InputError(`Rasio bar sinema harus salah satu dari: ${CINEMA_RATIOS.join(', ')}.`);
+    next.cinemaBarsRatio = patch.cinemaBarsRatio;
+  }
+  // Kunci struktur wajah (kontrak-kunci-wajah.md): tanpa isian berarti menyala.
+  if ('faceLock' in patch) {
+    if (typeof patch.faceLock !== 'boolean') throw new InputError('Isian "faceLock" harus true atau false.');
+    next.faceLock = patch.faceLock;
   }
   Object.assign(project.settings, next);
   save(project);
@@ -556,11 +593,45 @@ export async function deleteScene(projectId, sceneId) {
   return structureChanged(project);
 }
 
-export function addPanel(projectId, sceneId) {
+/**
+ * Induk untuk sub adegan baru (kontrak-sub-adegan.md bagian 2), atau null bila `parentId` kosong. Induk harus di scene
+ * ini, belum di tingkat SUB_DEPTH_MAX, dan sub-nya sesudah ditambah `adding` tetap muat satu lembar (SHEET_FRAMES_MAX).
+ */
+function subParent(scene, parentId, adding) {
+  if (parentId === undefined || parentId === null) return null;
+  const parent = typeof parentId === 'string' ? scene.panels.find((panel) => panel.id === parentId) : null;
+  if (!parent) throw new NotFoundError('Panel induk di scene ini');
+  if (depthOf(scene.panels, parent) >= SUB_DEPTH_MAX) {
+    throw new InputError(`Sub adegan paling dalam ${SUB_DEPTH_MAX} tingkat, dan panel ini sudah di tingkat ${SUB_DEPTH_MAX}.`);
+  }
+  const kids = childrenOf(scene.panels, parent.id).length;
+  if (kids + adding > SHEET_FRAMES_MAX) {
+    throw new InputError(`Satu panel paling banyak punya ${SHEET_FRAMES_MAX} sub adegan (satu lembar storyboard). Panel ini sudah punya ${kids}.`);
+  }
+  return parent;
+}
+
+/** Sub pertama menjadikan induknya lembar storyboard; sesudah itu centangnya milik Ay. */
+function attachSubs(scene, parent, made) {
+  if (!childrenOf(scene.panels, parent.id).length) parent.storyboardSheet = true;
+  for (const panel of made) panel.parentId = parent.id;
+}
+
+/**
+ * Judul bawaan panel baru dari letaknya di pohon sesudah ditaruh: panel utama ke-n "Panel n", sub ke-n dari induknya
+ * "Sub n", sama dengan segmen terakhir nomornya (panelCode). Sub adegan tidak ikut menghitung nomor panel utama.
+ */
+function defaultTitle(panels, panel) {
+  const n = childrenOf(panels, panel.parentId ?? null).indexOf(panel) + 1;
+  return panel.parentId ? `Sub ${n}` : `Panel ${n}`;
+}
+
+export function addPanel(projectId, sceneId, parentId = null) {
   const { project, scene } = findScene(projectId, sceneId);
+  const parent = subParent(scene, parentId, 1);
   const panel = {
     id: newId('pn'),
-    title: `Panel ${scene.panels.length + 1}`,
+    title: '',
     prompt: '',
     aspectRatio: null,
     images: [],
@@ -569,9 +640,130 @@ export function addPanel(projectId, sceneId) {
     assetIds: [],
     model: null,
   };
-  scene.panels.push(panel);
+  if (parent) attachSubs(scene, parent, [panel]);
+  scene.panels = treeOrder([...scene.panels, panel]);
+  panel.title = defaultTitle(scene.panels, panel);
   structureChanged(project);
   return panel;
+}
+
+export const MAX_NEW_PANELS = 8;
+
+/**
+ * Panel baru di akhir scene dari adegan yang dipilih Ay (kontrak-mention-wajah.md bagian 11). Semua item dicek dulu dengan
+ * aturan PATCH panels/<pid> untuk panel kosong, lalu dibuat sekaligus; satu item salah berarti tidak ada yang dibuat.
+ * Dengan `parentId` adegannya menjadi sub adegan panel itu, sesudah sub yang sudah ada (kontrak-sub-adegan.md bagian 2).
+ */
+export function addPanels(projectId, sceneId, items, parentId = null) {
+  const { project, scene } = findScene(projectId, sceneId);
+  const max = parentId === null || parentId === undefined ? MAX_NEW_PANELS : SHEET_FRAMES_MAX;
+  if (!Array.isArray(items) || !items.length || items.length > max) {
+    throw new InputError(`Daftar adegan harus berisi 1 sampai ${max} item.`);
+  }
+  const parent = subParent(scene, parentId, items.length);
+  const made = items.map((item, index) => newPanelFromItem(project, item, index));
+  if (parent) attachSubs(scene, parent, made);
+  scene.panels = treeOrder([...scene.panels, ...made]);
+  for (const panel of made) panel.title ||= defaultTitle(scene.panels, panel);
+  structureChanged(project);
+  return made;
+}
+
+/**
+ * Satu adegan dari Claude menjadi panel baru (belum dimasukkan ke scene), dicek dengan aturan PATCH untuk panel kosong.
+ * Judul kosong diisi pemanggil dengan defaultTitle sesudah panel ditaruh, karena nomornya baru pasti di sana.
+ */
+function newPanelFromItem(project, item, index, label = 'items') {
+  checkObject(item, label);
+  const fields = pickStrings(item, ['title', 'prompt'], { title: 120, prompt: 3500 });
+  if (typeof fields.prompt !== 'string' || !fields.prompt.trim()) throw new InputError(`Adegan ${index + 1} belum punya Prompt visual.`);
+  const panel = {
+    id: newId('pn'),
+    title: fields.title?.trim() || '',
+    prompt: fields.prompt,
+    aspectRatio: null,
+    images: [],
+    activeImageId: null,
+    job: null,
+    assetIds: [],
+    model: null,
+  };
+  panel.assetIds = panelAssetIds(project, { prompt: '', assetIds: [] }, { prompt: panel.prompt }, { prompt: panel.prompt });
+  return panel;
+}
+
+/**
+ * Rencana Perintah ke Claude yang dipilih Ay (kontrak-mention-wajah.md bagian 12), tanpa hapus: hapus panel lewat
+ * DELETE panels/<pid> yang bisa diurungkan di layar. `edits` [{ panelId, title?, prompt? }] dicek dengan aturan PATCH,
+ * `adds` [{ title, prompt, after, parentId? }] dengan aturan POST panels `items` (`after` id panel scene ini atau null = di
+ * akhir; `parentId` menjadikannya sub terakhir panel itu, dengan `after` null),
+ * `order` null atau semua id panel scene ini sekarang. Semua dicek dulu lalu disimpan sekaligus: satu yang salah berarti
+ * tidak ada yang berubah. Panel yang hilang atau bertambah sejak Claude membaca scene: 409 scene-changed.
+ */
+export function applyPanelPlan(projectId, sceneId, plan) {
+  const { project, scene } = findScene(projectId, sceneId);
+  checkObject(plan, 'rencana');
+  const { edits = [], adds = [], order = null } = plan;
+  if (!Array.isArray(edits) || !Array.isArray(adds)) throw new InputError('Isian "edits" dan "adds" harus berupa daftar.');
+  if (adds.length > MAX_NEW_PANELS) throw new InputError(`Paling banyak ${MAX_NEW_PANELS} adegan baru sekali terapkan.`);
+  if (!edits.length && !adds.length && order === null) throw new InputError('Rencana tidak berisi perubahan.');
+  const byId = new Map(scene.panels.map((panel) => [panel.id, panel]));
+  const changed = () => new ConflictError('scene-changed', 'Panel scene ini berubah sejak Claude membacanya. Kirim perintahnya lagi.');
+  const known = (id) => {
+    if (!byId.has(id)) throw changed();
+    return byId.get(id);
+  };
+  const seen = new Set();
+  const changes = edits.map((edit) => {
+    checkObject(edit, 'edits');
+    const panel = known(edit.panelId);
+    if (seen.has(panel.id)) throw new InputError('Satu panel hanya boleh diubah sekali dalam satu rencana.');
+    seen.add(panel.id);
+    const fields = pickStrings(edit, ['title', 'prompt'], { title: 120, prompt: 3500 });
+    return { panel, fields, assetIds: panelAssetIds(project, panel, edit, fields) };
+  });
+  const made = adds.map((item, index) => {
+    const panel = newPanelFromItem(project, item, index, 'adds');
+    const after = item.after ?? null;
+    // `parentId`: sub baru dari panel itu, di akhir sub-nya (urutan pohon menaruhnya di sana). Tanpa itu, adegan sesudah
+    // sebuah sub menjadi sub sejajarnya (induk yang sama); sesudah panel utama atau di akhir scene menjadi panel utama.
+    if (item.parentId !== undefined && item.parentId !== null) {
+      if (after !== null) throw new InputError('Adegan baru dengan "parentId" tidak memakai "after".');
+      panel.parentId = known(item.parentId).id;
+    } else if (after !== null && known(after).parentId) panel.parentId = known(after).parentId;
+    return { panel, after };
+  });
+  // Batas kedalaman dan satu lembar per induk (kontrak-sub-adegan.md bagian 2), untuk semua tambahan sekaligus.
+  const adding = new Map();
+  for (const { panel } of made) if (panel.parentId) adding.set(panel.parentId, (adding.get(panel.parentId) || 0) + 1);
+  for (const [parentId, count] of adding) subParent(scene, parentId, count);
+  let list = scene.panels;
+  if (order !== null) {
+    if (!Array.isArray(order) || order.length !== byId.size || new Set(order).size !== byId.size) throw changed();
+    list = order.map(known);
+  }
+  for (const { panel, fields, assetIds } of changes) {
+    Object.assign(panel, fields);
+    if (assetIds) panel.assetIds = assetIds;
+  }
+  // Sama dengan attachSubs, sesudah semua dicek supaya rencana yang ditolak tidak mengubah apa pun.
+  for (const parentId of adding.keys()) if (!childrenOf(scene.panels, parentId).length) byId.get(parentId).storyboardSheet = true;
+  list = [...list];
+  const lastAfter = new Map(); // beberapa adegan sesudah panel yang sama tetap berurutan
+  for (const { panel, after } of made) {
+    if (after === null) {
+      list.push(panel);
+      continue;
+    }
+    const anchor = lastAfter.get(after) || after;
+    list.splice(list.findIndex((item) => item.id === anchor) + 1, 0, panel);
+    lastAfter.set(after, panel.id);
+  }
+  // Urutan dari Claude boleh memisahkan sub dari induknya; urutan pohon mengembalikannya, saudara tetap berurutan.
+  scene.panels = treeOrder(list);
+  for (const { panel } of made) panel.title ||= defaultTitle(scene.panels, panel);
+  structureChanged(project);
+  return made.map((item) => item.panel);
 }
 
 export function updatePanel(projectId, panelId, patch) {
@@ -581,7 +773,11 @@ export function updatePanel(projectId, panelId, patch) {
   // Model panel (G1, skema v5): null atau kosong = ikut model proyek.
   // Keberadaannya di Topview diperiksa saat preview, bukan di sini.
   if ('model' in fields) fields.model = fields.model?.trim() || null;
+  // Centang lembar storyboard (kontrak-aset.md bagian 10): field opsional, tidak ada = tidak dicentang.
+  if ('storyboardSheet' in patch && typeof patch.storyboardSheet !== 'boolean') throw new InputError('Isian "storyboardSheet" harus true atau false.');
   Object.assign(panel, fields);
+  if (patch.storyboardSheet === true) panel.storyboardSheet = true;
+  else if (patch.storyboardSheet === false) delete panel.storyboardSheet;
   if (assetIds) panel.assetIds = assetIds;
   if ('activeImageId' in patch) {
     const image = panel.images.find((item) => item.id === patch.activeImageId);
@@ -596,11 +792,15 @@ export function updatePanel(projectId, panelId, patch) {
   return panel;
 }
 
+/** Hapus panel beserta semua sub adegannya (kontrak-sub-adegan.md bagian 6); ditolak bila salah satunya sedang dibuat. */
 export async function deletePanel(projectId, panelId) {
   const { project, scene, panel } = findPanel(projectId, panelId);
+  const gone = new Set([panelId, ...descendantIds(scene.panels, panelId)]);
+  const removed = scene.panels.filter((item) => gone.has(item.id));
   if (hasActiveJob(panel)) throw new InputError('Panel ini sedang membuat gambar. Tunggu sampai selesai.');
-  await trashPanelImages(project, panel.images);
-  scene.panels = scene.panels.filter((item) => item.id !== panelId);
+  if (removed.some(hasActiveJob)) throw new InputError('Salah satu sub adegan panel ini sedang membuat gambar. Tunggu sampai selesai.');
+  for (const item of removed) await trashPanelImages(project, item.images);
+  scene.panels = scene.panels.filter((item) => !gone.has(item.id));
   return structureChanged(project);
 }
 
@@ -635,8 +835,10 @@ async function trashImages(project, images, dir = imagesDir(project.id)) {
 }
 
 // Versi hasil tandai membawa potongan dan hasil Codex di marks/ (kontrak-tandai.md bagian 7); keduanya ikut pindah.
+// Begitu juga berkas asli tanpa bar sinema (`unboxedFile`, kontrak-bar-sinema.md).
 async function trashPanelImages(project, images) {
   await trashImages(project, images);
+  await trashImages(project, images.flatMap((image) => (image.unboxedFile ? [{ file: image.unboxedFile }] : [])));
   const markFiles = images.flatMap((image) => (image.mark?.marks || []).flatMap((item) => [{ file: item.cropFile }, { file: item.resultFile }]));
   await trashImages(project, markFiles, marksDir(project.id));
 }
@@ -652,6 +854,8 @@ function emitPanel(project, panel) {
     job: panel.job,
     images: panel.images,
     activeImageId: panel.activeImageId,
+    // Hanya ada di panel yang pernah membuat varian lembar (kontrak-sub-adegan.md bagian 13).
+    variants: panel.variants,
   });
 }
 
@@ -673,6 +877,606 @@ export function addPanelImage(panelId, image, { activate = true } = {}) {
   emitPanel(project, panel);
   emit('projects', null);
   return panel;
+}
+
+const activeImage = (panel) => panel.images.find((item) => item.id === panel.activeImageId) || null;
+
+/**
+ * Menulis berkas satu versi gambar panel (hasil generate atau potongan lembar) dan mengembalikan isian rekamannya
+ * (kontrak-bar-sinema.md). Dengan bar sinema aktif untuk `frameRatio`: berkas utama `<id>.png` ber-bar, aslinya
+ * disimpan sebagai `<id>-asli.png` (`unboxedFile`), dan `cinemaBars: { ratio, top, bottom }` mencatat tebal bar dalam
+ * piksel. Berkas yang tidak bisa diolah (JPEG atau WebP dari Topview, PNG yang tidak didukung, gambar terlalu kecil)
+ * disimpan apa adanya dengan `cinemaBars: { ratio, skipped: alasan }` dan satu baris log. Tanpa bar (setelan mati, frame
+ * tegak atau persegi) rekamannya tanpa isian tambahan, seperti sebelum fitur ini.
+ */
+export async function writePanelImage(projectId, { id, extension, bytes, frameRatio, label }) {
+  const dir = imagesDir(projectId);
+  const file = `${id}.${extension}`;
+  await fsp.mkdir(dir, { recursive: true });
+  const band = cinemaBand(getProject(projectId).settings, frameRatio);
+  // shortcut: baca dan tulis PNG berjalan sinkron (sekitar 1 detik untuk gambar 2048 x 1152), jadi server diam selama
+  // itu; pindahkan ke worker thread bila terasa di layar.
+  const boxed = band && (extension === 'png' ? letterboxPng(bytes, band) : { skipped: `Berkas ${extension.toUpperCase()} tidak bisa diolah di server (hanya PNG).` });
+  if (!boxed || boxed.skipped) {
+    await fsp.writeFile(path.join(dir, file), bytes, { flag: 'wx' });
+    if (!boxed) return { file, bytes: bytes.length };
+    log('warn', `${label}: bar sinema ${band.ratio} tidak ditempel ke ${file}, berkas disimpan apa adanya. ${boxed.skipped}`, { projectId });
+    return { file, bytes: bytes.length, cinemaBars: { ratio: band.ratio, skipped: boxed.skipped } };
+  }
+  const unboxedFile = `${id}-asli.png`;
+  await fsp.writeFile(path.join(dir, unboxedFile), bytes, { flag: 'wx' });
+  await fsp.writeFile(path.join(dir, file), boxed.bytes, { flag: 'wx' });
+  return { file, bytes: boxed.bytes.length, unboxedFile, cinemaBars: { ratio: band.ratio, top: boxed.top, bottom: boxed.bottom } };
+}
+
+/** Kalimat log sesudah "tersimpan (berkas)." untuk hasil writePanelImage yang ber-bar. */
+export const barsNote = (saved) => (saved.unboxedFile ? ` Bar sinema ${saved.cinemaBars.ratio} ditempel; asli tanpa bar di ${saved.unboxedFile}.` : '');
+
+/**
+ * Apakah lembar yang baru digenerate jadi gambar aktif panelnya (kontrak-sub-adegan.md bagian 11): selalu bila panel
+ * belum punya gambar aktif. Lembar dari sub adegan juga menggantikan gambar aktif yang berupa lembar (hasil generate
+ * atau susunan), supaya induk menampilkan lembar terbaru. Gambar aktif yang bukan lembar (frame klip) tidak diganti.
+ */
+export const sheetActivates = (panel, storyboard) => !panel.activeImageId || Boolean(storyboard.subs && activeImage(panel)?.storyboard);
+
+/**
+ * Potongan sub dari lembar yang paling baru digenerate, atau null bila sub tidak punya potongan. Waktu lembar diambil
+ * dari `cropOf.sheetAt` (dicatat sejak 28 Nov 2026); potongan lama tanpa catatan itu memakai `createdAt` lembarnya selama
+ * lembar itu masih ada di panel induk. Lembar yang sudah dihapus dan tidak tercatat waktunya dianggap paling lama. Yang
+ * sama kuat: versi yang lebih belakang di sub. `createdAt` potongan sengaja tidak dipakai, karena potong manual dari
+ * Galeri atas lembar lama membuat potongan yang lebih baru daripada potongan lembar terbaru.
+ */
+function newestCrop(panels, sub) {
+  const sheetAt = ({ cropOf }) =>
+    cropOf.sheetAt ?? panels.find((item) => item.id === cropOf.panelId)?.images.find((item) => item.id === cropOf.imageId)?.createdAt ?? '';
+  let best = null;
+  for (const image of sub.images) if (image.cropOf && (!best || sheetAt(image) >= sheetAt(best))) best = image;
+  return best;
+}
+
+// Lembar susunan (composeSubSheet) dibuat dari gambar sub: potongan baliknya hanya salinan lebih kecil dari gambar itu.
+const COMPOSED_SHEET = 'Lembar ini disusun dari gambar sub adegan, jadi tidak dipotong atau disalin balik ke panel lain.';
+
+/** Lembar storyboard ber-`subs` yang boleh dipotong ke sub adegannya (bukan salinan, bukan lembar susunan). */
+function findSubSheet(projectId, panelId, imageId) {
+  const { project, scene, panel } = findPanel(projectId, panelId);
+  const image = panel.images.find((item) => item.id === imageId);
+  if (!image) throw new NotFoundError('Gambar');
+  if (!image.storyboard?.subs || image.copyOf) throw new InputError('Gambar ini bukan lembar storyboard sub adegan.');
+  if (image.composedOf) throw new InputError(COMPOSED_SHEET);
+  return { project, scene, panel, image };
+}
+
+/** Piksel lembar; berkas yang bukan PNG yang didukung menjadi InputError dengan alasannya. */
+async function readSheet(project, image) {
+  try {
+    return decodePng(await fsp.readFile(path.join(imagesDir(project.id), image.file)));
+  } catch (err) {
+    if (err.code === 'ENOENT') throw new NotFoundError('Berkas lembar storyboard');
+    if (err instanceof PngError) throw new InputError(`Lembar ini belum bisa dipotong. ${err.message}`);
+    throw err;
+  }
+}
+
+/**
+ * Lembar storyboard tampil juga di panel lain yang jadi frame-nya (kontrak-aset.md 10.8). Tiap panel mendapat salinan
+ * berkas dan id gambar sendiri: hapus versi memindah berkasnya ke trash, jadi berkas bersama akan hilang dari panel lain.
+ * Panel yang sudah punya salinan gambar ini atau sudah dihapus dilewati. Job panel lain tidak disentuh; salinan jadi
+ * gambar aktif hanya bila panel itu belum punya gambar aktif. Hasil: id panel yang mendapat salinan.
+ */
+export async function copySheetImage(projectId, panelId, imageId) {
+  const { project, panel } = findPanel(projectId, panelId);
+  const image = panel.images.find((item) => item.id === imageId);
+  if (!image) throw new NotFoundError('Gambar');
+  if (!image.storyboard || image.copyOf) throw new InputError('Gambar ini bukan lembar storyboard asli.');
+  if (image.composedOf) throw new InputError(COMPOSED_SHEET);
+  if (image.storyboard.subs) throw new InputError('Lembar ini dari sub adegan: frame-nya dipotong ke sub adegan, bukan disalin utuh.');
+  const hasCopy = (target) => target.images.some((item) => item.copyOf?.imageId === imageId);
+  const targetOf = (id) => project.scenes.flatMap((scene) => scene.panels).find((item) => item.id === id);
+  const copied = [];
+  for (const targetId of image.storyboard.panelIds) {
+    if (targetId === panelId || !targetOf(targetId) || hasCopy(targetOf(targetId))) continue;
+    const id = newId('img');
+    const file = `${id}${path.extname(image.file)}`;
+    try {
+      await fsp.copyFile(path.join(imagesDir(project.id), image.file), path.join(imagesDir(project.id), file), fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err.code === 'ENOENT') throw new NotFoundError('Berkas lembar storyboard');
+      throw err;
+    }
+    // Dicek ulang sesudah menyalin: panel bisa dihapus, atau salinan dibuat permintaan lain, selama menunggu disk.
+    const target = targetOf(targetId);
+    if (!target || hasCopy(target)) {
+      await trashImages(project, [{ file }]);
+      continue;
+    }
+    // Tanpa node canvas: node Topview milik gambar asli, dan Rapikan canvas memetakan satu node ke satu gambar.
+    target.images.push({ ...image, id, file, canvasId: null, nodeId: null, taskId: null, copyOf: { panelId, imageId } });
+    if (!target.activeImageId) target.activeImageId = id;
+    copied.push(target);
+  }
+  if (copied.length) {
+    save(project);
+    for (const target of copied) emitPanel(project, target);
+    emit('projects', null);
+  }
+  return copied.map((target) => target.id);
+}
+
+/**
+ * Lembar induk dipotong per frame ke sub adegannya (kontrak-sub-adegan.md bagian 4). Frame ke-n (kiri ke kanan, atas ke
+ * bawah) menjadi versi gambar baru di `storyboard.panelIds[n]` dengan `cropOf: { panelId, imageId, frame, approx }`;
+ * `approx` true bila gutter putih tidak ditemukan dan batasnya dibagi rata. Sub yang sudah dihapus atau sudah punya
+ * potongan lembar ini dilewati; potongan jadi gambar aktif bila sub belum punya gambar aktif. `replaceCrops` (potong
+ * otomatis sesudah generate, kontrak bagian 11): potongan juga menggantikan gambar aktif yang berupa potongan. Potong
+ * manual dari Galeri tidak memakainya, supaya lembar lama yang dipotong belakangan tidak menimpa potongan yang lebih baru.
+ * `only` (id sub): hanya frame sub itu yang dipotong, untuk pilih frame per sub (pickSheetFrame).
+ * Hanya PNG yang bisa dipotong (pembaca PNG sendiri, tanpa paket gambar). Hasil: id sub yang mendapat potongan.
+ */
+export async function cropSheetImage(projectId, panelId, imageId, { replaceCrops = false, only = null } = {}) {
+  const { project, panel, image } = findSubSheet(projectId, panelId, imageId);
+  const all = () => project.scenes.flatMap((scene) => scene.panels);
+  const hasCrop = (target) => target.images.some((item) => item.cropOf?.imageId === imageId);
+  const wanted = () =>
+    image.storyboard.panelIds
+      .map((id) => all().find((item) => item.id === id))
+      .map((target, frame) => ({ target, frame }))
+      .filter(({ target }) => target && !hasCrop(target) && (!only || target.id === only));
+  if (!wanted().length) return [];
+  const picture = await readSheet(project, image);
+  const frameRatio = panel.aspectRatio || project.settings.aspectRatio;
+  const { cells, approx } = sheetCells(picture, image.storyboard, ratioValue(frameRatio));
+  const made = [];
+  for (const { frame } of wanted()) {
+    const cell = cells[frame];
+    if (!cell) continue;
+    const id = newId('img');
+    // Lembarnya disimpan apa adanya; potongannya yang mendapat bar sinema, memakai rasio frame panel induk.
+    const saved = await writePanelImage(project.id, {
+      id,
+      extension: 'png',
+      bytes: encodePng(cutRect(picture, cell)),
+      frameRatio,
+      label: `${panel.title}: potongan frame ${frame + 1}`,
+    });
+    // Dicek ulang sesudah menulis: sub bisa dihapus, atau dipotong permintaan lain, selama menunggu disk.
+    const target = all().find((item) => item.id === image.storyboard.panelIds[frame]);
+    if (!target || hasCrop(target)) {
+      await trashPanelImages(project, [saved]);
+      continue;
+    }
+    const { storyboard, copyOf, variantOf, ...rest } = image;
+    target.images.push({
+      ...rest,
+      id,
+      ...saved,
+      canvasId: null,
+      nodeId: null,
+      taskId: null,
+      referenceNodeIds: [],
+      createdAt: new Date().toISOString(),
+      // `sheetAt`: waktu lembar digenerate, untuk newestCrop sesudah lembarnya dihapus dari induk. Varian yang dipilih
+      // lewat "Pakai lembar ini" memakai waktu dipilihnya, supaya potongannya menang atas varian lain di kelompoknya.
+      cropOf: { panelId, imageId, frame: frame + 1, approx, box: cell, sheetAt: variantOf?.usedAt ?? image.createdAt },
+    });
+    if (!target.activeImageId || (replaceCrops && activeImage(target)?.cropOf)) target.activeImageId = id;
+    made.push(target);
+  }
+  if (made.length) {
+    save(project);
+    for (const target of made) emitPanel(project, target);
+    emit('projects', null);
+  }
+  return made.map((target) => target.id);
+}
+
+// shortcut: kotak frame disimpan di memori per berkas dan rasio, tanpa batas jumlah; satu entri hanya beberapa angka,
+// pindahkan ke rekaman gambar bila menghitung ulang sesudah aplikasi dibuka lagi terasa lambat.
+const frameBoxCache = new Map();
+
+/**
+ * Kotak tiap frame lembar ber-`subs` tanpa memotong berkas (kontrak-sub-adegan.md bagian 13.6), untuk thumbnail "Pilih
+ * frame per sub" yang dipotong di klien. Aturannya sama dengan cropSheetImage, termasuk rasio frame panel induk.
+ * Hasil: `{ width, height, approx, frames: [{ panelId, frame, box }] }` (`frame` mulai 1, urut lembar).
+ */
+export async function sheetFrameBoxes(projectId, panelId, imageId) {
+  const { project, panel, image } = findSubSheet(projectId, panelId, imageId);
+  const frameRatio = panel.aspectRatio || project.settings.aspectRatio;
+  const key = `${project.id}/${image.file}/${frameRatio}`;
+  if (!frameBoxCache.has(key)) {
+    const picture = await readSheet(project, image);
+    const { cells, approx } = sheetCells(picture, image.storyboard, ratioValue(frameRatio));
+    frameBoxCache.set(key, { width: picture.width, height: picture.height, approx, cells });
+  }
+  const { cells, ...size } = frameBoxCache.get(key);
+  const frames = image.storyboard.panelIds.map((id, index) => ({ panelId: id, frame: index + 1, box: cells[index] })).filter((item) => item.box);
+  return { ...size, frames };
+}
+
+/**
+ * Pilih frame per sub (kontrak-sub-adegan.md bagian 13.6): frame lembar ini untuk satu sub adegan menjadi gambar aktif
+ * sub itu. Potongan frame itu yang sudah ada dipakai lagi; bila belum ada, hanya frame itu yang dipotong. Berlaku juga
+ * untuk sub yang gambar aktifnya hasil Tandai atau buatannya sendiri, karena Ay memilih sel ini sendiri; versi lamanya
+ * tetap di deretan versi. `cropOf.sheetAt` diisi waktu pilih, supaya "Perbarui lembar dari gambar sub" (newestCrop)
+ * memakai pilihan ini. Lembar induk dan sub lain tidak diubah.
+ * Hasil: `{ panelId, imageId, cropped }` (`cropped`: potongan baru dibuat).
+ */
+export async function pickSheetFrame(projectId, panelId, imageId, subId) {
+  const { project, scene, panel, image } = findSubSheet(projectId, panelId, imageId);
+  const frame = image.storyboard.panelIds.indexOf(subId);
+  if (frame < 0) throw new InputError('Sub adegan ini bukan frame lembar ini.');
+  const sub = () => project.scenes.flatMap((item) => item.panels).find((item) => item.id === subId);
+  const cropOf = () => sub()?.images.find((item) => item.cropOf?.imageId === imageId);
+  if (!sub()) throw new NotFoundError('Sub adegan');
+  const cropped = !cropOf();
+  if (cropped) await cropSheetImage(projectId, panelId, imageId, { only: subId });
+  // Dicek ulang sesudah memotong: sub atau potongannya bisa dihapus selama menunggu disk.
+  const target = sub();
+  const crop = cropOf();
+  if (!target || !crop) throw new NotFoundError('Sub adegan');
+  crop.cropOf.sheetAt = new Date().toISOString();
+  target.activeImageId = crop.id;
+  save(project);
+  emitPanel(project, target);
+  emit('projects', null);
+  const which = image.variantOf ? `varian ${image.variantOf.index}` : 'lembar';
+  log('info', `${scene.title} / ${panel.title}: frame ${frame + 1} ${which} dipakai sebagai gambar aktif ${target.title || 'sub adegan'}${cropped ? ' (dipotong baru)' : ''}.`, { projectId });
+  return { panelId: subId, imageId: crop.id, cropped };
+}
+
+/**
+ * Lembar induk disusun ulang dari gambar sub adegannya, tanpa generate (kontrak-sub-adegan.md bagian 10). Tiap sub
+ * langsung (urut pohon, paling banyak SHEET_FRAMES_MAX) mengisi satu sel; sel sub tanpa gambar dibiarkan kosong. Gambar
+ * tiap sub "terbaru, kecuali Tandai" (putusan Ay 28 Nov 2026): sub yang gambar aktifnya potongan memakai potongan dari
+ * lembar terbaru (newestCrop); gambar aktif lain (hasil Tandai, generate di sub itu) dipakai apa adanya; tanpa gambar
+ * aktif, versi terbarunya. Gambar yang dipakai sekaligus dijadikan gambar aktif sub. Hasilnya versi baru yang jadi
+ * gambar aktif induk, dengan `composedOf` berisi sumber tiap sel dan `composedFit` cara menaruhnya. Bila lembar susunan
+ * terbaru sudah memakai sumber, ukuran, dan cara yang sama, tidak ada versi baru (`unchanged`): lembar itu hanya
+ * dijadikan gambar aktif lagi.
+ * Hasil: `{ imageId, unchanged, frames, empty, over, moved }` (`over`: sub sesudah yang ke-SHEET_FRAMES_MAX, tidak
+ * ikut; `moved`: sub yang gambar aktifnya dipindah).
+ */
+export async function composeSubSheet(projectId, panelId) {
+  const read = () => {
+    const { project, scene, panel } = findPanel(projectId, panelId);
+    const subs = childrenOf(scene.panels, panelId);
+    const frames = subs.slice(0, SHEET_FRAMES_MAX).map((sub) => {
+      const active = activeImage(sub);
+      return { sub, code: panelCode(scene.panels, sub), image: (active?.cropOf ? newestCrop(scene.panels, sub) : active) || sub.images.at(-1) || null };
+    });
+    const composedOf = frames.map(({ sub, image }) => (image ? { panelId: sub.id, imageId: image.id } : null));
+    const grid = sheetGrid(frames.length);
+    const ratio = panel.aspectRatio || project.settings.aspectRatio;
+    const { width, height } = sheetSize(grid, ratio);
+    const aspectRatio = `${width}:${height}`;
+    return { project, scene, panel, subs, frames, composedOf, grid, ratio, aspectRatio, key: JSON.stringify([composedOf, aspectRatio, SHEET_FIT]) };
+  };
+  const result = ({ subs, frames, composedOf }, imageId, unchanged, moved) => ({
+    imageId,
+    unchanged,
+    frames: frames.length,
+    empty: composedOf.filter((item) => !item).length,
+    over: subs.length - frames.length,
+    moved: moved.length,
+  });
+  // Gambar yang mengisi sel dijadikan gambar aktif sub-nya. Hasil: sub yang gambar aktifnya berpindah.
+  const settle = ({ frames }) => {
+    const moved = frames.filter(({ sub, image }) => image && sub.activeImageId !== image.id);
+    for (const { sub, image } of moved) sub.activeImageId = image.id;
+    return moved.map(({ sub }) => sub);
+  };
+  const reuse = (now) => {
+    const { project, panel } = now;
+    const latest = panel.images.findLast((item) => item.composedOf);
+    // Lembar tanpa `composedFit` (disusun sebelum cover) tidak pernah sama, jadi selalu disusun ulang.
+    if (!latest || JSON.stringify([latest.composedOf, latest.parameters?.aspectRatio, latest.composedFit]) !== now.key) return null;
+    const moved = settle(now);
+    if (moved.length || panel.activeImageId !== latest.id) {
+      panel.activeImageId = latest.id;
+      save(project);
+      for (const item of [panel, ...moved]) emitPanel(project, item);
+      emit('projects', null);
+    }
+    return result(now, latest.id, true, moved);
+  };
+
+  const first = read();
+  if (!first.subs.length) throw new InputError('Panel ini belum punya sub adegan, jadi tidak ada gambar sub untuk disusun.');
+  if (!first.composedOf.some(Boolean)) {
+    throw new InputError('Belum ada sub adegan yang punya gambar. Generate lembar storyboard atau gambar sub adegannya dulu.');
+  }
+  const same = reuse(first);
+  if (same) return same;
+
+  // Semua berkas dicek dari kepalanya dulu, supaya gambar yang tidak bisa dibaca ditolak sebelum ada yang disusun.
+  const dir = imagesDir(projectId);
+  const sources = [];
+  const problems = [];
+  for (const [index, { code, image }] of first.frames.entries()) {
+    if (!image) continue;
+    try {
+      const bytes = await fsp.readFile(path.join(dir, image.file));
+      pngInfo(bytes);
+      sources.push({ index, code, bytes });
+    } catch (err) {
+      if (err.code === 'ENOENT') problems.push(`Sub adegan ${code}: berkas gambarnya tidak ada di folder proyek.`);
+      else if (err instanceof PngError) problems.push(`Sub adegan ${code}: ${err.message}`);
+      else throw err;
+    }
+  }
+  if (problems.length) {
+    throw new InputError(`Lembar belum bisa disusun. ${problems.join(' ')} Jadikan versi PNG yang bisa dibaca sebagai gambar aktif sub adegan itu, lalu coba lagi.`);
+  }
+  const { image: sheet, cells } = blankSheet(first.grid, first.ratio, first.frames.length);
+  for (const { index, code, bytes } of sources) {
+    try {
+      placeFrame(sheet, cells[index], decodePng(bytes));
+    } catch (err) {
+      if (err instanceof PngError) throw new InputError(`Lembar belum bisa disusun. Sub adegan ${code}: ${err.message}`);
+      throw err;
+    }
+    // shortcut: baca, skala, dan tulis PNG sinkron (sumber 2048 x 2048: 0,25 detik per gambar, 0,8 detik menulis lembar,
+    // diukur 28 Nov) dengan jeda giliran per gambar; pindahkan ke worker thread bila server terasa diam.
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const id = newId('img');
+  const file = `${id}.png`;
+  const bytes = encodePng(sheet);
+  await fsp.writeFile(path.join(dir, file), bytes, { flag: 'wx' });
+  // Dicek ulang sesudah menulis: sub bisa dihapus, gambar aktifnya berganti, atau permintaan lain menyusun lembar yang
+  // sama, selama menunggu disk.
+  let now;
+  try {
+    now = read();
+  } catch (err) {
+    await trashImages(first.project, [{ file }]);
+    throw err;
+  }
+  const again = now.key === first.key ? reuse(now) : null;
+  if (again || now.key !== first.key) {
+    await trashImages(now.project, [{ file }]);
+    if (again) return again;
+    throw new InputError('Gambar sub adegan berubah selagi lembar disusun. Tekan "Perbarui lembar dari gambar sub" lagi.');
+  }
+  const { project, scene, panel, frames, grid } = now;
+  const used = frames.flatMap(({ image }) => (image ? [image] : []));
+  const moved = settle(now);
+  panel.images.push({
+    id,
+    file,
+    bytes: bytes.length,
+    model: null,
+    modelName: 'Tanpa model',
+    taskType: 'compose',
+    // Ukuran lembar, bukan rasio sel: dipakai keterangan gambar, kartu canvas, dan pembanding `unchanged` di atas.
+    parameters: { aspectRatio: now.aspectRatio },
+    prompt: '',
+    assetIds: [...new Set(used.flatMap((image) => image.assetIds || []))],
+    outfitIds: Object.assign({}, ...used.map((image) => image.outfitIds || {})),
+    referenceNodeIds: [],
+    canvasId: null,
+    nodeId: null,
+    taskId: null,
+    createdAt: new Date().toISOString(),
+    cost: { quota: 'none', estimate: null, actual: null },
+    storyboard: { panelIds: frames.map(({ sub }) => sub.id), frames: frames.length, ...grid, subs: true },
+    composedOf: now.composedOf,
+    composedFit: SHEET_FIT,
+  });
+  panel.activeImageId = id;
+  save(project);
+  for (const item of [panel, ...moved]) emitPanel(project, item);
+  emit('projects', null);
+  const shifted = moved.length ? ` Gambar aktif ${moved.length} sub adegan dipindah ke yang terbaru.` : '';
+  log('info', `${scene.title} / ${panel.title}: lembar disusun dari gambar ${used.length} sub adegan (${file}), tanpa generate. Lembar ini jadi gambar aktif panel.${shifted}`, { projectId });
+  return result(now, id, false, moved);
+}
+
+/**
+ * Dipanggil antrean generate sesudah lembar tersimpan: lembar induk dipotong ke sub adegannya, lembar lama (frame dari
+ * panel sejajar) disalin utuh. Gagal hanya dicatat, lembar aslinya sudah aman.
+ */
+export async function copySheetToFrames(projectId, panelId, imageId) {
+  let subs = false;
+  try {
+    subs = Boolean(findPanel(projectId, panelId).panel.images.find((item) => item.id === imageId)?.storyboard?.subs);
+    if (subs) {
+      const ids = await cropSheetImage(projectId, panelId, imageId, { replaceCrops: true });
+      if (ids.length) log('info', `Lembar storyboard dipotong menjadi gambar ${ids.length} sub adegan.`, { projectId });
+      return;
+    }
+    const ids = await copySheetImage(projectId, panelId, imageId);
+    if (ids.length) log('info', `Lembar storyboard juga dipasang di ${ids.length} panel frame lain.`, { projectId });
+  } catch (err) {
+    log('warn', subs ? `Lembar storyboard tidak bisa dipotong ke sub adegan: ${err.message}` : `Lembar storyboard tidak bisa dipasang di panel frame lain: ${err.message}`, { projectId });
+  }
+}
+
+// ---------- Varian lembar storyboard (kontrak-sub-adegan.md bagian 13) ----------
+// Satu kiriman membuat N lembar. Varian 1 memakai prompt apa adanya; varian 2 dan seterusnya mendapat arahan variasi
+// (variantPrompt). Panel hanya punya satu job, jadi varian dikerjakan berurutan:
+// `panel.variants = { batchId, total, done: [index], failed: [{ index, error }], cancelled? }` mencatat kelompoknya,
+// `job.variant` dan `image.variantOf` (`{ batchId, index, total, directed }`) menandai job dan hasilnya; `directed`
+// menandai kelompok berarahan variasi (kelompok lama tanpa isian ini berprompt sama). Varian tidak dipotong ke
+// sub dan tidak menjadi gambar aktif sampai Ay menekan "Pakai lembar ini".
+
+export const VARIANTS_MAX = 12;
+
+/**
+ * Arahan variasi varian 2 sampai VARIANTS_MAX, urut indeks (laporan Ay 29 Nov 2026: varian berprompt sama keluar
+ * hampir identik, dan Codex tidak punya seed). `label` disalin di public/js/versi.js (VARIATION_LABELS).
+ */
+export const VARIATIONS = [
+  { label: 'Kamera dari sisi berlawanan', text: 'Move the camera to the opposite side of the action in every frame, so each subject is seen from its other side.' },
+  { label: 'Ukuran shot dan lensa ditukar', text: 'Swap the shot size in every frame: a wide frame becomes a close-up, a close frame becomes a wide shot, each with a different lens.' },
+  { label: 'Blocking, pose, dan ekspresi baru', text: 'Restage every frame with new blocking: different body positions, poses, gestures, and facial expressions for the same action.' },
+  { label: 'Aksen cahaya lain', text: 'Relight every frame within the same color grade: a different key light direction and a new accent, such as a rim light or a practical lamp in the set.' },
+  { label: 'Kamera rendah, lensa lebar', text: 'Put the camera low and looking up in every frame, with a wider lens than written.' },
+  { label: 'Kamera tinggi atau dari atas', text: 'Put the camera high and looking down, or straight overhead, in every frame, with a longer lens than written.' },
+  { label: 'Lewat foreground, lensa panjang', text: 'Shoot every frame through something in the foreground (a shoulder, a prop, glass) with a long lens and shallow depth of field.' },
+  { label: 'Komposisi tidak di tengah, arah hadap lain', text: 'Place every subject off-center with more empty space, and turn each subject to face a different direction with a different expression.' },
+  { label: 'Sisi kamera lain, shot lebih rapat, ekspresi lain', text: 'Move the camera to another side, frame every shot tighter, and give each character a different facial expression.' },
+  { label: 'Shot lebih lebar, kamera rendah, cahaya dari sisi lain', text: 'Frame every shot wider, put the camera low, and bring the accent light from the other side of the frame.' },
+  { label: 'Sudut tinggi, pose baru, cahaya dari belakang', text: 'Use a high angle, new poses and blocking, and a backlight or partial silhouette accent within the same grade in every frame.' },
+];
+
+/**
+ * Prompt varian ke-`index`: varian 1 persis `prompt`; varian berikutnya diawali arahan variasinya, sisa prompt (acuan,
+ * grid, bar sinema, gaya) tidak berubah. Arahan ditaruh paling depan dan menyebut dirinya menang atas catatan shot per
+ * frame, karena lembar menulis Shot, lensa, Depth, dan Light per frame yang selama ini diikuti model persis.
+ */
+export function variantPrompt(prompt, index) {
+  if (index < 2) return prompt;
+  const { text } = VARIATIONS[index - 2];
+  return `Alternate take ${index} of this image: ${text} Keep each frame's story beat, action, characters, faces, wardrobe, color grade, frame grid, and letterbox bars as described below. Where this direction conflicts with a frame's shot, lens, depth, framing, pose, or light notes below, follow this direction.\n\n${prompt}`;
+}
+
+/** Prompt tanpa arahan variasi dari prompt varian ke-`index` (variantPrompt). */
+const basePrompt = (prompt, index) => prompt.slice(variantPrompt('', index).length);
+
+/** Sambungan baris log sesudah satu varian tersimpan (Topview dan Codex). */
+export const VARIANT_KEPT = ' Belum dipotong ke sub adegan dan gambar aktif panel tidak berubah; pilih lewat "Pakai lembar ini".';
+
+/** Jumlah varian dari badan permintaan: tanpa isian berarti 1. Selain bilangan bulat 1 sampai VARIANTS_MAX ditolak. */
+export function checkVariantCount(value) {
+  if (value === undefined) return 1;
+  if (!Number.isInteger(value) || value < 1 || value > VARIANTS_MAX) {
+    throw new InputError(`Jumlah varian harus bilangan bulat 1 sampai ${VARIANTS_MAX}.`);
+  }
+  return value;
+}
+
+/** Memasang job antre varian pertama dan mencatat kelompok baru di panel. `job`: job antre biasa, tanpa `variant`. */
+export function startVariants(panelId, job, total) {
+  if (checkVariantCount(total) < 2) throw new InputError('Kelompok varian butuh paling sedikit 2 varian.');
+  const { panel } = locatePanel(panelId);
+  const batchId = newId('vb');
+  panel.variants = { batchId, total, done: [], failed: [] };
+  return setPanelJob(panelId, { ...job, variant: { batchId, index: 1, total, directed: true } });
+}
+
+/**
+ * Dipanggil antrean sesudah satu varian selesai (gambarnya sudah tersimpan) atau gagal dengan galat yang tidak
+ * menghentikan kelompok (`failure`: pesan galatnya); hasilnya dicatat di `done` atau `failed`. Memasang job antre varian
+ * berikutnya di panel dan mengembalikannya, atau mengosongkan job panel dan mengembalikan null bila kelompoknya habis,
+ * dibatalkan, atau sudah diganti kelompok lain.
+ */
+export function nextVariant(panelId, job, failure = null) {
+  let found;
+  try {
+    found = locatePanel(panelId);
+  } catch {
+    return null; // panel dihapus
+  }
+  const { project, panel } = found;
+  const batch = panel.variants?.batchId === job.variant.batchId ? panel.variants : null;
+  // Kelompoknya sudah diganti kelompok lain: job panel sekarang bukan milik job ini, jadi tidak disentuh.
+  if (!batch && panel.job?.variant?.batchId !== job.variant.batchId) return null;
+  if (batch && failure) batch.failed.push({ index: job.variant.index, error: failure });
+  else if (batch) batch.done.push(job.variant.index);
+  // Isian jalannya job (status, waktu, id pesanan, galat) tidak ikut ke varian berikutnya.
+  const { status, startedAt, commandId, nodeId, taskId, stage, error, errorCode, ...rest } = job;
+  const index = job.variant.index + 1;
+  const next =
+    batch && !batch.cancelled && index <= job.variant.total
+      ? {
+          ...rest,
+          // Kelompok dari versi sebelum arahan variasi (tanpa `directed`) tetap berprompt sama sampai habis.
+          prompt: job.variant.directed ? variantPrompt(basePrompt(job.prompt, job.variant.index), index) : job.prompt,
+          status: 'queued',
+          queuedAt: new Date().toISOString(),
+          variant: { ...job.variant, index },
+        }
+      : null;
+  panel.job = next;
+  save(project);
+  emitPanel(project, panel);
+  return next;
+}
+
+/** Batal: varian yang belum berjalan di kelompok panel ini tidak dijalankan lagi. */
+export function stopVariants(panelId) {
+  const { project, panel } = locatePanel(panelId);
+  if (!panel.variants || panel.variants.cancelled) return;
+  panel.variants.cancelled = true;
+  save(project);
+  emitPanel(project, panel);
+}
+
+function findVariant(projectId, panelId, imageId) {
+  const { project, scene, panel } = findPanel(projectId, panelId);
+  const image = panel.images.find((item) => item.id === imageId);
+  if (!image) throw new NotFoundError('Gambar');
+  if (!image.variantOf) throw new InputError('Gambar ini bukan varian lembar storyboard.');
+  return { project, scene, panel, image };
+}
+
+/**
+ * "Pakai lembar ini": varian terpilih menjadi gambar aktif induk dan dipotong ke sub adegannya. Potongannya menjadi
+ * gambar aktif sub kecuali gambar aktif sub itu hasil Tandai atau gambar buatannya sendiri (aturan potong otomatis,
+ * kontrak bagian 11); potongan varian ini yang sudah ada dipakai lagi, tidak dipotong ulang. `usedAt` membuat potongan
+ * varian terpilih dianggap paling baru oleh "Perbarui lembar dari gambar sub" (newestCrop). Lembar yang tidak bisa
+ * dipotong (bukan PNG) tetap menjadi gambar aktif, dan alasannya dikembalikan di `problem`.
+ * Hasil: `{ panelIds, problem }` (`panelIds`: sub yang gambar aktifnya menjadi potongan varian ini).
+ */
+export async function useSheetVariant(projectId, panelId, imageId) {
+  const { project, scene, panel, image } = findVariant(projectId, panelId, imageId);
+  const usedAt = new Date().toISOString();
+  image.variantOf.usedAt = usedAt;
+  panel.activeImageId = imageId;
+  const subs = () => image.storyboard.panelIds.map((id) => scene.panels.find((item) => item.id === id)).filter(Boolean);
+  const moved = [];
+  for (const sub of subs()) {
+    const crop = sub.images.find((item) => item.cropOf?.imageId === imageId);
+    if (!crop) continue;
+    crop.cropOf.sheetAt = usedAt;
+    if (sub.activeImageId !== crop.id && (!sub.activeImageId || activeImage(sub)?.cropOf)) {
+      sub.activeImageId = crop.id;
+      moved.push(sub);
+    }
+  }
+  save(project);
+  for (const item of [panel, ...moved]) emitPanel(project, item);
+  emit('projects', null);
+  let problem = null;
+  let cropped = [];
+  try {
+    cropped = await cropSheetImage(projectId, panelId, imageId, { replaceCrops: true });
+  } catch (err) {
+    if (!(err instanceof InputError) && !(err instanceof NotFoundError)) throw err;
+    problem = err.message;
+  }
+  const using = subs().filter((sub) => activeImage(sub)?.cropOf?.imageId === imageId);
+  log(
+    problem ? 'warn' : 'info',
+    `${scene.title} / ${panel.title}: varian ${image.variantOf.index} dari ${image.variantOf.total} dipakai sebagai lembar aktif. ${
+      problem ? `Belum dipotong ke sub adegan: ${problem}` : `${cropped.length} potongan baru; gambar aktif ${using.length} sub adegan memakai potongannya.`
+    }`,
+    { projectId },
+  );
+  return { panelIds: using.map((sub) => sub.id), problem };
+}
+
+/**
+ * "Hapus varian lain": varian lain di kelompok yang sama dipindah ke trash proyek; potongannya di sub adegan tidak ikut.
+ * Ditolak selama kelompok itu masih dibuat. Bila gambar aktif induk ikut terhapus, varian yang disimpan menggantikannya.
+ */
+export async function deleteOtherVariants(projectId, panelId, imageId) {
+  const { project, scene, panel, image } = findVariant(projectId, panelId, imageId);
+  const { batchId } = image.variantOf;
+  if (hasActiveJob(panel) && panel.job.variant?.batchId === batchId) {
+    throw new InputError('Kelompok varian ini masih dibuat. Tunggu sampai selesai, atau batalkan sisanya dulu.');
+  }
+  const gone = panel.images.filter((item) => item.variantOf?.batchId === batchId && item.id !== imageId);
+  if (!gone.length) return { deleted: 0 };
+  await trashPanelImages(project, gone);
+  panel.images = panel.images.filter((item) => !gone.includes(item));
+  if (gone.some((item) => item.id === panel.activeImageId)) panel.activeImageId = imageId;
+  save(project);
+  emitPanel(project, panel);
+  emit('projects', null);
+  log('info', `${scene.title} / ${panel.title}: ${gone.length} varian lain dipindah ke trash, varian ${image.variantOf.index} disimpan.`, { projectId });
+  return { deleted: gone.length };
 }
 
 const MARK_DECISIONS = ['used', 'kept'];
@@ -776,7 +1580,12 @@ export const MAX_ASSETS = 100;
 export const MAX_ASSET_IMAGES = 12;
 export const MAX_PANEL_ASSETS = 8;
 export const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
-const ASSET_FIELDS = ['kind', 'name', 'description', 'prompt'];
+const ASSET_FIELDS = ['kind', 'name', 'description', 'prompt', 'heightCm', 'weightKg'];
+// Tinggi dan berat badan Karakter (kontrak-aset.md bagian 11): opsional, null atau tidak ada = tidak dipakai di prompt.
+export const BODY_FIELDS = [
+  { key: 'heightCm', label: 'Tinggi badan', unit: 'cm', min: 50, max: 250 },
+  { key: 'weightKg', label: 'Berat badan', unit: 'kg', min: 20, max: 250 },
+];
 const EXTENSION_MIME = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
 
 export function findAsset(projectId, assetId) {
@@ -809,7 +1618,22 @@ function checkAssetFields(input, allowed) {
   for (const key of ['description', 'prompt']) {
     if (key in input) out[key] = checkText(input[key], key, ASSET_LIMITS[key]);
   }
+  for (const { key, label, unit, min, max } of BODY_FIELDS) {
+    if (!(key in input)) continue;
+    const value = input[key];
+    if (value !== null && !(Number.isInteger(value) && value >= min && value <= max)) {
+      throw new InputError(`${label} harus bilangan bulat ${min} sampai ${max} ${unit}, atau kosong.`);
+    }
+    out[key] = value;
+  }
   return out;
+}
+
+/** Tinggi dan berat badan hanya milik aset Karakter; `kind` = kategori sesudah perubahan ini. */
+function checkBodyKind(kind, fields) {
+  if (kind !== 'character' && BODY_FIELDS.some(({ key }) => fields[key] != null)) {
+    throw new InputError('Tinggi dan berat badan hanya untuk aset Karakter.');
+  }
 }
 
 function checkPanelAssetIds(project, value) {
@@ -887,7 +1711,9 @@ async function copyPanelImageFile(project, from, { pngJpegOnly = false } = {}) {
   const { panel } = findPanel(project.id, from.panelId);
   const image = panel.images.find((item) => item.id === from.imageId);
   if (!image) throw new NotFoundError('Gambar');
-  const extension = path.extname(image.file).slice(1).toLowerCase();
+  // Gambar ber-bar sinema: yang disalin berkas aslinya, supaya acuan aset tidak membawa bar hitam ke generate berikutnya.
+  const source = image.unboxedFile || image.file;
+  const extension = path.extname(source).slice(1).toLowerCase();
   if (!EXTENSION_MIME[extension]) throw new InputError('Berkas gambar panel ini bukan PNG, JPEG, atau WebP.');
   if (pngJpegOnly && extension === 'webp') {
     throw new UploadError(415, 'Gambar setelan harus PNG atau JPEG (batas unggah Topview). Gambar panel ini WebP.');
@@ -897,7 +1723,7 @@ async function copyPanelImageFile(project, from, { pngJpegOnly = false } = {}) {
   const target = path.join(assetsDir(project.id), file);
   await fsp.mkdir(assetsDir(project.id), { recursive: true });
   try {
-    await fsp.copyFile(path.join(imagesDir(project.id), image.file), target, fs.constants.COPYFILE_EXCL);
+    await fsp.copyFile(path.join(imagesDir(project.id), source), target, fs.constants.COPYFILE_EXCL);
   } catch (err) {
     if (err.code === 'ENOENT') throw new NotFoundError('Berkas gambar panel');
     throw err;
@@ -920,6 +1746,7 @@ export async function createAsset(projectId, input) {
   const { fromImage, ...rest } = checkObject(input, 'aset');
   const fields = checkAssetFields(rest, ASSET_FIELDS);
   if (!fields.kind || fields.name === undefined) throw new InputError('Kategori dan nama aset wajib diisi.');
+  checkBodyKind(fields.kind, fields);
   if (project.assets.length >= MAX_ASSETS) throw new InputError(`Maksimal ${MAX_ASSETS} aset per proyek.`);
   const now = new Date().toISOString();
   const asset = {
@@ -939,6 +1766,7 @@ export async function createAsset(projectId, input) {
     topview: {},
     createdAt: now,
     updatedAt: now,
+    ...Object.fromEntries(BODY_FIELDS.filter(({ key }) => fields[key] != null).map(({ key }) => [key, fields[key]])),
   };
   if (fromImage !== undefined) await copyPanelImage(project, asset, fromImage);
   project.assets.push(asset);
@@ -950,6 +1778,7 @@ export function updateAsset(projectId, assetId, patch) {
   const { project, asset } = findAsset(projectId, assetId);
   const { activeImageId, ...rest } = checkObject(patch, 'aset');
   const fields = checkAssetFields(rest, ASSET_FIELDS);
+  checkBodyKind(fields.kind ?? asset.kind, fields);
   if (activeImageId !== undefined && !asset.images.some((image) => image.id === activeImageId)) throw new NotFoundError('Gambar aset');
   Object.assign(asset, fields);
   if (activeImageId !== undefined) asset.activeImageId = activeImageId;

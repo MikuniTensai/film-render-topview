@@ -157,9 +157,10 @@ function frameInput(project, scene, frame, role, nodes, problems, notes) {
   }
   const where = `${label} "${panel.title || 'Tanpa judul'}"`;
   const onCanvas = image.nodeId && image.canvasId === project.settings.canvasId;
-  // Gambar Codex dibuat di PC ini; baru diunggah ke canvas saat klip dikirim (video.mjs), bukan saat pratinjau.
-  if (!onCanvas && image.model === 'codex') {
-    notes.push(`${where} buatan Codex diunggah ke canvas Topview saat klip dikirim (tanpa kredit).`);
+  // Gambar Codex dan versi hasil tandai (juga yang lewat Topview) dibuat di PC ini; baru diunggah ke canvas saat klip
+  // dikirim (video.mjs), bukan saat pratinjau.
+  if (!onCanvas && (image.model === 'codex' || image.mark)) {
+    notes.push(`${where} ${image.model === 'codex' ? 'buatan Codex' : 'hasil tandai'} diunggah ke canvas Topview saat klip dikirim (tanpa kredit).`);
     return { role, source: { kind: 'codex_upload', panelId: panel.id, imageId: image.id }, panelId: panel.id, imageId: image.id };
   }
   if (!onCanvas) {

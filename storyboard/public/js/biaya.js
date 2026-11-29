@@ -3,6 +3,7 @@
 export const NOT_RECORDED = 'Biaya tidak tercatat (dibuat sebelum pencatatan)';
 export const ORDINARY_CREDIT = 'Generate dari NiteMovie memakai kredit biasa, bukan Unlimited.';
 export const CODEX_QUOTA = 'Jatah Codex di PC ini, bukan kredit Topview';
+export const NO_COST = 'Tanpa biaya: disusun dari gambar sub adegan, tanpa generate';
 
 const credit = (value) => `${Number(value).toLocaleString('id-ID', { maximumFractionDigits: 2 })} kredit`;
 const known = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
@@ -30,6 +31,7 @@ export function creditNotice(items, total, balance) {
 export function costLines(cost) {
   if (!cost) return { estimate: NOT_RECORDED, actual: null, reason: null };
   if (cost.quota === 'codex') return { estimate: CODEX_QUOTA, actual: null, reason: null };
+  if (cost.quota === 'none') return { estimate: NO_COST, actual: null, reason: null };
   const estimate = cost.estimate;
   let estimateText = 'Perkiraan tidak tercatat (dikirim tanpa dialog konfirmasi)';
   if (estimate && known(estimate.credits)) {
@@ -51,7 +53,9 @@ export function costLines(cost) {
 /** Total biaya semua gambar dan klip satu proyek, dari rekaman yang tersimpan. */
 export function projectCost(project) {
   const records = project.scenes.flatMap((scene) => [
-    ...scene.panels.flatMap((panel) => panel.images),
+    // Salinan lembar storyboard di panel frame lain (copyOf), potongannya di sub adegan (cropOf), dan lembar yang
+    // disusun dari gambar sub (composedOf) bukan pesanan baru.
+    ...scene.panels.flatMap((panel) => panel.images.filter((image) => !image.copyOf && !image.cropOf && !image.composedOf)),
     ...(scene.clips || []).flatMap((clip) => clip.videos),
   ]);
   const summary = { orders: records.length, estimated: 0, estimatedCount: 0, confirmed: 0, confirmedCount: 0, unconfirmedCount: 0, unrecordedCount: 0, codexCount: 0 };

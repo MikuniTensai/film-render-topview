@@ -133,3 +133,7 @@ div.mark-toggle { cursor: default; }
 .compare-big figure { display: grid; gap: var(--space-1); min-width: 0; }
 .compare-big img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-control); background: var(--color-matte); }
 .compare-big figcaption { font-size: var(--text-md); }
+
+/* Kelompok aset objek (Prop, Lokasi, Lainnya) di bawah daftar karakter, kontrak-tandai.md bagian 12. */
+.object-group { display: grid; gap: var(--space-1); }
+.object-group-title { margin: 0; }

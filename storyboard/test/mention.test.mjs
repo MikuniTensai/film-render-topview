@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  FACE_LOCK_TEXT,
   composePrompt,
   faceNodeIds,
   mentionToken,
@@ -52,7 +53,7 @@ test('komposisi prompt akhir: satu token per acuan, kalimat peran memakai nama b
   const prompt = composePrompt(project, scene, panel, new Map([[M1, 'chr_1']]));
   assert.equal(
     prompt,
-    '<<@chr_1>> dances.\n\nIdentity reference Rina: Woman in chrome jacket. Face close-up references for Rina: 2 images.\n\nPearl white soundstage.\n\nChrome accents.',
+    `<<@chr_1>> dances.\n\nIdentity reference Rina: Woman in chrome jacket. Face close-up references for Rina: 2 images.\n\nPearl white soundstage.\n\nChrome accents.\n\n${FACE_LOCK_TEXT}`,
   );
   assert.equal(prompt.match(/<<@chr_1>>/g).length, 1);
 

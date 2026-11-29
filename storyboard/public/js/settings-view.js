@@ -2,6 +2,7 @@ import { html, useEffect, useMemo, useState } from '/vendor/preact-htm.js';
 import { api } from './api.js';
 import {
   attempt,
+  checkClaude,
   createCanvas,
   currentModel,
   editSettings,
@@ -18,6 +19,9 @@ import { ModelPicker } from './komponen.js';
 import { CostSection } from './biaya-view.js';
 import { SongSection, VideoSettingsSection } from './video-view.js';
 import { KanvasTidy } from './kanvas-view.js';
+import { ClaudeProfile } from './claude-view.js';
+import { CINEMA_RATIOS, cinemaBand, cinemaSettings, percentText } from './versi.js';
+import { FACE_LOCK_TEXT, faceLockOn } from './aset.js';
 
 const STYLE_LIMIT = 2000;
 
@@ -186,6 +190,25 @@ function CanvasSection({ settings, title }) {
   `;
 }
 
+/** Profil Claude Code berlaku untuk semua proyek, seperti koneksi Topview (docs/kontrak-claude.md bagian 9). */
+function ClaudeSection({ claude }) {
+  return html`
+    <section class="settings-section" aria-labelledby="set-claude">
+      <h2 id="set-claude" class="label-caps">Claude Code</h2>
+      <p class="prose meta">
+        Tulisan Claude di aplikasi ini memakai Claude Code yang sudah login di komputer ini. Bila langganan satu
+        profil kena batas pemakaian, pindah ke profil lain di sini.
+      </p>
+      <${ClaudeProfile} />
+      <div class="button-row">
+        <button type="button" class="button" disabled=${claude.checking} onClick=${() => checkClaude()}>
+          ${claude.checking ? 'Memeriksa…' : 'Cek login lagi'}
+        </button>
+      </div>
+    </section>
+  `;
+}
+
 // Saat model diganti, nilai lama yang tidak diterima model baru disesuaikan di sini,
 // supaya yang tampil di Pengaturan sama dengan yang nanti dikirim.
 function settingsForModel(model, settings) {
@@ -327,8 +350,58 @@ function ModelSection({ settings, models, ready }) {
   `;
 }
 
+/**
+ * Bar hitam sinema (docs/kontrak-bar-sinema.md): centang dan rasio bagian yang terlihat. Tanpa isian tersimpan berarti
+ * tercentang 2.39:1, jadi proyek lama tampil sama dengan proyek baru. Tidak butuh Topview.
+ */
+function CinemaSection({ settings }) {
+  const { enabled, ratio } = cinemaSettings(settings);
+  const band = cinemaBand(settings, settings.aspectRatio);
+  let hint = 'Hasil generate disimpan apa adanya, tanpa bar.';
+  if (band) {
+    hint = `Gambar panel baru dan potongan lembar di sub adegan disimpan ${settings.aspectRatio} dengan bar hitam atas dan bawah, masing-masing ${percentText(band.percent)}% tinggi gambar, sehingga bagian yang terlihat ${band.ratio}. Prompt ikut meminta komposisi di dalam bagian itu. Berkas asli tanpa bar tetap disimpan di folder proyek. Lembar storyboard-nya sendiri tidak diberi bar, dan gambar yang sudah ada tidak diubah.`;
+  } else if (enabled) {
+    hint = `Rasio default proyek ${settings.aspectRatio} bukan landscape yang lebih tinggi daripada ${ratio}, jadi bar tidak ditempel. Panel yang rasionya landscape tetap mendapat bar.`;
+  }
+  return html`
+    <section class="settings-section" aria-labelledby="set-bar">
+      <h2 id="set-bar" class="label-caps">Bar hitam sinema</h2>
+      <label class="checkbox">
+        <input type="checkbox" checked=${enabled} onChange=${(event) => editSettings({ cinemaBars: event.target.checked })} />
+        Tempel bar hitam atas dan bawah ke hasil generate
+      </label>
+      <label class="field">
+        <span class="field-label">Rasio bagian yang terlihat</span>
+        <select class="select" value=${ratio} disabled=${!enabled} onChange=${(event) => editSettings({ cinemaBarsRatio: event.target.value })}>
+          ${CINEMA_RATIOS.map((option) => html`<option key=${option} value=${option}>${option}</option>`)}
+        </select>
+      </label>
+      <p class="field-hint" data-testid="bar-hint">${hint}</p>
+    </section>
+  `;
+}
+
+/** Kunci struktur wajah (docs/kontrak-kunci-wajah.md). Tanpa isian tersimpan berarti menyala. */
+function FaceLockSection({ settings }) {
+  const enabled = faceLockOn(settings);
+  return html`
+    <section class="settings-section" aria-labelledby="set-face-lock">
+      <h2 id="set-face-lock" class="label-caps">Kunci struktur wajah</h2>
+      <label class="checkbox">
+        <input type="checkbox" role="switch" checked=${enabled} onChange=${(event) => editSettings({ faceLock: event.target.checked })} />
+        Jangan ubah wajah karakter dari acuannya
+      </label>
+      <p class="field-hint" data-testid="face-lock-hint">
+        ${enabled
+          ? `Panel yang mengirim gambar karakter sebagai acuan mendapat aturan tegas di akhir prompt: bentuk wajah, mata, hidung, bibir, garis rambut, warna kulit, dan usia harus sama dengan acuan dari sudut mana pun, termasuk profil kiri dan kanan di lembar wajah 3in1. Aturan ini berlaku juga untuk varian dengan arahan kamera. Ekspresi tetap boleh berubah. Untuk Topview, aturan ini memakai ${FACE_LOCK_TEXT.length + 2} karakter dari batas 4000.`
+          : 'Prompt hanya membawa kalimat acuan biasa. Wajah bisa bergeser saat sudut kamera atau pose berubah.'}
+      </p>
+    </section>
+  `;
+}
+
 export function SettingsView() {
-  const { project, topview, models } = useStore();
+  const { project, topview, models, claude } = useStore();
   const { settings } = project;
   const ready = topview.connected && Boolean(settings.canvasId);
 
@@ -343,6 +416,7 @@ export function SettingsView() {
       <div class="settings-col">
         <${ConnectionSection} topview=${topview} />
         ${topview.connected ? html`<${CanvasSection} settings=${settings} title=${project.title} />` : null}
+        <${ClaudeSection} claude=${claude} />
         <section class="settings-section" aria-labelledby="set-project">
           <h2 id="set-project" class="label-caps">Proyek</h2>
           <label class="field">
@@ -361,6 +435,8 @@ export function SettingsView() {
       </div>
       <div class="settings-col">
         <${ModelSection} settings=${settings} models=${models} ready=${ready} />
+        <${CinemaSection} settings=${settings} />
+        <${FaceLockSection} settings=${settings} />
         <${VideoSettingsSection} settings=${settings} ready=${ready} />
         <${SongSection} settings=${settings} />
 

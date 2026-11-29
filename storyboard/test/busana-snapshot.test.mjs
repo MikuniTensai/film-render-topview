@@ -1,6 +1,8 @@
 // Tolok ukur 1 rencana busana (RENCANA-BUSANA.md bagian 0, BS3 butir 1): proyek berbentuk data Ay tanpa setelan
 // menghasilkan rencana generate panel yang sama persis dengan v7. Snapshot di fixtures/busana-v7-plan.json dibuat oleh
 // tes ini sendiri saat dijalankan di kode v7 (8171de8) dengan BUSANA_SNAPSHOT_TULIS=1; tes ini hanya memakai rute v7.
+// Diperbarui sengaja 27 Nov 2026 (kontrak-aset.md 10.7, laporan Ay wajah lembar bergeser): bagian Codex `inputs[].text`,
+// `composedPrompt`, dan `prompt` memakai daftar acuan bernama; bagian Topview dan isian Codex lain sama persis dengan v7.
 // Server sungguhan, Topview dan Codex tiruan: tanpa kredit, tanpa jatah Codex.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,6 +34,11 @@ function ayLikeProject(id) {
   intro.model = 'codex';
   intro.prompt = `Lima member berjalan: ${members.map((asset) => `@{${asset.id}}`).join(', ')}. Gaya @{${style.id}}.`;
   intro.assetIds = [...members.map((asset) => asset.id), style.id];
+  // Bar sinema (bawaan tercentang sejak 28 Nov 2026) dimatikan: dengan centang itu mati, rencana harus tetap sama persis
+  // dengan v7. Kalimat dan isian `cinema` saat centangnya hidup diuji di bar-sinema.test.mjs.
+  project.settings.cinemaBars = false;
+  // Kunci wajah (bawaan menyala sejak 29 Nov 2026) dimatikan dengan alasan yang sama; diuji di kunci-wajah.test.mjs.
+  project.settings.faceLock = false;
   return project;
 }
 

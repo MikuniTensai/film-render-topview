@@ -204,7 +204,7 @@ const job = (status, extra = {}) => ({ engine: 'codex', kind: 'mark', status, fr
 const plain = (id) => ({ id, file: `${id}.png`, modelName: 'Codex', parameters: { aspectRatio: '16:9' } });
 const made = (id, markId, decision = null, fromImageId = 'img_14') => ({ ...plain(id), mark: { fromImageId, decision, decidedAt: null, marks: [record(markId)] } });
 const panelOf = (images, extra = {}) => ({ id: 'pn_1', images, activeImageId: 'img_14', job: null, ...extra });
-const mark = (extra = {}) => ({ box: { x: 385, y: 0, side: 300 }, assetId: FARA, withOutfit: false, instruction: '', note: null, ...extra });
+const mark = (extra = {}) => ({ box: { x: 385, y: 0, side: 300 }, assetId: FARA, target: 'character', withOutfit: false, instruction: '', note: null, ...extra });
 const draft = (extra = {}) => ({ imageId: 'img_14', mark: mark(), undo: null, notice: null, sentId: null, ...extra });
 
 test('badan pratinjau dan kirim: larik marks berisi tepat satu tanda, cakupan dari centang setelan, instruksi dirapikan', () => {
@@ -321,7 +321,7 @@ test('membuka mode Tandai: lanjut tanda yang belum dikirim, mulai baru di gambar
 
 test('yang menahan kirim di klien, dan pesan job tandai yang gagal', () => {
   assert.deepEqual(draftProblems(null), ['Buat satu tanda di gambar dulu.']);
-  assert.deepEqual(draftProblems(mark({ assetId: null })), ['Tanda 1: pilih karakternya.']);
+  assert.deepEqual(draftProblems(mark({ assetId: null })), ['Tanda 1: pilih karakter atau asetnya.']);
   assert.deepEqual(draftProblems(mark()), []);
 
   // Bentuk job gagal dari server (kontrak bagian 5): `stage` "codex" untuk galat Codex, "mark" untuk potong dan tempel.

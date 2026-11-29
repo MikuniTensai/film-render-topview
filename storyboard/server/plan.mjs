@@ -96,6 +96,35 @@ function wardrobeText(outfit) {
   return `Wardrobe "${outfit.name}"${text ? `: ${text}` : '.'}`;
 }
 
+// --- Tinggi dan berat badan Karakter (docs/kontrak-aset.md bagian 11). Salinan di public/js/versi.js. ---
+
+const heightOf = (asset) => (asset.kind === 'character' && asset.heightCm) || null;
+
+/** "Vinka: about 158 cm tall, about 50 kg." atau '' bila Karakter itu tidak punya isian. Angka apa adanya, tanpa menafsir bentuk tubuh. */
+export function bodyText(asset) {
+  if (asset.kind !== 'character') return '';
+  const parts = [asset.heightCm && `about ${asset.heightCm} cm tall`, asset.weightKg && `about ${asset.weightKg} kg`].filter(Boolean);
+  return parts.length ? `${asset.name}: ${parts.join(', ')}.` : '';
+}
+
+/**
+ * Kalimat urutan tinggi untuk dua Karakter atau lebih yang punya tinggi, atau '': model gambar lebih patuh pada
+ * perbandingan daripada angka mutlak. Yang sama tinggi disebut sama tinggi.
+ */
+export function heightOrderText(assets) {
+  const steps = new Map();
+  for (const asset of assets) if (heightOf(asset)) steps.set(asset.heightCm, [...(steps.get(asset.heightCm) || []), asset.name]);
+  const sorted = [...steps].sort((a, b) => b[0] - a[0]);
+  if (sorted.reduce((sum, [, names]) => sum + names.length, 0) < 2) return '';
+  const list = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
+  if (sorted.length === 1) return `Height when they stand together: ${list(sorted[0][1])} are the same height (${sorted[0][0]} cm).`;
+  const parts = sorted.map(([cm, names], index) => {
+    if (index) return `then ${list(names)}${names.length > 1 ? ' at the same height' : ''} (${cm} cm)`;
+    return names.length > 1 ? `${list(names)} are the tallest, at the same height (${cm} cm)` : `${names[0]} is the tallest (${cm} cm)`;
+  });
+  return `Height order when they stand together: ${parts.join(', ')}.`;
+}
+
 /**
  * Deskripsi aset terpilih panel, urut `panel.assetIds`. Aset Style masuk ke
  * bagian gaya, sisanya sesudah prompt panel. Aset tanpa deskripsi dilewati,
@@ -104,15 +133,20 @@ function wardrobeText(outfit) {
  * nama aset bila tokennya sudah muncul di prompt panel lewat sebutan @.
  * `faces` (id aset -> jumlah): detail wajah yang benar-benar dikirim, bila sebagian dibuang karena batas acuan.
  * `outfits` (hasil panelOutfits): Karakter bersetelan mendapat kalimat Wardrobe, juga bila dikirim sebagai teks saja.
+ * Karakter yang punya tinggi atau berat badan mendapat frasa bodyText di akhir paragrafnya (dengan nama, bukan token,
+ * supaya token Topview tetap satu per acuan); dua Karakter bertinggi atau lebih menambah satu kalimat urutan tinggi.
  */
 export function assetTexts(project, panel, mentions = null, faces = null, outfits = null) {
   const subject = [];
   const style = [];
   const inline = new Set(parseMentions(panel.prompt));
+  const picked = [];
   for (const id of panel.assetIds || []) {
     const asset = (project.assets || []).find((item) => item.id === id);
     if (!asset) continue;
+    picked.push(asset);
     const text = asset.description.trim();
+    const body = bodyText(asset);
     const code = asset.kind !== 'style' ? mentions?.get(id) : undefined;
     const outfit = outfits?.get(id)?.outfit;
     if (code) {
@@ -120,19 +154,46 @@ export function assetTexts(project, panel, mentions = null, faces = null, outfit
       const sent = faces?.get(id) ?? faceCount(asset);
       const faceText = sent ? ` Face close-up references for ${asset.name}: ${sent} image${sent > 1 ? 's' : ''}.` : '';
       const role = outfit ? 'Identity and wardrobe reference' : ROLE_SENTENCE[asset.kind];
-      subject.push(`${role} ${who}${text ? `: ${text}` : '.'}${outfit ? ` ${wardrobeText(outfit)}` : ''}${faceText}`);
-    } else if (outfit) subject.push([text, wardrobeText(outfit)].filter(Boolean).join(' '));
-    else if (text) (asset.kind === 'style' ? style : subject).push(text);
+      subject.push(`${role} ${who}${text ? `: ${text}` : '.'}${outfit ? ` ${wardrobeText(outfit)}` : ''}${faceText}${body ? ` ${body}` : ''}`);
+    } else if (outfit) subject.push([text, wardrobeText(outfit), body].filter(Boolean).join(' '));
+    else if (text || body) (asset.kind === 'style' ? style : subject).push([text, body].filter(Boolean).join(' '));
   }
+  const order = heightOrderText(picked);
+  if (order) subject.push(order);
   return { subject, style };
 }
 
-/** Prompt panel, deskripsi aset, gaya visual, lalu deskripsi aset Style. Satu baris kosong di antaranya. */
-export function composePrompt(project, scene, panel, mentions = null, faces = null, outfits = null) {
+/**
+ * Prompt panel, kalimat bar sinema, deskripsi aset, gaya visual, deskripsi aset Style, lalu paragraf kunci wajah. Satu
+ * baris kosong di antaranya. `cinema`: hasil cinemaSentence untuk panel tunggal; lembar membawa kalimatnya sendiri di sheetPanel.
+ */
+export function composePrompt(project, scene, panel, mentions = null, faces = null, outfits = null, cinema = '') {
   const style = (scene.styleOverride || '').trim() || (project.settings.stylePrompt || '').trim();
   const assets = assetTexts(project, panel, mentions, faces, outfits);
-  return [renderMentions(project, panel.prompt.trim(), mentions), ...assets.subject, style, ...assets.style].filter(Boolean).join('\n\n');
+  return [renderMentions(project, panel.prompt.trim(), mentions), cinema, ...assets.subject, style, ...assets.style, faceLockText(project, panel, mentions)]
+    .filter(Boolean)
+    .join('\n\n');
 }
+
+// --- Kunci struktur wajah (docs/kontrak-kunci-wajah.md). Salinan di public/js/aset.js. ---
+
+/** Setelan kunci wajah proyek. Tanpa isian berarti menyala, jadi proyek lama ikut bawaan. */
+export const faceLockOn = (settings) => settings.faceLock ?? true;
+
+// Paling akhir di prompt dan menyebut dirinya menang atas arahan kamera dan "Alternate take" (variantPrompt di
+// store.mjs), yang ditaruh paling depan. Ekspresi tetap boleh berubah: varian 4 meminta ekspresi baru.
+export const FACE_LOCK_TEXT =
+  'Face lock, overriding any camera, pose, light or alternate-take direction: every referenced character keeps the exact face structure of their reference images. Do not change skull or jaw shape, eyes, nose, lips, brows, ears, hairline, proportions, skin tone or age. The face matches the references from every angle; the left and right profiles of a 3-in-1 face sheet, when given, set the side view. Expressions may change, face structure may not.';
+
+/** Paragraf kunci wajah, atau '' bila setelannya mati atau tidak ada Karakter panel yang dikirim sebagai gambar acuan (`mentions`). */
+export function faceLockText(project, panel, mentions) {
+  if (!faceLockOn(project.settings) || !mentions?.size) return '';
+  const referenced = (panel.assetIds || []).some((id) => mentions.has(id) && (project.assets || []).find((item) => item.id === id)?.kind === 'character');
+  return referenced ? FACE_LOCK_TEXT : '';
+}
+
+/** Tambahan pesan batas prompt Topview, seperti cinemaCharsText. */
+export const faceLockCharsText = (text) => `Aturan kunci wajah menyumbang ${text.length + 2} karakter; sakelarnya ada di Pengaturan.`;
 
 /**
  * Input `reference_image` untuk acuan yang siap: kartu aset dengan mention, lalu
@@ -294,6 +355,270 @@ export function validatePrompt(panel, prompt, assetChars = 0, outfitChars = 0) {
   }
   return null;
 }
+
+// --- Lembar storyboard per scene (docs/kontrak-aset.md bagian 10) ---
+
+export const SHEET_FRAMES_MAX = 9;
+export const SHEET_FRAMES_MIN = 2;
+// Kolom x baris per jumlah frame: paling banyak 3 kolom supaya tiap frame tetap cukup besar di satu gambar.
+const SHEET_GRID = { 2: [2, 1], 3: [3, 1], 4: [2, 2], 5: [3, 2], 6: [3, 2], 7: [3, 3], 8: [3, 3], 9: [3, 3] };
+
+export const ratioValue = (ratio) => {
+  const match = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(ratio || '');
+  return match && Number(match[1]) > 0 && Number(match[2]) > 0 ? Number(match[1]) / Number(match[2]) : null;
+};
+
+// --- Bar hitam sinema (docs/kontrak-bar-sinema.md). Salinan di public/js/versi.js. ---
+
+export const CINEMA_RATIOS = ['2.39:1', '2:1', '1.85:1'];
+
+/** Setelan bar sinema proyek. Tanpa isian berarti bawaan: tercentang, 2.39:1. Proyek lama tidak punya isiannya. */
+export const cinemaSettings = (settings) => ({
+  enabled: settings.cinemaBars ?? true,
+  ratio: CINEMA_RATIOS.includes(settings.cinemaBarsRatio) ? settings.cinemaBarsRatio : CINEMA_RATIOS[0],
+});
+
+/**
+ * Pita terlihat untuk frame berasio `frameRatio`: `{ ratio, band, frame, percent }`, atau null bila bar tidak berlaku.
+ * Bar hanya untuk frame landscape yang lebih tinggi daripada pita: frame tegak atau persegi akan tertutup hampir
+ * seluruhnya, dan frame yang sudah selebar pita tidak butuh bar. `percent`: tinggi tiap bar terhadap tinggi frame,
+ * satu angka di belakang koma (16:9: 12.8 untuk 2.39:1, 5.6 untuk 2:1, 2 untuk 1.85:1).
+ */
+export function cinemaBand(settings, frameRatio) {
+  const { enabled, ratio } = cinemaSettings(settings);
+  const frame = ratioValue(frameRatio);
+  const band = ratioValue(ratio);
+  if (!enabled || !frame || frame <= 1 || frame >= band) return null;
+  return { ratio, band, frame, percent: Math.round((1 - frame / band) * 500) / 10 };
+}
+
+/**
+ * Kalimat komposisi untuk prompt panel tunggal (`sheet` false) atau lembar (`sheet` true), atau '' tanpa pita. Gambar
+ * tetap diminta penuh; bar ditempel aplikasi sesudah gambar jadi (letterbox.mjs), bukan digambar model.
+ */
+export function cinemaSentence(band, sheet = false) {
+  if (!band) return '';
+  return sheet
+    ? `Compose every frame for a ${band.ratio} cinema crop: the top and bottom ${band.percent}% of each frame will be covered by black bars afterwards, so keep every face, eye line, hand action and key prop inside the central horizontal band of its frame, and fill the whole frame with the scene without drawing the bars.`
+    : `Compose for a ${band.ratio} cinema crop: the top and bottom ${band.percent}% of the image will be covered by black bars afterwards, so keep every face, eye line, hand action and key prop inside the central horizontal band, and fill the whole image with the scene without drawing the bars.`;
+}
+
+/** Tambahan pesan batas prompt: kalimat bar sinema ikut dihitung (dengan pemisahnya), dan bisa dimatikan Ay. */
+export const cinemaCharsText = (sentence) => `Kalimat bar sinema menyumbang ${sentence.length + 2} karakter; centangnya ada di Pengaturan.`;
+
+// --- Pohon sub adegan (docs/kontrak-sub-adegan.md) ---
+// Panel tetap rata di scene.panels; `parentId` opsional menunjuk panel induk di scene yang sama. Urutan simpan selalu
+// urutan pohon (induk lalu sub-subnya), jadi pemakai lama yang membaca scene.panels melihat sub tepat sesudah induknya.
+
+/** Kedalaman paling dalam: panel di tingkat ini tidak bisa punya sub lagi (indentasi daftar scene dan konteks Claude). */
+export const SUB_DEPTH_MAX = 5;
+
+export const childrenOf = (panels, id) => panels.filter((panel) => (panel.parentId ?? null) === id);
+
+/** Tingkat panel: 1 untuk panel tanpa induk. */
+export function depthOf(panels, panel) {
+  let depth = 1;
+  const seen = new Set([panel.id]);
+  for (let at = panel; at.parentId; depth += 1) {
+    at = panels.find((item) => item.id === at.parentId);
+    if (!at || seen.has(at.id)) break;
+    seen.add(at.id);
+  }
+  return depth;
+}
+
+/** Nomor panel di pohon scene: 01, 01.2, 01.2.1. Sama dengan panelTree di public/js/pohon.js. */
+export function panelCode(panels, panel) {
+  const chain = [];
+  const seen = new Set();
+  for (let at = panel; at && !seen.has(at.id); at = panels.find((item) => item.id === at.parentId)) {
+    seen.add(at.id);
+    chain.unshift(childrenOf(panels, at.parentId ?? null).indexOf(at) + 1);
+  }
+  return [String(chain[0]).padStart(2, '0'), ...chain.slice(1)].join('.');
+}
+
+/** Id semua turunan panel (sub, sub dari sub, dan seterusnya). */
+export function descendantIds(panels, id) {
+  const out = [];
+  for (const child of childrenOf(panels, id)) out.push(child.id, ...descendantIds(panels, child.id));
+  return out;
+}
+
+/**
+ * Urutan pohon dari urutan sekarang: sesama saudara tetap berurutan, sub tepat sesudah induknya. `parentId` yang
+ * menunjuk panel yang tidak ada, dirinya sendiri, atau membentuk lingkaran dihapus (panel itu jadi panel utama).
+ */
+export function treeOrder(panels) {
+  const ids = new Set(panels.map((panel) => panel.id));
+  for (const panel of panels) if (panel.parentId && (!ids.has(panel.parentId) || panel.parentId === panel.id)) delete panel.parentId;
+  const out = [];
+  const placed = new Set();
+  const visit = (parentId) => {
+    for (const panel of panels) {
+      if ((panel.parentId ?? null) !== parentId || placed.has(panel.id)) continue;
+      placed.add(panel.id);
+      out.push(panel);
+      visit(panel.id);
+    }
+  };
+  visit(null);
+  // Sisa hanya bisa berupa lingkaran induk; diputus di panel pertamanya.
+  for (const panel of panels) {
+    if (placed.has(panel.id)) continue;
+    delete panel.parentId;
+    placed.add(panel.id);
+    out.push(panel);
+    visit(panel.id);
+  }
+  return out;
+}
+
+/**
+ * Frame lembar untuk panel ini. Panel yang punya sub: sub langsungnya (lembar induk, kontrak-sub-adegan.md bagian 3).
+ * Tanpa sub: panel sejajarnya (induk yang sama), yang untuk data tanpa sub berarti semua panel scene seperti dulu.
+ * Panel tanpa Prompt visual dilewati; lebih dari SHEET_FRAMES_MAX dipotong dari belakang.
+ * `skipped`: [{ panelId, title, reason: 'empty' | 'over' }]. `subs`: true bila frame berasal dari sub.
+ */
+export function sheetFrames(scene, owner = null) {
+  const kids = owner ? childrenOf(scene.panels, owner.id) : [];
+  const source = kids.length ? kids : owner ? childrenOf(scene.panels, owner.parentId ?? null) : scene.panels;
+  const frames = [];
+  const skipped = [];
+  for (const panel of source) {
+    if (!panel.prompt.trim()) skipped.push({ panelId: panel.id, title: panel.title, reason: 'empty' });
+    else if (frames.length >= SHEET_FRAMES_MAX) skipped.push({ panelId: panel.id, title: panel.title, reason: 'over' });
+    else frames.push(panel);
+  }
+  return { frames, skipped, subs: kids.length > 0 };
+}
+
+export const sheetGrid = (count) => {
+  const [columns, rows] = SHEET_GRID[count] || [1, 1];
+  return { columns, rows };
+};
+
+// Sel dianggap cocok dengan frame bila rasionya berbeda paling banyak 1,2 kali: frame mengisi paling sedikit 83% sel.
+const SHEET_FIT_MAX = 1.2;
+
+/**
+ * Susunan lembar untuk mesin yang hanya punya beberapa ukuran kanvas (Codex): grid dan kanvas dipilih bersama supaya
+ * sel berbentuk frame. Laporan Ay 28 Nov 2026: 6 frame 16:9 di tabel SHEET_GRID (3 x 2) dan kanvas 1536 x 1024 menjadi
+ * sel persegi. `canvases`: [{ ratio, width, height }]. Calon: 1 sampai 3 kolom, baris secukupnya (tanpa baris kosong),
+ * di tiap kanvas. Dari calon yang rasio selnya paling jauh SHEET_FIT_MAX dari rasio frame dipilih yang frame-nya paling
+ * besar (persegi panjang berasio frame terbesar yang muat di sel); bila tidak ada, dari calon yang rasionya terdekat.
+ * Seri: sel kosong paling sedikit, rasio terdekat, lalu kolom terbanyak (seperti SHEET_GRID).
+ * Hasil: `{ columns, rows, ratio }` dengan `ratio` rasio kanvas terpilih.
+ */
+export function sheetLayout(count, frameRatio, canvases) {
+  const frame = ratioValue(frameRatio) ?? 16 / 9;
+  const frames = Math.max(1, count);
+  const options = [];
+  for (const canvas of canvases) {
+    for (let columns = 1; columns <= Math.min(3, frames); columns += 1) {
+      const rows = Math.ceil(frames / columns);
+      const width = canvas.width / columns;
+      const height = canvas.height / rows;
+      options.push({
+        columns,
+        rows,
+        ratio: canvas.ratio,
+        // Dibulatkan supaya dua susunan yang sama besar benar-benar seri, bukan beda di angka pecahan terakhir.
+        off: Math.round(Math.abs(Math.log(width / height / frame)) * 1e6),
+        used: Math.round(Math.min(width, height * frame) ** 2 / frame),
+        empty: columns * rows - frames,
+      });
+    }
+  }
+  const limit = Math.round(Math.log(SHEET_FIT_MAX) * 1e6);
+  const nearest = Math.min(...options.map((item) => item.off));
+  const [best] = options
+    .filter((item) => item.off <= Math.max(limit, nearest))
+    .sort((a, b) => b.used - a.used || a.empty - b.empty || a.off - b.off || b.columns - a.columns);
+  return { columns: best.columns, rows: best.rows, ratio: best.ratio };
+}
+
+/** Rasio dari `options` (enum model) yang paling dekat dengan grid frame `frameRatio`, atau null bila tidak ada yang cocok. */
+export function sheetRatio(options, frameRatio, { columns, rows }) {
+  const frame = ratioValue(frameRatio) ?? 16 / 9;
+  const wanted = (columns * frame) / rows;
+  let best = null;
+  for (const option of options || []) {
+    const value = ratioValue(option);
+    if (!value) continue; // "auto" dan sejenisnya tidak bisa dibandingkan
+    const distance = Math.abs(Math.log(value / wanted));
+    if (!best || distance < best.distance) best = { option, distance };
+  }
+  return best?.option ?? null;
+}
+
+const oneLine = (text) => text.trim().replace(/\s+/g, ' ');
+
+/**
+ * Panel semu untuk composePrompt dan aturan acuan yang sudah ada: prompt berisi permintaan grid dan satu baris per
+ * frame (sebutan @ tetap berupa token), `assetIds` gabungan aset panel-panel frame urut kemunculan. `frameRatio`
+ * (rasio panel atau proyek) menyebut bentuk tiap frame; rasio yang tidak terbaca ("auto") tidak disebut. `cinema`:
+ * kalimat bar sinema untuk lembar (cinemaSentence), sesudah kalimat bentuk frame: frame tetap berasio `frameRatio`.
+ */
+export function sheetPanel(frames, grid, frameRatio = null, cinema = '') {
+  const value = ratioValue(frameRatio);
+  const shape = value && `${value > 1 ? 'landscape' : value < 1 ? 'portrait' : 'square'} ${frameRatio}`;
+  const head = [
+    `One storyboard sheet image: a grid of ${frames.length} numbered frames, ${grid.columns} columns by ${grid.rows} rows, read left to right and top to bottom.`,
+    // Laporan Ay 28 Nov 2026: frame jadi persegi karena model mengisi sel. Bentuk frame disebut dari rasionya, dan sisa
+    // sel yang tidak serasio dibiarkan putih (dulu "thin even white gutters", yang menyuruh frame mengisi sel).
+    shape
+      ? `Every frame is a separate shot of the same scene and one ${shape} picture; all frames are the same size. White gutters separate the frames: where a grid cell is not ${frameRatio}, the frame keeps its ${frameRatio} shape and the rest of the cell stays white.`
+      : 'Every frame is a separate shot of the same scene; all frames are the same size and shape, separated by white gutters.',
+    cinema,
+    'Each frame has its frame number small in its top-left corner. Keep the same characters, wardrobe, and visual style in every frame.',
+    // Laporan Ay 27 Nov 2026: wajah di lembar bergeser dari acuan. Tanpa nama aset supaya token Topview tetap satu per acuan.
+    'Every referenced character keeps exactly the face of their reference images in every frame, also in side views and small or blurred figures. Do not add extra people who look like a referenced character; a person without a reference image must look clearly different from every referenced character.',
+    'No captions, titles, or any other text besides the frame numbers. No watermark.',
+  ].filter(Boolean).join(' ');
+  const lines = frames.map((panel, index) => `Frame ${index + 1}${panel.title.trim() ? ` (${oneLine(panel.title)})` : ''}: ${oneLine(panel.prompt)}`);
+  return {
+    prompt: [head, ...lines].join('\n'),
+    assetIds: [...new Set(frames.flatMap((panel) => panel.assetIds || []))],
+  };
+}
+
+/**
+ * Panel semu lembar dari frame-frame scene untuk aturan prompt dan acuan yang sudah ada (Topview dan Codex), atau null
+ * bila centang panel ini mati. `info` ikut di rencana; tanpa `skipped` ia disimpan di job dan gambar.
+ * `frameRatio`: rasio satu frame untuk prompt. `canvases` (hanya Codex): grid dan kanvas dipilih bersama lewat
+ * sheetLayout dan `ratio` hasilnya rasio kanvas itu; tanpa `canvases` grid dari tabel SHEET_GRID (Topview).
+ * `cinema`: kalimat bar sinema untuk lembar, diteruskan ke sheetPanel.
+ */
+export function sheetOf(scene, panel, { frameRatio = null, canvases = null, cinema = '' } = {}) {
+  if (!panel.storyboardSheet) return null;
+  const { frames, skipped, subs } = sheetFrames(scene, panel);
+  const { ratio = null, ...grid } = canvases ? sheetLayout(frames.length, frameRatio, canvases) : sheetGrid(frames.length);
+  return {
+    panel: { ...panel, ...sheetPanel(frames, grid, frameRatio, cinema) },
+    grid,
+    ratio,
+    info: { panelIds: frames.map((item) => item.id), frames: frames.length, columns: grid.columns, rows: grid.rows, ...(subs ? { subs: true } : {}), skipped },
+  };
+}
+
+const titleList = (items) => items.map((item) => item.title.trim() || 'Tanpa judul').join(', ');
+
+export function sheetNotes(info) {
+  const empty = info.skipped.filter((item) => item.reason === 'empty');
+  const over = info.skipped.filter((item) => item.reason === 'over');
+  return [
+    ...(empty.length ? [`Lembar storyboard melewati panel tanpa Prompt visual: ${titleList(empty)}.`] : []),
+    ...(over.length ? [`Lembar storyboard memuat ${SHEET_FRAMES_MAX} frame pertama. Panel sesudahnya tidak ikut: ${titleList(over)}.`] : []),
+  ];
+}
+
+export const sheetFramesProblem = (info) =>
+  info.frames < SHEET_FRAMES_MIN && info.subs
+    ? `Lembar storyboard butuh paling sedikit ${SHEET_FRAMES_MIN} sub adegan berisi Prompt visual di panel ini, sekarang ${info.frames}. Isi Prompt visual sub adegannya, tambah sub adegan, atau matikan centang lembar storyboard.`
+    : info.frames < SHEET_FRAMES_MIN
+    ? `Lembar storyboard butuh paling sedikit ${SHEET_FRAMES_MIN} panel berisi Prompt visual di scene ini, sekarang ${info.frames}. Isi Prompt visual panel lain, pakai "Tambah adegan dengan Claude" di scene ini, atau matikan centang lembar storyboard.`
+    : null;
 
 // --- Penempatan kartu di Canvas Topview ---
 

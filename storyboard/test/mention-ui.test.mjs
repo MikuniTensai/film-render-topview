@@ -153,16 +153,16 @@ test('peringatan batas acuan: muncul hanya saat acuan melebihi batas model panel
   // Kasus Ay 25 Nov 2026 sebelum datanya dirapikan: 5 x (1 + 4) = 25 gambar di batas 10.
   const over = notice(setup(4), seedream);
   assert.equal(over.blocked, false);
-  assert.equal(over.title, 'Acuan melebihi batas Seedream 5.5: 25 gambar, batasnya 10.');
+  assert.equal(over.title, 'Detail wajah dibagi otomatis, batas Seedream 5.5 10 gambar acuan.');
   assert.match(over.lines[0], /^15 detail wajah tidak dikirim\. /);
-  assert.match(over.lines[1], /pilih model dengan batas acuan lebih besar/);
+  assert.equal(over.lines[1], 'Generate tetap jalan, tidak ada yang perlu diubah.');
 
   // Kasus Ay sesudah dirapikan: 5 x (1 + 1) = 10, pas di batas, tanpa peringatan.
   assert.equal(notice(setup(1), seedream), null);
 
   // Model panel diganti: peringatan mengikuti batas model itu. Model tanpa acuan gambar tidak memunculkan peringatan.
   assert.equal(notice(setup(2), model('GPT Image 2', 16)), null);
-  assert.equal(notice(setup(2), seedream).title, 'Acuan melebihi batas Seedream 5.5: 15 gambar, batasnya 10.');
+  assert.equal(notice(setup(2), seedream).lines[0].startsWith('5 detail wajah tidak dikirim.'), true);
   assert.equal(notice(setup(4), { displayName: 'Imagen 4', tasks: {} }), null);
 
   // Gambar utama saja sudah lewat batas: gaya yang sama, ditandai menolak.

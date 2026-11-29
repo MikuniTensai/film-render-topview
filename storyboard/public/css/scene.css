@@ -194,3 +194,219 @@
     order: -1;
   }
 }
+
+/* Tambah adegan dengan Claude: daftar draf adegan yang bisa dibuang satu per satu. */
+.adegan-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.adegan-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.adegan {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.adegan-prompt {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Adegan yang dibuang tetap terbaca supaya bisa dicentang lagi; teks dicoret sebagai tanda tidak ikut dibuat. */
+.adegan-dibuang .adegan-prompt {
+  color: var(--color-text-secondary);
+  text-decoration: line-through;
+}
+
+/* Perintah ke Claude: urutan baru panel sebagai daftar bernomor biasa. */
+.perintah-urutan {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Varian lembar storyboard (varian-view.js, kontrak-sub-adegan.md bagian 13) ---------- */
+
+.varian,
+.varian-kelompok {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Varian berdampingan supaya bisa dibandingkan: ubin paling sempit 8,5rem, jadi dua kolom di HP 360px. */
+.varian-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: var(--space-2);
+}
+
+.varian-item {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+}
+
+/* Lembar ditampilkan utuh (contain), bukan dipotong: yang dibandingkan justru isi tiap frame. */
+.varian-thumb {
+  display: grid;
+  align-content: end;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  background: var(--color-matte);
+}
+
+button.varian-thumb {
+  cursor: pointer;
+}
+
+.varian-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.varian-nama {
+  display: grid;
+  margin: 0;
+}
+
+.varian-galat {
+  overflow-wrap: anywhere;
+}
+
+.varian-item .button {
+  width: 100%;
+  justify-content: center;
+}
+
+/* Pilih frame per sub (kontrak-sub-adegan.md bagian 13.6): baris per sub, sel per varian yang membungkus ke baris
+   berikutnya, jadi 12 varian di HP 360px turun ke bawah, bukan menggulir ke samping. */
+.frame-pilih,
+.frame-pilih-baris {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* list-item, bukan flex, supaya segitiga buka tutup bawaan tetap tampil sebagai tanda bagian ini bisa dibuka. */
+.frame-pilih > summary {
+  display: list-item;
+  min-height: var(--touch);
+  padding-block: var(--space-2);
+  box-sizing: border-box;
+  border-radius: var(--radius-control);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.frame-pilih-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.frame-pilih-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.frame-pilih-sel {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  gap: var(--space-2);
+}
+
+.frame-sel {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  min-width: 0;
+  min-height: var(--touch);
+  padding: 3px;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+/* Garis pilihan sama dengan deretan versi (.version), ditambah teks "Dipakai" supaya tidak hanya lewat warna. */
+.frame-sel[aria-pressed="true"] {
+  border-color: var(--color-selected-outline);
+  box-shadow: inset 0 0 0 1px var(--color-selected-outline);
+}
+
+/* Selama pilihan diproses sel hanya aria-disabled, bukan disabled, supaya sel yang baru dipilih tidak kehilangan fokus. */
+.frame-sel[disabled],
+.frame-sel[aria-disabled="true"] {
+  cursor: default;
+}
+
+/* Wadah berasio frame; lembar utuh digeser di dalamnya (frameCropStyle di versi.js). */
+.frame-crop {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--color-matte);
+}
+
+.frame-crop img {
+  position: absolute;
+  max-width: none;
+  height: auto;
+}
+
+.frame-crop-kosong {
+  padding: var(--space-1);
+  background: none;
+  border: 1px dashed var(--color-border-control);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.frame-sel-nama {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.frame-sel-tag {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--color-text);
+  color: var(--color-surface);
+}

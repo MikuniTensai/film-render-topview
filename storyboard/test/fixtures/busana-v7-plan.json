@@ -92,34 +92,32 @@
         "inputs": [
           {
             "file": "ai_000000000025.png",
-            "text": "<<@image1>>: main character reference \"Afris\"."
+            "text": "<<@image1>> is Afris: main character reference."
           },
           {
             "file": "ai_000000000028.png",
-            "text": "<<@image2>>: main character reference \"Vinka\"."
+            "text": "<<@image2>> is Vinka: main character reference."
           },
           {
             "file": "ai_000000000031.png",
-            "text": "<<@image3>>: main character reference \"lila\"."
+            "text": "<<@image3>> is lila: main character reference."
           },
           {
             "file": "ai_000000000034.png",
-            "text": "<<@image4>>: main character reference \"Fara\"."
+            "text": "<<@image4>> is Fara: main character reference."
           },
           {
             "file": "ai_000000000037.png",
-            "text": "<<@image5>>: main character reference \"Kay\"."
+            "text": "<<@image5>> is Kay: main character reference."
           }
         ],
         "droppedFaces": 5,
         "referenceMax": 5,
-        "composedPrompt": "Lima member berjalan: <<@image1>>, <<@image2>>, <<@image3>>, <<@image4>>, <<@image5>>. Gaya Gaya MV.\n\nIdentity reference Afris: Afris, member 1.\n\nIdentity reference Vinka: Vinka, member 2.\n\nIdentity reference lila: lila, member 3.\n\nIdentity reference Fara: Fara, member 4.\n\nIdentity reference Kay: Kay, member 5.\n\nCinematic ultra-realistic live-action K-pop music video still. Massive transforming architectural soundstage made of pearl-white walls, brushed-chrome pillars, glass panels, and reflective floors. Luxury high-fashion monochrome outfits in white, black and grey with chrome accents. Dramatic studio lighting, major-label Korean MV production quality. No text, no captions, no logos, no watermark.\n\nPearl-white soundstage.",
-        "prompt": "Create exactly one image with the image_gen tool for one storyboard panel of a music video.\nAspect ratio: 16:9 (landscape). Use the image_gen size closest to this ratio.\n\nAttached images, in attachment order:\n1. <<@image1>>: main character reference \"Afris\".\n2. <<@image2>>: main character reference \"Vinka\".\n3. <<@image3>>: main character reference \"lila\".\n4. <<@image4>>: main character reference \"Fara\".\n5. <<@image5>>: main character reference \"Kay\".\nPass every attached image to image_gen as a reference image (at most 5, which this list never exceeds).\nA token like <<@image1>> in the prompt means attachment 1. Keep the face, hair, body and outfit of each referenced person consistent with the attachments.\n\nSave the final image as a PNG file at exactly this path: <folder sementara job>/hasil.png\nIf image_gen stores the file somewhere else, copy it to that path.\nDo not create or change any other file, and do not run commands other than what is needed to save the image there.\nWhen finished, reply with one line: the path of the saved image.\n\nImage prompt:\nLima member berjalan: <<@image1>>, <<@image2>>, <<@image3>>, <<@image4>>, <<@image5>>. Gaya Gaya MV.\n\nIdentity reference Afris: Afris, member 1.\n\nIdentity reference Vinka: Vinka, member 2.\n\nIdentity reference lila: lila, member 3.\n\nIdentity reference Fara: Fara, member 4.\n\nIdentity reference Kay: Kay, member 5.\n\nCinematic ultra-realistic live-action K-pop music video still. Massive transforming architectural soundstage made of pearl-white walls, brushed-chrome pillars, glass panels, and reflective floors. Luxury high-fashion monochrome outfits in white, black and grey with chrome accents. Dramatic studio lighting, major-label Korean MV production quality. No text, no captions, no logos, no watermark.\n\nPearl-white soundstage.",
+        "composedPrompt": "Reference images, in attachment order:\n1. <<@image1>> is Afris: main character reference.\n2. <<@image2>> is Vinka: main character reference.\n3. <<@image3>> is lila: main character reference.\n4. <<@image4>> is Fara: main character reference.\n5. <<@image5>> is Kay: main character reference.\nWherever this prompt names a referenced person or object, draw exactly the one in its reference images. A face close-up decides that person's face.\n\nLima member berjalan: <<@image1>>, <<@image2>>, <<@image3>>, <<@image4>>, <<@image5>>. Gaya Gaya MV.\n\nIdentity reference Afris: Afris, member 1.\n\nIdentity reference Vinka: Vinka, member 2.\n\nIdentity reference lila: lila, member 3.\n\nIdentity reference Fara: Fara, member 4.\n\nIdentity reference Kay: Kay, member 5.\n\nCinematic ultra-realistic live-action K-pop music video still. Massive transforming architectural soundstage made of pearl-white walls, brushed-chrome pillars, glass panels, and reflective floors. Luxury high-fashion monochrome outfits in white, black and grey with chrome accents. Dramatic studio lighting, major-label Korean MV production quality. No text, no captions, no logos, no watermark.\n\nPearl-white soundstage.",
+        "prompt": "Create exactly one image with the image_gen tool for one storyboard panel of a music video.\nAspect ratio: 16:9 (landscape). Use the image_gen size closest to this ratio.\n\nAttached images, in attachment order:\n1. <<@image1>> is Afris: main character reference.\n2. <<@image2>> is Vinka: main character reference.\n3. <<@image3>> is lila: main character reference.\n4. <<@image4>> is Fara: main character reference.\n5. <<@image5>> is Kay: main character reference.\nPass every attached image to image_gen as a reference image (at most 5, which this list never exceeds).\nA token like <<@image1>> in the prompt means attachment 1. Keep the face, hair, body and outfit of each referenced person consistent with the attachments. Each line above names who or what the attachment shows, and a plain name in the prompt means that same person. Pass the image prompt below to image_gen in full, including the reference list at its top.\n\nSave the final image as a PNG file at exactly this path: <folder sementara job>/hasil.png\nIf image_gen stores the file somewhere else, copy it to that path.\nDo not create or change any other file, and do not run commands other than what is needed to save the image there.\nWhen finished, reply with one line: the path of the saved image.\n\nImage prompt:\nReference images, in attachment order:\n1. <<@image1>> is Afris: main character reference.\n2. <<@image2>> is Vinka: main character reference.\n3. <<@image3>> is lila: main character reference.\n4. <<@image4>> is Fara: main character reference.\n5. <<@image5>> is Kay: main character reference.\nWherever this prompt names a referenced person or object, draw exactly the one in its reference images. A face close-up decides that person's face.\n\nLima member berjalan: <<@image1>>, <<@image2>>, <<@image3>>, <<@image4>>, <<@image5>>. Gaya Gaya MV.\n\nIdentity reference Afris: Afris, member 1.\n\nIdentity reference Vinka: Vinka, member 2.\n\nIdentity reference lila: lila, member 3.\n\nIdentity reference Fara: Fara, member 4.\n\nIdentity reference Kay: Kay, member 5.\n\nCinematic ultra-realistic live-action K-pop music video still. Massive transforming architectural soundstage made of pearl-white walls, brushed-chrome pillars, glass panels, and reflective floors. Luxury high-fashion monochrome outfits in white, black and grey with chrome accents. Dramatic studio lighting, major-label Korean MV production quality. No text, no captions, no logos, no watermark.\n\nPearl-white soundstage.",
         "estimate": null,
         "costEstimate": null,
-        "notes": [
-          "5 detail wajah tidak ikut dikirim ke Codex karena batas 5 gambar acuan image_gen."
-        ],
+        "notes": [],
         "problems": []
       }
     ],

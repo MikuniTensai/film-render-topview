@@ -133,13 +133,13 @@ export function resize(image, width, height) {
 export const cropForCodex = (image, crop) => resize(cut(image, crop), MARK_LIMITS.sendSize, MARK_LIMITS.sendSize);
 
 /**
- * Menempel hasil Codex ke salinan gambar asal. `result` mewakili area `crop` pada ukuran apa pun (1024 atau 1254
+ * Menempel hasil Codex atau Topview (`who`, untuk pesan galat) ke salinan gambar asal. `result` mewakili area `crop` pada ukuran apa pun (1024 atau 1254
  * di uji); yang ditempel hanya isi `box`, dengan transisi di sisi dalam tepinya. Piksel di luar kotak disalin
  * dari gambar asal tanpa dihitung ulang. `seam`: selisih hasil terhadap gambar asal di jalur transisi.
  */
-export function pasteMark(source, result, box, crop) {
+export function pasteMark(source, result, box, crop, who = 'Codex') {
   if (!isSquare(result.width, result.height)) {
-    throw new MarkImageError('not-square', `Hasil Codex tidak persegi (${result.width} x ${result.height}), jadi tidak bisa ditempel ke kotak tanda.`);
+    throw new MarkImageError('not-square', `Hasil ${who} tidak persegi (${result.width} x ${result.height}), jadi tidak bisa ditempel ke kotak tanda.`);
   }
   const { width, height, channels } = source;
   const scaled = resize(result, crop.side, crop.side);

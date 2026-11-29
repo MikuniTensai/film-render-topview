@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from '/vendor/preact-htm.js';
 import { api } from './api.js';
 import { resolveSelection } from './selection.js';
+import { descendantIds } from './pohon.js';
 import { pad2 } from './ui.js';
 
 const state = {
@@ -189,13 +190,13 @@ function queueSave(key, path, patch, apply, done = null, method = 'patch') {
   if (state.saveStatus !== 'saving') setState({ saveStatus: 'saving' });
 }
 
-async function sendSave(key) {
+async function sendSave(key, keepalive = false) {
   const entry = pending.get(key);
   if (!entry) return;
   clearTimeout(entry.timer);
   pending.delete(key);
   try {
-    const result = await api[entry.method](entry.path, entry.patch);
+    const result = await api[entry.method](entry.path, entry.patch, { keepalive });
     if (entry.done && !pending.has(key)) entry.done(result);
     if (!pending.size) setState({ saveStatus: 'saved' });
   } catch (err) {
@@ -206,6 +207,41 @@ async function sendSave(key) {
 
 export async function flushSaves() {
   await Promise.all([...pending.keys()].map((key) => sendSave(key)));
+}
+
+// Batas browser untuk isi semua kiriman keepalive yang sedang berjalan.
+const KEEPALIVE_LIMIT = 64 * 1024;
+
+/** Halaman dimuat ulang, ditutup, atau disembunyikan (main.js): patch yang masih menunggu jeda dikirim sekarang. */
+export function sendSavesNow() {
+  let room = KEEPALIVE_LIMIT;
+  for (const [key, entry] of [...pending]) {
+    const size = new TextEncoder().encode(JSON.stringify(entry.patch)).length;
+    // shortcut: patch yang tidak muat dikirim tanpa keepalive dan bisa terputus bila halaman ditutup;
+    // pecah kirimannya bila isian sebesar itu jadi biasa.
+    const keepalive = size <= room;
+    if (keepalive) room -= size;
+    sendSave(key, keepalive);
+  }
+}
+
+/**
+ * NiteMovie (src-tauri/src/main.rs) memanggil ini sebelum menutup jendela dan baru menutup sesudah fungsi ini kembali,
+ * lalu menghentikan server. Karena itu kirimannya sinkron: saat fungsi ini selesai, server sudah menerima tiap patch.
+ */
+export function saveBeforeClose() {
+  for (const [key, entry] of [...pending]) {
+    clearTimeout(entry.timer);
+    pending.delete(key);
+    const xhr = new XMLHttpRequest();
+    xhr.open(entry.method.toUpperCase(), entry.path, false);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    try {
+      xhr.send(JSON.stringify(entry.patch));
+    } catch {
+      // Server tidak menjawab: jendela tetap ditutup, tetapi patch berikutnya tetap dicoba.
+    }
+  }
 }
 
 function reapplyPending() {
@@ -433,7 +469,12 @@ export async function addScene() {
 
 export const moveScene = (sceneId, direction) =>
   structural(() => api.post(`${base()}/scenes/${sceneId}/move`, { direction }));
-export const addPanel = (sceneId) => structural(() => api.post(`${base()}/scenes/${sceneId}/panels`));
+/** `parentId`: panel baru menjadi sub adegan panel itu (kontrak-sub-adegan.md bagian 2). */
+export const addPanel = (sceneId, parentId = null) =>
+  structural(() => api.post(`${base()}/scenes/${sceneId}/panels`, parentId ? { parentId } : undefined));
+/** Panel baru dari adegan Claude yang dipilih Ay (kontrak-mention-wajah.md bagian 11), di akhir scene atau sebagai sub adegan. */
+export const addPanelsFromClaude = (sceneId, items, parentId = null) =>
+  structural(() => api.post(`${base()}/scenes/${sceneId}/panels`, { items, ...(parentId ? { parentId } : {}) }));
 
 // ---------- Hapus scene, panel, dan klip dengan Urungkan ----------
 // Scene, panel, atau klip langsung hilang dari layar, tetapi DELETE baru dikirim setelah jeda supaya bisa diurungkan:
@@ -454,18 +495,22 @@ function hideDeleted(id, entry) {
   const list = DELETABLE[entry.kind].list(id);
   const index = list ? list.findIndex((item) => item.id === id) : -1;
   if (index < 0) return false;
-  Object.assign(entry, { list, index, item: list.splice(index, 1)[0] });
+  // Panel induk keluar bersama semua sub adegannya, yang di urutan pohon tepat sesudahnya (kontrak-sub-adegan.md 6).
+  const count = entry.kind === 'panel' ? 1 + descendantIds(list, id).length : 1;
+  const items = list.splice(index, count);
+  Object.assign(entry, { list, index, item: items[0], items });
   return true;
 }
 
 // Alamat DELETE dibekukan di sini, seperti simpan tertunda, supaya tetap menuju proyek yang benar.
-function deleteLater(kind, id, path) {
+// `group` { text, action }: beberapa hapus sekaligus berbagi satu pesan dan satu Urungkan (deletePanels).
+function deleteLater(kind, id, path, group = null) {
   const entry = { kind, projectId: state.project.id, path };
   if (!hideDeleted(id, entry)) return;
   // Klip tanpa judul disebut dengan nomornya, seperti di deretan "Klip 01, 02" tab Scene.
   const name = entry.item.title || (kind === 'clip' ? `Klip ${pad2(entry.index + 1)}` : 'Tanpa judul');
-  entry.text = `${DELETABLE[kind].label} "${name}" dihapus.`;
-  entry.action = { label: 'Urungkan', run: () => undoDelete(id) };
+  entry.text = group?.text || `${DELETABLE[kind].label} "${name}" dihapus.`;
+  entry.action = group?.action || { label: 'Urungkan', run: () => undoDelete(id) };
   entry.timer = setTimeout(() => attempt(() => sendDelete(id)), DELETE_UNDO_MS);
   pendingDeletes.set(id, entry);
   settleSelection();
@@ -479,7 +524,7 @@ export function undoDelete(id) {
   clearTimeout(entry.timer);
   pendingDeletes.delete(id);
   if (state.project?.id !== entry.projectId) return;
-  entry.list.splice(entry.index, 0, entry.item);
+  entry.list.splice(entry.index, 0, ...entry.items);
   const found = entry.kind === 'panel' ? findPanel(id) : entry.kind === 'clip' ? findClip(id) : null;
   state.selectedSceneId = found ? found.scene.id : id;
   state.selectedPanelId = entry.kind === 'panel' ? id : null;
@@ -508,6 +553,20 @@ async function sendDelete(id) {
 
 export const deleteScene = (sceneId) => deleteLater('scene', sceneId, `${base()}/scenes/${sceneId}`);
 export const deletePanel = (panelId) => deleteLater('panel', panelId, `${base()}/panels/${panelId}`);
+
+/** Beberapa panel sekaligus dengan satu Urungkan yang mengembalikan semuanya ke tempat masing-masing. */
+export function deletePanels(panelIds, text = `${panelIds.length} panel dihapus.`) {
+  if (panelIds.length === 1) return deletePanel(panelIds[0]);
+  const action = {
+    label: 'Urungkan',
+    run: () => {
+      // Dikembalikan dari yang terakhir disembunyikan, karena tempat tiap panel dicatat sesudah panel sebelumnya keluar.
+      [...panelIds].reverse().forEach(undoDelete);
+      if (state.notice?.action === action) clearNotice();
+    },
+  };
+  for (const id of panelIds) deleteLater('panel', id, `${base()}/panels/${id}`, { text, action });
+}
 export const deleteClip = (clipId) => deleteLater('clip', clipId, `${base()}/clips/${clipId}`);
 
 export async function setActiveImage(panelId, imageId) {
@@ -519,13 +578,32 @@ export async function setActiveImage(panelId, imageId) {
 }
 
 export const deleteImage = (panelId, imageId) => api.delete(`${base()}/panels/${panelId}/images/${imageId}`);
+export const copySheetImage = (panelId, imageId) => api.post(`${base()}/panels/${panelId}/images/${imageId}/sheet-copies`);
+export const cropSheetImage = (panelId, imageId) => api.post(`${base()}/panels/${panelId}/images/${imageId}/crops`);
+
+/** Lembar induk disusun ulang dari gambar aktif sub adegannya, tanpa generate (kontrak-sub-adegan.md bagian 10). */
+export async function composeSubSheet(panelId) {
+  const path = `${base()}/panels/${panelId}/sub-sheets`;
+  await flushSaves(); // rasio panel yang baru diganti menentukan rasio sel, jadi harus sudah sampai di server
+  return api.post(path);
+}
+
 export const cancelQueued = (panelId) => api.post(`${base()}/panels/${panelId}/cancel`);
 export const resumeJob = (panelId) => api.post(`${base()}/panels/${panelId}/resume`);
-// `withoutReferences`: panel yang Ay pilih "kirim tanpa acuan" (kontrak-aset.md 8.3).
-export const previewGeneration = (panelIds, withoutReferences = []) =>
-  api.post(`${base()}/generate/preview`, { panelIds, withoutReferences });
-export const startGeneration = (panelIds, withoutReferences = []) =>
-  api.post(`${base()}/generate`, { panelIds, withoutReferences });
+// `withoutReferences`: panel yang Ay pilih "kirim tanpa acuan" (kontrak-aset.md 8.3). `variants` lebih dari 1: beberapa
+// lembar storyboard (varian 2 dan seterusnya berarahan variasi) untuk dipilih (kontrak-sub-adegan.md bagian 13); 1 tidak dikirim, seperti sebelumnya.
+const generateBody = (panelIds, withoutReferences, variants) => ({ panelIds, withoutReferences, ...(variants > 1 ? { variants } : {}) });
+export const previewGeneration = (panelIds, withoutReferences = [], variants = 1) =>
+  api.post(`${base()}/generate/preview`, generateBody(panelIds, withoutReferences, variants));
+export const startGeneration = (panelIds, withoutReferences = [], variants = 1) =>
+  api.post(`${base()}/generate`, generateBody(panelIds, withoutReferences, variants));
+/** "Pakai lembar ini": varian jadi gambar aktif induk dan dipotong ke sub adegan. Hasil `{ panelIds, problem }`. */
+export const useSheetVariant = (panelId, imageId) => api.post(`${base()}/panels/${panelId}/images/${imageId}/use`);
+export const deleteOtherVariants = (panelId, imageId) => api.delete(`${base()}/panels/${panelId}/images/${imageId}/other-variants`);
+/** Kotak frame lembar ber-sub, untuk thumbnail "Pilih frame per sub": `{ width, height, approx, frames }`. */
+export const getSheetFrames = (panelId, imageId) => api.get(`${base()}/panels/${panelId}/images/${imageId}/frames`);
+/** Frame lembar ini untuk sub `subId` jadi gambar aktif sub itu. Hasil `{ panelId, imageId, cropped }`. */
+export const pickSheetFrame = (panelId, imageId, subId) => api.post(`${base()}/panels/${panelId}/images/${imageId}/frames/${subId}`);
 
 // ---------- Tandai bagian (docs/kontrak-tandai.md) ----------
 
@@ -1195,6 +1273,65 @@ export async function startMusicStyleJob(instruction) {
   return job;
 }
 
+/** Draf Judul panel dan Prompt visual dari Claude. Ketikan yang belum terkirim disimpan dulu supaya Claude membaca teks yang tampil. */
+export async function startPanelPolishJob(panelId) {
+  await flushSaves();
+  const { job } = await api.post(`${base()}/claude/panel-polish`, { panelId });
+  trackJob(job);
+  return job;
+}
+
+/** Draf adegan baru dari Claude untuk satu scene. Ketikan yang belum terkirim disimpan dulu supaya Claude membaca teks yang tampil. */
+export async function startScenePanelsJob(sceneId, count, parentId = null) {
+  await flushSaves();
+  const { job } = await api.post(`${base()}/claude/scene-panels`, { sceneId, count, ...(parentId ? { parentId } : {}) });
+  trackJob(job);
+  return job;
+}
+
+/**
+ * Rencana perubahan panel scene dari perintah Ay. `panelId`: panel yang sedang dibuka, sasaran perintah "ini".
+ * Ketikan yang belum terkirim disimpan dulu supaya Claude membaca teks yang tampil.
+ */
+export async function startSceneCommandJob(sceneId, instruction, panelId = null) {
+  await flushSaves();
+  const { job } = await api.post(`${base()}/claude/scene-command`, { sceneId, instruction, ...(panelId ? { panelId } : {}) });
+  trackJob(job);
+  return job;
+}
+
+/** Job perintah terakhir untuk scene ini, atau null. */
+export function sceneCommandJob(sceneId) {
+  return Object.values(state.claudeJobs).filter((job) => job.kind === 'scene-command' && job.sceneId === sceneId).at(-1) || null;
+}
+
+/**
+ * Terapkan rencana perintah yang dicentang Ay (kontrak-mention-wajah.md bagian 12). Ubah, tambah, dan urutan dikirim
+ * dalam satu POST panel-plan yang semua-atau-tidak-sama-sekali; bila ditolak, tidak ada yang berubah dan hapus tidak
+ * dijalankan. Hapus menyusul lewat deletePanels: panel langsung hilang dan DELETE baru terkirim setelah jeda Urungkan.
+ */
+export async function applySceneCommand(sceneId, { edits, adds, order, deletes }) {
+  const result = edits.length || adds.length || order
+    ? await structural(() => api.post(`${base()}/scenes/${sceneId}/panel-plan`, { edits, adds, order }))
+    : null;
+  if (deletes.length) deletePanels(deletes, `${deletes.length} panel dihapus atas perintah ke Claude.`);
+  return result;
+}
+
+/** Job tambah adegan terakhir untuk scene ini, atau dengan `parentId` job sub adegan panel itu; null bila tidak ada. */
+export function scenePanelsJob(sceneId, parentId = null) {
+  return (
+    Object.values(state.claudeJobs)
+      .filter((job) => job.kind === 'scene-panels' && job.sceneId === sceneId && (job.parentId ?? null) === parentId)
+      .at(-1) || null
+  );
+}
+
+/** Job sempurnakan panel terakhir untuk panel ini, atau null. */
+export function panelPolishJob(panelId) {
+  return Object.values(state.claudeJobs).filter((job) => job.kind === 'panel-polish' && job.panelId === panelId).at(-1) || null;
+}
+
 /** Job style lagu terakhir untuk proyek ini, atau null. */
 export function musicStyleJob(projectId) {
   return Object.values(state.claudeJobs).filter((job) => job.kind === 'music-style' && job.projectId === projectId).at(-1) || null;
@@ -1288,6 +1425,7 @@ export function connectEvents() {
     found.panel.job = data.job;
     found.panel.images = data.images;
     found.panel.activeImageId = data.activeImageId;
+    found.panel.variants = data.variants;
     changed();
   });
   on('settings', (data) => {

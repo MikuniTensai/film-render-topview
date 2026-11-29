@@ -168,10 +168,10 @@ test('permintaan salah ditolak sebelum Claude dipanggil: 400 dan 404', async () 
     [{ panelId: undefined }, 400, /panelId wajib diisi/],
     [{ imageId: '' }, 400, /imageId wajib diisi/],
     [{ assetId: 7 }, 400, /assetId wajib diisi/],
-    [{ scope: 'body' }, 400, /"face" atau "region"/],
+    [{ scope: 'body' }, 400, /"face", "region", atau "object"/],
     [{ draft: 'x'.repeat(601) }, 400, /maksimal 600 karakter/],
     [{ draft: { catatan: 'x' } }, 400, /maksimal 600 karakter/],
-    [{ assetId: seed.style.id }, 400, /hanya bisa ditujukan ke aset Karakter\. "Gaya MV" bukan Karakter/],
+    [{ assetId: seed.style.id }, 400, /hanya bisa ditujukan ke aset Karakter, Prop, Lokasi, atau Lainnya\. "Gaya MV" aset Gaya/],
     [{ panelId: 'pn_tidakada0000' }, 404, /Panel tidak ditemukan/],
     [{ imageId: 'img_tidakada0000' }, 404, /Gambar tidak ditemukan/],
     // Gambar milik panel lain tidak bisa dipakai lewat panel ini.

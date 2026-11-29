@@ -35,7 +35,8 @@ child.stdin.end(promptText)                  // semua teks pengguna hanya lewat 
   `--permission-prompts none`. Belum diuji dengan `claude` asli; tes memakai tiruan.
 - Tidak ada `--model`: model bawaan akun (spike: `claude-opus-5-5`). Tidak ada `--bare` (mode itu tidak membaca login OAuth).
 - `env`: salinan `process.env` tanpa `ANTHROPIC_API_KEY` dan `ANTHROPIC_AUTH_TOKEN`, supaya selalu memakai login Claude Code
-  yang ada dan tidak pernah API key (keputusan no. 12).
+  yang ada dan tidak pernah API key (keputusan no. 12). Bila Ay memilih profil, `CLAUDE_CONFIG_DIR` mengikuti pilihan itu
+  (bagian 9); tanpa pilihan, variabel itu diteruskan apa adanya.
 - `cwd`: `fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-claude-'))`, bukan repo, bukan folder data. Boleh dibiarkan
   (folder kosong); penghapusan butuh izin Ay, jadi jangan dibuat otomatis menghapus.
 - Lokasi `bin`, berurutan: `STORYBOARD_CLAUDE_BIN` (harus ada dan bisa dieksekusi), lalu `claude` di `PATH`, lalu
@@ -76,9 +77,16 @@ Urutan klasifikasi di runner (yang pertama cocok menang):
 5. Objek JSON dengan `is_error === true`, atau `subtype !== 'success'`, atau exit bukan 0 → pola teks atas `result`,
    `api_error_status`, dan stderr (butir 7).
 6. `structured_output` tidak ada atau bukan objek → `invalid-output`, `raw` = `result`.
-7. Pola (konstanta yang mudah diperbarui, BELUM TERVERIFIKASI karena pesannya belum pernah terlihat):
-   - `api_error_status` 429, atau teks cocok `/usage limit|rate limit|limit reached|limit will reset|out of (extra )?usage|quota/i`
-     → `usage-limit`.
+7. Pola (konstanta yang mudah diperbarui; BELUM TERVERIFIKASI kecuali yang disebut di bawah, karena pesan lainnya
+   belum pernah terlihat):
+   - `api_error_status` 429, atau teks cocok
+     `/usage limit|rate limit|limit reached|limit will reset|hit your (?:[\w-]+ ){0,2}limit|out of (extra )?usage|quota/i`
+     → `usage-limit`. Pesan asli yang terlihat 27 Nov 2026: "You've hit your Fable limit · resets Nov 30, 6pm
+     (Asia/Bangkok). Switch to another model to continue." Kalimat itu sendiri cukup, tanpa status 429 (alternatif
+     `hit your … limit`, paling banyak dua kata di antaranya). Bentuk JSON lengkap jawaban `-p` saat itu tidak tercatat.
+     Pola hanya dipakai di butir 4 dan 5 (keluaran yang ditandai galat). Jawaban exit 0 tanpa `is_error` tidak
+     dipindai, supaya lirik atau teks Claude yang memuat kata serupa tidak menghentikan antrean; bila kalimat batas
+     datang dalam bentuk itu, hasilnya `invalid-output` dengan kalimatnya di `raw`.
    - `api_error_status` 401 atau 403, atau teks cocok `/not logged in|please run \/login|invalid api key|authenticat|oauth/i`
      → `not-logged-in`.
    - selain itu → `failed`.
@@ -96,7 +104,7 @@ Satu daftar untuk galat job (async) dan galat HTTP (sync).
 | `not-installed` | job, status | `claude` tidak ditemukan | "Claude Code tidak ditemukan di komputer ini." + Cek lagi |
 | `not-logged-in` | job, status | belum login atau login kedaluwarsa | "Claude Code belum login." + `detail` sebagai "Pesan dari Claude Code: …" + Coba lagi |
 | `timeout` | job | lewat 3 menit per panggilan | "Claude belum selesai setelah 3 menit." |
-| `usage-limit` | job | kena batas pemakaian langganan | belum ada copy di mockup: jalur UI meminta copy ke Uci lewat Nisa; sementara tampilkan `message` |
+| `usage-limit` | job | kena batas pemakaian langganan | `message` + penjelasan + "Ganti profil Claude Code" (bagian 9.3) + Coba lagi. Copy belum dari Uci |
 | `invalid-output` | job | jawaban bukan isian yang dikenali | "Jawaban Claude tidak bisa dibaca." + "Lihat jawaban mentah Claude" (`raw`) |
 | `cancelled` | job | dibatalkan Ay | "Penulisan dibatalkan. …" / "Penyusunan dibatalkan. …" |
 | `failed` | job, status | galat lain dari CLI | `message` + `detail` |
@@ -129,6 +137,8 @@ sendiri (`server/claude-routes.mjs`); `index.mjs` hanya mendapat satu baris pema
 ```
 
 - `state`: `ready` | `not-installed` | `not-logged-in` | `failed`. `failed` membawa `detail` (maks 500 karakter).
+  Yang diperiksa adalah login profil terpilih (bagian 9). Folder profil terpilih sudah tidak ada: `failed` dengan
+  `version: null`, tanpa menjalankan `claude`.
 - `activeJob`: snapshot job yang sedang berjalan (bagian 5) atau `null`, supaya UI yang dimuat ulang bisa menyambung.
 - Tidak ada cache; tiap panggilan menjalankan `--version` dan `auth status`. UI memanggilnya saat membuka survei atau
   dialog, dan dari tombol "Cek lagi".
@@ -431,7 +441,87 @@ log(level, message, { projectId, detail: { claude: { jobId, kind, sceneId, ms, o
   kontrak dan, menurut bagian 6, akan menjadi `invalid-output` bila dikirim apa adanya.
 - `print-schema-unmet.json`: keluaran asli schema yang tidak terpenuhi (tanpa `structured_output`), untuk tes `invalid-output`.
 - `auth-status-logged-in.json`: bentuk asli `claude auth status --json`, nilai pribadi diganti contoh. Bentuk saat belum
-  login, saat batas pemakaian, dan exit code-nya belum pernah terlihat: tiruan membuatnya sendiri dan tes menandainya
-  sebagai asumsi.
+  login terlihat 27 Nov 2026 pada profil yang belum login (`claude` 2.1.332): exit 1, stderr kosong, stdout
+  `{ "loggedIn": false, "authMethod": "none", "apiProvider": "firstParty", "analyticsDisabled": false,
+  "loginExpiresAt": null, "consoleProfileSignInOffered": true }` ditambah `projectsDirectory` dan `configDirectory`
+  (path, tidak dipakai). Tiruan menjawab tiga field pertama dengan exit 1. Jawaban `-p` saat batas pemakaian masih
+  asumsi tiruan.
+- Profil (bagian 9): tiruan mencatat `configDir` (nilai `CLAUDE_CONFIG_DIR` yang diterimanya) per panggilan `-p`, dan
+  `FAKE_CLAUDE_LOGGED_OUT_DIR` membuat `auth status` menjawab belum login hanya untuk folder profil itu.
 - `session_id`, `uuid`, dan `credential_expires_at` di fixture diganti nilai nol.
 - Perintah tes: `node --test test/*.test.mjs` (bukan `npm test`, yang gagal di Node 24 menurut antrean).
+- Di Windows tiruan `claude` dan `codex` tidak bisa dijalankan (skrip ber-shebang, spawn tanpa shell), jadi tes yang
+  memakainya gagal di sana. `test/claude-profil.test.mjs` melewati dua tes yang butuh tiruan bila tiruan tidak bisa
+  dijalankan; sisanya memakai `node` sebagai proses anak dan jalan di semua sistem.
+
+## 9. Profil Claude Code (ditambahkan 2026-11-27)
+
+Permintaan Ay 27 Nov 2026 ("buat bisa ganti profile claude") sesudah profil bawaan kena batas pemakaian. Keputusan lama
+tetap berlaku: selalu login Claude Code, tidak pernah API key, dan aplikasi tidak mencoba ulang atau pindah profil
+sendiri. Ay yang memilih.
+
+- Profil = folder konfigurasi Claude Code di home: `.claude` (bawaan) atau `.claude-<nama>`, dengan `<nama>` hanya huruf,
+  angka, `_`, dan `-`. Daftarnya dibaca dari nama folder saja (`server/claude-profile.mjs`). Isi folder tidak pernah
+  dibaca aplikasi, jadi folder lain yang kebetulan bernama `.claude-<nama>` ikut tampil di daftar; bila dipilih,
+  statusnya "belum login".
+- Pilihan berlaku untuk seluruh aplikasi, bukan per proyek, dan tersimpan di `DATA_DIR/claude-profile.json`
+  (`{ "profile": ".claude-adms" }` atau `{ "profile": null }`), ditulis ke `.tmp` lalu rename. Berkas tidak ada berarti
+  tanpa pilihan.
+- Lingkungan proses anak untuk `runClaude` dan cek status:
+
+  | Pilihan | `CLAUDE_CONFIG_DIR` di proses anak |
+  |---|---|
+  | tanpa pilihan (`null`) | apa adanya dari lingkungan aplikasi, sama seperti sebelum fitur ini |
+  | `.claude` | dihapus |
+  | `.claude-<nama>` | `<home>/.claude-<nama>` |
+
+  Profil bawaan sengaja tanpa variabel, karena mengisinya dengan `~/.claude` tidak sama dengan mengosongkannya: di PC
+  Ay (27 Nov 2026, `claude` 2.1.332) `claude auth status --json` dengan `CLAUDE_CONFIG_DIR=~/.claude` tetap
+  `loggedIn: true` tetapi `email` kosong, sedangkan tanpa variabel `email` terisi. Dugaan sebabnya: `.claude.json`
+  dicari di dalam folder itu, bukan di home.
+- Folder profil terpilih sudah tidak ada: cek status menjawab `failed` dan `runClaude` gagal `failed`, keduanya dengan
+  `detail` berisi nama folder itu, tanpa menjalankan `claude`. Aplikasi tidak pindah diam-diam ke profil lain, dan
+  Claude Code tidak sempat membuat lagi folder yang sudah dihapus.
+- Cek status bukan operasi baca murni bagi profil itu. Aplikasi sendiri tidak membaca atau menulis isi folder profil,
+  tetapi Claude Code yang dijalankan dengan profil itu bisa menulisnya: pada 27 Nov 2026 `claude auth status --json`
+  menulis ulang `.credentials.json` di dua profil yang lama tidak dipakai (waktu ubah berkas sama dengan waktu
+  panggilan). Satu tetap login; satu lagi sesudah itu berstatus belum login. Dugaan: token profil itu sudah tidak bisa
+  diperbarui. Belum dibuktikan, karena isi berkas kredensial tidak boleh dibaca.
+- Codex tidak terpengaruh: `codex-runner.mjs` menyusun lingkungannya sendiri.
+- Log (bagian 7): satu baris umum tiap pilihan berganti, berisi nama folder profil saja.
+
+### 9.1 `GET /api/claude/profile`
+
+```json
+{ "profiles": [".claude", ".claude-adms", ".claude-nite"], "selected": null, "inherited": ".claude" }
+```
+
+- `profiles`: nama folder, urut abjad. Path lengkap tidak pernah dikirim ke klien.
+- `selected`: id terpilih atau `null`. Bisa berisi id yang foldernya sudah hilang (tidak ada di `profiles`).
+- `inherited`: profil yang dipakai bila tanpa pilihan: dari `CLAUDE_CONFIG_DIR` aplikasi, atau `.claude` bila variabel
+  itu kosong. `null` bila menunjuk ke folder di luar daftar.
+- Tidak menjalankan `claude`. Status login profil terpilih dibaca dari `GET /api/claude/status` (4.1), yang bentuk
+  jawabannya tidak berubah.
+
+### 9.2 `PUT /api/claude/profile`
+
+```json
+{ "profile": ".claude-adms" }
+```
+
+- `profile`: id yang saat itu ada di `profiles`, atau `null` untuk kembali ikut lingkungan aplikasi. Nilai lain
+  (id tak dikenal, path, bukan teks, isian tidak ada) → 400 "Profil Claude Code tidak dikenal." dan pilihan lama tetap.
+- Job Claude sedang berjalan → `409 { code: "busy", jobId }`. Login job itu sudah dicek dengan profil lama, jadi sisa
+  antreannya tidak boleh pindah akun di tengah.
+- Sukses: `200` dengan bentuk yang sama dengan 9.1.
+
+### 9.3 Layar
+
+- Pengaturan, bagian "Claude Code": daftar pilihan (ikut lingkungan aplikasi, lalu tiap profil), tombol "Pakai profil
+  ini", status login profil yang sedang dipakai, dan "Cek login lagi". Profil hanya berganti lewat tombol, bukan saat
+  daftar digeser. Hanya satu profil di komputer: daftar diganti penjelasan.
+- Kotak galat `usage-limit` dan `not-logged-in` (semua layar yang memakai `ClaudeError`): ringkasan "Ganti profil Claude
+  Code" membuka pemilih yang sama di tempat, lalu Ay menekan Coba lagi.
+- Belum ada mockup dan belum ada tanda tangan Uci untuk layar ini: disusun dari kelas yang sudah ada (`settings-section`,
+  `inline-form`, `field`, `select`, `button`, `prompt-details`, `meta`, `status-error`) ditambah satu aturan tata letak
+  `.claude-profile` di `claude.css`.

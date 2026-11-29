@@ -1,8 +1,9 @@
-import { html, useEffect, useState } from '/vendor/preact-htm.js';
+import { html, useEffect, useRef, useState } from '/vendor/preact-htm.js';
 import {
   closeDialog,
   deleteImage,
   findPanel,
+  getState,
   imageUrl,
   notify,
   openDialog,
@@ -14,6 +15,17 @@ import {
   useStore,
 } from './store.js';
 import { ConfirmDialog, Dialog, formatCredit, formatTime, parametersLabel } from './ui.js';
+import { blockedText } from './aset.js';
+import {
+  VARIANTS_MAX,
+  barsProblem,
+  cinemaPlanText,
+  deleteImageBody,
+  variantEstimateText,
+  variantNav,
+  variantNavText,
+  variationLabel,
+} from './versi.js';
 import { Icon } from './icons.js';
 import { ClaudeWriteDialog } from './claude-view.js';
 import { VideoGenerateDialog } from './video-view.js';
@@ -23,6 +35,36 @@ import { OutfitGalleryDialog, RedesignDialog } from './busana-view.js';
 import { MarkCompareDialog } from './tandai-view.js';
 import { ArrangeDialog } from './scene-lagu-view.js';
 import { MusicGenerateDialog } from './musik-view.js';
+
+/** Isi lembar storyboard di dialog Generate (kontrak-aset.md bagian 10): satu gambar dari panel-panel ini, urut frame. */
+function SheetSummary({ sheet, variants = 1 }) {
+  const titleOf = (panelId) => findPanel(panelId)?.panel.title || 'Tanpa judul';
+  return html`
+    <p class="meta" data-testid="sheet-summary">
+      <strong>Lembar storyboard dari ${sheet.frames} ${sheet.subs ? 'sub adegan' : 'panel'}</strong>${`, satu gambar grid ${sheet.columns} kolom x ${sheet.rows} baris. ${
+        variants > 1
+          ? `Dibuat ${variants} varian. Tiap varian disimpan sebagai versi di panel ini, tanpa dipotong dan tanpa mengganti gambar aktif. Pilih satu lewat "Pakai lembar ini" di panel sesudah jadi.`
+          : sheet.subs
+            ? 'Disimpan sebagai versi di panel ini, lalu tiap frame dipotong menjadi gambar sub adegannya. Lembar jadi gambar aktif bila panel ini belum punya gambar aktif atau gambar aktifnya juga lembar.'
+            : 'Disimpan sebagai versi di panel ini tanpa dipotong; gambar aktif yang sudah ada tidak diganti.'
+      }`}
+    </p>
+    ${variants > 1
+      ? html`<p class="meta" data-testid="variation-summary">
+            Varian 1 memakai prompt apa adanya. Varian 2 dan seterusnya diberi arahan variasi di awal prompt-nya, dengan beat
+            cerita, karakter, busana, dan grade yang sama:
+          </p>
+          <ol class="sheet-frames" start="2">
+            ${Array.from({ length: variants - 1 }, (_, index) => html`<li key=${index}>${variationLabel(index + 2)}</li>`)}
+          </ol>`
+      : null}
+    ${sheet.frames
+      ? html`<ol class="sheet-frames">
+          ${sheet.panelIds.map((panelId) => html`<li key=${panelId}>${titleOf(panelId)}</li>`)}
+        </ol>`
+      : null}
+  `;
+}
 
 /**
  * Konfirmasi sebelum kredit terpakai. Rencana dan perkiraan biaya dihitung
@@ -35,19 +77,27 @@ function GenerateDialog({ panelIds }) {
   // Panel yang Ay pilih "kirim tanpa acuan"; `round` naik saat aset baru dipasang, supaya preview diulang.
   const [without, setWithout] = useState([]);
   const [round, setRound] = useState(0);
+  // Varian lembar (kontrak-sub-adegan.md bagian 13). `canVary` diingat dari rencana terakhir supaya pilihannya tetap di
+  // layar (dan fokusnya tidak hilang) selagi rencana dihitung ulang untuk jumlah varian yang baru.
+  const [variants, setVariants] = useState(1);
+  const [canVary, setCanVary] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setError(null);
     // Rencana lama dibuang dulu supaya tombol Generate tidak mengirim pilihan yang belum dihitung ulang.
     setPlan(null);
-    previewGeneration(panelIds, without)
-      .then((data) => !cancelled && setPlan(data))
+    previewGeneration(panelIds, without, variants)
+      .then((data) => {
+        if (cancelled) return;
+        setPlan(data);
+        setCanVary(data.items.length === 1 && Boolean(data.items[0].storyboard?.subs));
+      })
       .catch((err) => !cancelled && setError(err));
     return () => {
       cancelled = true;
     };
-  }, [without, round]);
+  }, [without, round, variants]);
 
   const toggleWithout = (panelId) =>
     setWithout((list) => (list.includes(panelId) ? list.filter((id) => id !== panelId) : [...list, panelId]));
@@ -64,7 +114,7 @@ function GenerateDialog({ panelIds }) {
     setSending(true);
     try {
       const ids = ready.map((item) => item.panelId);
-      await startGeneration(ids, without.filter((id) => ids.includes(id)));
+      await startGeneration(ids, without.filter((id) => ids.includes(id)), variants);
       closeDialog();
     } catch (err) {
       setError(err);
@@ -85,14 +135,51 @@ function GenerateDialog({ panelIds }) {
             disabled=${!plan || !ready.length || !enough || sending}
             onClick=${send}
           >
-            ${sending ? 'Mengirim…' : `Generate ${ready.length || ''} gambar`}
+            ${sending ? 'Mengirim…' : variants > 1 ? `Generate ${variants} varian` : `Generate ${ready.length || ''} gambar`}
           </button>
         `}
   `;
 
+  const sheet = plan?.items[0];
+  const variantField = canVary
+    ? html`
+        <div class="field" data-testid="variant-field">
+          <label class="field-label" for="gen-varian">Jumlah varian lembar</label>
+          <select
+            id="gen-varian"
+            class="select"
+            value=${variants}
+            aria-describedby="gen-varian-hint"
+            onChange=${(event) => {
+              // Rencana lama dibuang di render yang sama: tanpa ini total dan tombol Generate sempat memakai rencana jumlah lama.
+              setPlan(null);
+              setVariants(Number(event.target.value));
+            }}
+          >
+            ${Array.from({ length: VARIANTS_MAX }, (_, index) => html`<option key=${index + 1} value=${index + 1}>${index + 1}</option>`)}
+          </select>
+          <span id="gen-varian-hint" class="field-hint" role="status">
+            ${sheet
+              ? variantEstimateText(
+                  sheet.engine === 'codex' ? 'codex' : 'topview',
+                  variants,
+                  Number.isFinite(sheet.estimate) ? formatCredit(sheet.estimate) : null,
+                  Number.isFinite(sheet.estimate) ? formatCredit(sheet.estimate * variants) : null,
+                )
+              : 'Menghitung ulang rencana…'}
+          </span>
+        </div>
+      `
+    : null;
+
   return html`
-    <${Dialog} title="Generate gambar" onClose=${closeDialog} footer=${footer}>
+    <${Dialog}
+      title=${plan?.items.length === 1 && plan.items[0].storyboard ? 'Generate lembar storyboard' : 'Generate gambar'}
+      onClose=${closeDialog}
+      footer=${footer}
+    >
       ${error ? html`<p class="message message-error" role="alert">${error.message}</p>` : null}
+      ${variantField}
       ${!plan && !error ? html`<p class="meta" role="status">Menghitung biaya di Topview…</p>` : null}
       ${plan
         ? html`
@@ -117,9 +204,10 @@ function GenerateDialog({ panelIds }) {
                       ${item.problems.length
                         ? null
                         : item.engine === 'codex'
-                        ? html`<span>jatah Codex</span>`
-                        : html`<span class="numeric">${formatCredit(item.estimate)} kredit</span>`}
+                        ? html`<span>${item.variants > 1 ? `${item.variants} x ` : ''}jatah Codex</span>`
+                        : html`<span class="numeric">${item.variants > 1 ? `${item.variants} x ` : ''}${formatCredit(item.estimate)} kredit</span>`}
                     </div>
+                    ${item.storyboard ? html`<${SheetSummary} sheet=${item.storyboard} variants=${item.variants} />` : null}
                     ${item.problems.map((problem) => html`<p class="plan-problem">Dilewati: ${problem}</p>`)}
                     ${item.problems.length
                       ? html`<${GenerateAssets} item=${item} onChanged=${() => setRound((n) => n + 1)} />`
@@ -143,9 +231,13 @@ function GenerateDialog({ panelIds }) {
                             ${item.modelName}${item.modelSource === 'panel' ? ' (model panel)' : ''} ·
                             ${' '}${parametersLabel(item.parameters)}${item.withoutReferences ? ' · tanpa gambar acuan' : ''}
                           </p>
+                          ${item.cinema ? html`<p class="meta" data-testid="cinema-plan">${cinemaPlanText(item)}</p>` : null}
                           <${GenerateAssets} item=${item} onChanged=${() => setRound((n) => n + 1)} />
                           <details>
-                            <summary>Lihat prompt yang dikirim</summary>
+                            <summary>${item.variants > 1 ? 'Lihat prompt varian 1' : 'Lihat prompt yang dikirim'}</summary>
+                            ${item.variants > 1
+                              ? html`<p class="meta">Prompt varian lain sama, diawali arahan variasinya. Prompt tiap varian tersimpan di gambarnya.</p>`
+                              : null}
                             <pre class="plan-prompt">${item.prompt}</pre>
                           </details>
                         `}
@@ -158,7 +250,7 @@ function GenerateDialog({ panelIds }) {
             ${credited.length
               ? html`<div class="totals">
               <div class="totals-row">
-                <span>Perkiraan biaya ${credited.length} gambar${codexCount ? ` Topview (${codexCount} gambar Codex tanpa kredit)` : ''}</span>
+                <span>Perkiraan biaya ${variants > 1 ? `${variants} varian` : `${credited.length} gambar`}${codexCount ? ` Topview (${codexCount} gambar Codex tanpa kredit)` : ''}</span>
                 <strong>${formatCredit(plan.total)} kredit</strong>
               </div>
               <div class="totals-row">
@@ -173,13 +265,11 @@ function GenerateDialog({ panelIds }) {
               : null}
             ${ready.length && !enough
               ? html`<p class="message message-error" role="alert">
-                  Saldo tidak cukup. Kurangi jumlah panel atau isi kredit di Topview.
+                  Saldo tidak cukup. Kurangi jumlah ${variants > 1 ? 'varian' : 'panel'} atau isi kredit di Topview.
                 </p>`
               : null}
             ${!ready.length
-              ? html`<p class="message message-error" role="alert">
-                  Tidak ada panel yang siap dikirim. Perbaiki catatan di atas dulu.
-                </p>`
+              ? html`<p class="message message-error" role="alert">${blockedText(plan.items)}</p>`
               : null}
           `
         : null}
@@ -187,25 +277,93 @@ function GenerateDialog({ panelIds }) {
   `;
 }
 
-/** Konfirmasi hapus gambar; dipakai dialog Gambar (dari Scene) dan pulau gambar di Galeri. */
+/**
+ * Konfirmasi hapus satu versi gambar; dipakai tombol Hapus di sebelah Tandai, dialog Gambar, dan pulau gambar di Galeri.
+ * Tanpa Urungkan: berkasnya langsung dipindah ke trash proyek (alasannya di kontrak-sub-adegan.md bagian 12).
+ */
 export function askDeleteImage(panelId, imageId) {
+  const panel = findPanel(panelId)?.panel;
+  const image = panel?.images.find((item) => item.id === imageId);
+  if (!image) return;
   openDialog({
     type: 'confirm',
     title: 'Hapus gambar ini?',
-    body: 'Gambar ini (dibuat dengan kredit) dikeluarkan dari proyek. Berkasnya dipindah ke folder trash proyek, jadi masih bisa diambil lagi secara manual.',
+    body: deleteImageBody(panel, image),
     confirmLabel: 'Hapus gambar',
     onConfirm: () => deleteImage(panelId, imageId),
   });
 }
 
+/** Tombol dan teks posisi varian di dialog Gambar (kontrak-sub-adegan.md bagian 13.4). */
+function VariantNav({ nav, image, navRef, onGo }) {
+  const { index } = image.variantOf;
+  return html`
+    <div class="varian-nav" ref=${navRef} role="group" aria-label="Pindah varian lembar" data-testid="varian-nav">
+      <p class="varian-nav-posisi" role="status">
+        <strong>${variantNavText(nav, image)}</strong>
+        ${nav.group.directed ? html`<span class="meta"><span class="visually-hidden">. </span>Arahan: ${variationLabel(index)}</span>` : null}
+      </p>
+      <button type="button" class="button" disabled=${!nav.prev} aria-keyshortcuts="ArrowLeft" onClick=${() => onGo(nav.prev)}>
+        <${Icon} name="caret-left" />Varian sebelumnya
+      </button>
+      <button type="button" class="button" disabled=${!nav.next} aria-keyshortcuts="ArrowRight" onClick=${() => onGo(nav.next)}>
+        Varian berikutnya<${Icon} name="caret-right" />
+      </button>
+      <p class="meta varian-nav-petunjuk">Panah kiri dan kanan juga berpindah varian. Varian gagal atau belum jadi dilewati.</p>
+    </div>
+  `;
+}
+
 function ImageDialog({ panelId, imageId }) {
   const found = findPanel(panelId);
   const image = found?.panel.images.find((item) => item.id === imageId);
+  const nav = image ? variantNav(found.panel, image) : null;
+  const navRef = useRef(null);
+  const go = (target) => target && openDialog({ type: 'image', panelId, imageId: target.id });
 
   // Gambar bisa hilang selagi dialog terbuka (dihapus dari tab lain).
   useEffect(() => {
     if (!image) closeDialog();
   }, [image]);
+
+  // Pendengar di document karena fokus bisa di tombol Tutup, di luar isi dialog; dialognya modal, jadi panah di
+  // halaman belakang tidak ikut terbaca. Panah di isian teks diabaikan seperti di Galeri.
+  useEffect(() => {
+    if (!nav) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.target.matches?.('input, textarea, select')) return;
+      event.preventDefault();
+      // Urutan dihitung dari dialog di store, bukan `nav` render ini: tekanan kedua dalam satu frame tiba sebelum efek
+      // ini dipasang ulang, dan `nav` lama membuatnya membuka varian yang sama lagi.
+      const panel = findPanel(panelId)?.panel;
+      const now = variantNav(panel, panel?.images.find((item) => item.id === getState().dialog?.imageId));
+      if (now) go(event.key === 'ArrowLeft' ? now.prev : now.next);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [panelId, nav?.prev?.id, nav?.next?.id]);
+
+  // Tombol yang baru saja ditekan bisa jadi nonaktif di ujung urutan; fokusnya dipindah ke tombol lain supaya tidak
+  // jatuh ke BODY.
+  useEffect(() => {
+    const box = navRef.current;
+    const active = document.activeElement;
+    if (!box || (active && active !== document.body && !active.disabled)) return;
+    box.querySelector('button:not([disabled])')?.focus();
+  }, [imageId]);
+
+  // "Jadikan gambar aktif" hilang sesudah berhasil. Fokus pindah ke teks status yang mengonfirmasinya, bukan ke tombol
+  // sebelahnya: Enter kedua di "Buka scene" akan menutup dialog.
+  const statusRef = useRef(null);
+  const nowActive = found?.panel.activeImageId === imageId;
+  const wasActive = useRef(nowActive);
+  useEffect(() => {
+    if (nowActive && !wasActive.current && document.activeElement === document.body) statusRef.current?.focus();
+    wasActive.current = nowActive;
+  }, [nowActive]);
+
   if (!image) return null;
 
   const { scene, panel } = found;
@@ -233,6 +391,7 @@ function ImageDialog({ panelId, imageId }) {
           <img src=${imageUrl(image)} alt=${`Gambar panel ${panel.title}, scene ${scene.title}`} />
         </div>
         <div class="lightbox-side">
+          ${nav ? html`<${VariantNav} nav=${nav} image=${image} navRef=${navRef} onGo=${go} />` : null}
           <dl class="facts">
             <div class="fact">
               <dt>Model</dt>
@@ -245,13 +404,27 @@ function ImageDialog({ panelId, imageId }) {
             <${CostFact} cost=${image.cost} />
             <div class="fact">
               <dt>Status</dt>
-              <dd>${isActive ? 'Gambar aktif panel ini' : 'Versi lama, bukan gambar aktif'}</dd>
+              <dd ref=${statusRef} tabindex="-1">${isActive ? 'Gambar aktif panel ini' : 'Versi lama, bukan gambar aktif'}</dd>
             </div>
+            ${image.cinemaBars
+              ? html`<div class="fact" data-testid="fact-bar">
+                  <dt>Bar sinema</dt>
+                  <dd>
+                    ${image.cinemaBars.skipped
+                      ? barsProblem(image)
+                      : `${image.cinemaBars.ratio}, menempel di berkas (atas ${image.cinemaBars.top} px, bawah ${image.cinemaBars.bottom} px).${
+                          image.unboxedFile ? ' Berkas asli tanpa bar tetap disimpan.' : ''
+                        }`}
+                  </dd>
+                </div>`
+              : null}
           </dl>
-          <details class="prompt-details">
-            <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
-            <pre class="plan-prompt">${image.prompt}</pre>
-          </details>
+          ${image.prompt
+            ? html`<details class="prompt-details">
+                <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
+                <pre class="plan-prompt">${image.prompt}</pre>
+              </details>`
+            : null}
           <div class="button-row">
             ${isActive
               ? null
@@ -265,6 +438,11 @@ function ImageDialog({ panelId, imageId }) {
             <a class="button" href=${imageUrl(image)} target="_blank" rel="noopener">
               <${Icon} name="arrow-square-out" />Buka berkas asli
             </a>
+            ${image.unboxedFile
+              ? html`<a class="button" href=${imageUrl({ file: image.unboxedFile })} target="_blank" rel="noopener">
+                  <${Icon} name="arrow-square-out" />Buka berkas tanpa bar
+                </a>`
+              : null}
             <button type="button" class="button button-danger" onClick=${askDelete}><${Icon} name="trash" />Hapus</button>
           </div>
         </div>
@@ -278,7 +456,9 @@ export function DialogHost() {
   if (!dialog) return null;
   if (dialog.type === 'generate') return html`<${GenerateDialog} key=${dialog.panelIds.join()} panelIds=${dialog.panelIds} />`;
   if (dialog.type === 'image') {
-    return html`<${ImageDialog} key=${dialog.imageId} panelId=${dialog.panelId} imageId=${dialog.imageId} />`;
+    // Kunci per panel, bukan per gambar: pindah varian tidak boleh menutup lalu membuka ulang <dialog>, karena itu
+    // memindah fokus ke Tutup dan menghapus elemen tujuan pengembalian fokus saat dialog ditutup.
+    return html`<${ImageDialog} key=${dialog.panelId} panelId=${dialog.panelId} imageId=${dialog.imageId} />`;
   }
   if (dialog.type === 'claude-write') {
     return html`<${ClaudeWriteDialog} sceneId=${dialog.sceneId} showJob=${Boolean(dialog.showJob)} />`;

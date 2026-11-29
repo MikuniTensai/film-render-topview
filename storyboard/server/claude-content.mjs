@@ -3,12 +3,15 @@
 import { ALL_SINGERS, nameIn } from './lyrics.mjs';
 import { MARK_LIMITS } from './mark-image.mjs';
 import { stylesToSend } from './music-topview.mjs';
+import { MENTION_PATTERN, SHEET_FRAMES_MAX, mentionToken, outfitToken, panelCode, renderMentions } from './plan.mjs';
 import {
   ASSET_KINDS,
   ASSET_LIMITS,
   InputError,
   LYRICS_LIMITS,
   MAX_CLAUDE_SCENES,
+  MAX_NEW_PANELS,
+  MAX_PANEL_ASSETS,
   MUSIC_LIMITS,
   cleanTags,
   OUTFIT_LIMITS,
@@ -401,8 +404,37 @@ export const MARK_TEXT_SCHEMA = {
 
 const MARK_SCOPE_TEXT = { face: 'wajah saja', region: 'wajah dan busana di dalam kotak tanda' };
 
-/** `asset`: Karakter sasaran tanda. `outfit`: setelan acuan busana untuk cakupan `region`, atau null. `draft`: catatan Ay. */
+const MARK_OBJECT_KIND = { prop: 'Prop (benda)', environment: 'Lokasi', custom: 'Lainnya' };
+
+/** Cakupan `object` (kontrak-tandai.md bagian 12.4): sasaran Prop, Lokasi, atau Lainnya, bukan wajah orang. */
+function markObjectTextPrompt(project, asset, draft) {
+  return [
+    `Tulis text: instruksi tambahan untuk satu kali edit gambar yang membuat ulang bagian bertanda di sebuah gambar panel, bahasa Inggris, maksimal ${MARK_LIMITS.instructionMax} karakter.`,
+    '- Instruksi dasar edit itu sudah meminta isi kotak tanda diganti dengan aset sasaran mengikuti gambar acuannya dan deskripsinya, orang di dalam maupun di luar kotak tidak diubah, dan semua di luar kotak dipertahankan. Jangan mengulanginya; tulis hanya hal khusus yang perlu diperhatikan, satu sampai tiga kalimat.',
+    '- Bila catatan pengguna terisi, ubah catatan itu menjadi instruksi yang jelas tanpa menambah permintaan baru. Bila kosong, tulis ciri aset sasaran yang paling perlu tepat, hanya dari bahan: untuk benda bentuk, bahan, warna, dan ukuran relatifnya; untuk lokasi arsitektur, bahan, dan suasananya.',
+    '- Kamu tidak melihat gambarnya. Jangan mengarang isi gambar (pose, orang, benda lain) dan jangan meminta perubahan pada orang atau di luar kotak tanda.',
+    '- Jangan menulis instruksi yang melanggar gaya visual proyek.',
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      'Gaya visual proyek:',
+      orEmpty(project.settings.stylePrompt),
+      `Jenis aset sasaran: ${MARK_OBJECT_KIND[asset.kind]}`,
+      `Aset sasaran: ${asset.name}`,
+      `Deskripsi aset: ${orEmpty(asset.description)}`,
+      'Cakupan: isi kotak tanda diganti dengan aset ini',
+      'Catatan pengguna:',
+      orEmpty(draft),
+    ]),
+  ].join('\n');
+}
+
+/**
+ * `asset`: aset sasaran tanda (Karakter, atau Prop/Lokasi/Lainnya untuk cakupan `object`). `outfit`: setelan acuan
+ * busana untuk cakupan `region`, atau null. `draft`: catatan Ay.
+ */
 export function markTextPrompt(project, asset, { scope, draft, outfit }) {
+  if (scope === 'object') return markObjectTextPrompt(project, asset, draft);
   const wardrobe = outfit ? `${outfit.name}: ${orEmpty(outfit.description)}` : '(tidak ada setelan bernama, busana mengikuti gambar acuan karakter)';
   return [
     `Tulis text: instruksi tambahan untuk satu kali edit gambar yang membuat ulang bagian bertanda di sebuah gambar panel, bahasa Inggris, maksimal ${MARK_LIMITS.instructionMax} karakter.`,
@@ -608,4 +640,483 @@ export function musicStyleFromClaude(output, { limit, modelName, characters }) {
   if (chars > limit) return { problem: `Teks style gabungan dari Claude ${chars.toLocaleString('id-ID')} karakter, tetap lebih dari batas ${of} walau semua tag dibuang.` };
   const notes = dropped.length ? [`${dropped.length} tag terakhir dari Claude dibuang supaya teks gabungan muat batas ${of}: ${dropped.join(', ')}.`] : [];
   return { draft: { styles, theme, tags, chars, limit, modelName, notes } };
+}
+
+// ---------- Sempurnakan Judul panel dan Prompt visual (docs/kontrak-mention-wajah.md bagian 10) ----------
+// Draf tidak disimpan di server: layar menampilkan sebelum dan sesudah, lalu Ay yang menyimpan lewat PATCH panels/<pid>.
+
+// Sama dengan batas updatePanel di store.mjs.
+const PANEL_TEXT_LIMITS = { title: 120, prompt: 3500 };
+
+export const PANEL_POLISH_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title', 'prompt'],
+  properties: { title: text(PANEL_TEXT_LIMITS.title, 1), prompt: text(PANEL_TEXT_LIMITS.prompt, 1) },
+};
+
+/**
+ * Token yang boleh ditulis Claude: semua Karakter proyek (tag orang otomatis, permintaan Ay 27 Nov), setelan Karakter
+ * yang sudah bergambar (server menolak setelan baru tanpa gambar), dan aset lain di `chosenIds` (aset panel itu, atau
+ * aset yang dipakai panel-panel scene untuk adegan baru).
+ */
+function panelTagLines(project, chosenIds) {
+  return project.assets.flatMap((asset) => {
+    if (asset.kind !== 'character') {
+      return chosenIds.includes(asset.id) ? [`${mentionToken(asset.id)} = ${asset.name} (${asset.kind}): ${orEmpty(asset.description)}`] : [];
+    }
+    const main = (asset.outfits || []).find((outfit) => outfit.id === asset.mainOutfitId);
+    return [
+      `${mentionToken(asset.id)} = ${asset.name} (character${main ? `, setelan utama ${main.name}` : ''}): ${orEmpty(asset.description)}`,
+      ...(asset.outfits || [])
+        .filter((outfit) => outfit.activeImageId)
+        .map((outfit) => `${outfitToken(asset.id, outfit.id)} = ${asset.name} · ${outfit.name} (setelan): ${orEmpty(outfit.description)}`),
+    ];
+  });
+}
+
+// Laporan Ay 27 Nov 2026: adegan Claude menulis "Andi" (bukan aset) untuk karakter Siswandi. Hanya instruksi; server
+// tidak memetakan nama.
+const NAMED_PEOPLE_RULE =
+  '- Orang bernama hanya karakter dari daftar "Aset yang boleh disebut", ditulis sebagai tokennya. Jangan mengarang nama orang. Nama panggilan yang jelas bagian dari nama karakter di daftar boleh ditulis sebagai token karakter itu hanya bila isian scene atau panel menyebut nama panggilan itu untuk karakter tersebut. Kalau ragu, atau orangnya tidak ada di daftar, tulis peran dan cirinya tanpa nama, misalnya "seorang peneliti laki-laki berjas lab putih". Aturan ini juga berlaku untuk title.';
+
+export function panelPolishPrompt(project, scene, panel) {
+  const others = scene.panels
+    .filter((item) => item.id !== panel.id)
+    .map((item) => `- ${orEmpty(item.title)}: ${orEmpty(renderMentions(project, item.prompt))}`);
+  const tags = panelTagLines(project, panel.assetIds);
+  return [
+    'Sempurnakan Judul panel dan Prompt visual untuk PANEL SASARAN, dalam bentuk JSON sesuai schema.',
+    'Prompt visual dikirim ke generator gambar AI (Seedream atau GPT Image) untuk membuat satu gambar diam.',
+    `- title: judul panel singkat yang menggambarkan isi gambar, maksimal ${PANEL_TEXT_LIMITS.title} karakter, teks biasa tanpa token.`,
+    `- prompt: prompt visual yang konkret dalam satu paragraf: subjek dan penampilannya, aksi atau pose, komposisi dan sudut kamera, latar, pencahayaan, suasana, dan gaya gambar yang khusus panel ini. Maksimal ${PANEL_TEXT_LIMITS.prompt} karakter termasuk token.`,
+    '- Bahasa: ikuti bahasa Prompt visual sekarang; bila kosong, ikuti bahasa Judul panel. Jangan menerjemahkan.',
+    '- Bila Judul atau Prompt sekarang terisi, anggap ini penyempurnaan: pertahankan maksud, subjek, dan detail yang sudah ditulis, perjelas yang samar, tambahkan yang kurang. Bila salah satu kosong, usulkan dari isian lain dan konteks scene.',
+    '- Gaya visual proyek atau scene dan deskripsi aset yang disebut ditambahkan otomatis ke prompt saat generate. Jangan mengulangnya.',
+    '- Satu gambar diam: jangan menulis gerak kamera, urutan kejadian, suara, atau teks, logo, dan tulisan di dalam gambar.',
+    'Sebutan aset ditulis sebagai token @{...}. Token dibaca generator sebagai nama aset beserta gambar acuannya.',
+    '- Semua token di Prompt sekarang wajib ada di prompt baru, disalin persis huruf demi huruf. Letaknya boleh dipindah.',
+    '- Tandai orang otomatis: bila karakter dari daftar "Aset yang boleh disebut" muncul di panel ini (namanya disebut di Judul atau Prompt sekarang, atau jelas jadi subjek panel menurut konteks scene), tulis tokennya menggantikan namanya. Jangan menambahkan karakter yang tidak muncul di panel ini.',
+    '- Hanya token dari daftar itu atau yang sudah ada di Prompt sekarang. Jangan membuat token atau id baru. Jangan menulis nama aset tepat di sebelah tokennya.',
+    '- Satu karakter memakai satu setelan dalam satu panel. Token setelan (dengan garis miring) hanya bila setelan itu disebut di Judul, Prompt, atau konteks.',
+    NAMED_PEOPLE_RULE,
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      `Jenis video: ${videoTypeText(project.brief)}`,
+      ...(project.brief ? ['Cerita dan suasana:', orEmpty(project.brief.story)] : []),
+      'Gaya visual default proyek (sudah ditambahkan otomatis):',
+      orEmpty(project.settings.stylePrompt),
+      `Scene: ${orEmpty(scene.title)}`,
+      `Konsep: ${orEmpty(scene.concept)}`,
+      `Lirik atau dialog: ${orEmpty(scene.lyrics)}`,
+      `Catatan adegan: ${orEmpty(scene.note)}`,
+      `Gaya khusus scene (sudah ditambahkan otomatis): ${orEmpty(scene.styleOverride)}`,
+      'Panel lain di scene ini (konteks):',
+      ...(others.length ? others : ['(tidak ada)']),
+      'Aset yang boleh disebut (token = nama):',
+      ...(tags.length ? tags : ['(tidak ada aset yang bisa disebut)']),
+      '--- PANEL SASARAN ---',
+      `Judul panel sekarang: ${orEmpty(panel.title)}`,
+      'Prompt visual sekarang:',
+      orEmpty(panel.prompt),
+    ]),
+  ].join('\n');
+}
+
+/**
+ * Jawaban Claude yang sudah lolos schema menjadi draf judul dan prompt yang pasti diterima PATCH panels/<pid>.
+ * `panel`: judul, prompt, dan assetIds yang dibaca Claude. Token yang tidak sah tidak menggagalkan job: id karangan
+ * dibuang, aset lain yang belum dipilih atau melewati batas aset panel jadi nama biasa, setelan tanpa gambar jadi setelan
+ * utama, setelan kedua untuk karakter yang sama mengikuti setelan pertamanya. Semuanya disebut di `notes`.
+ * Sebutan Ay yang hilang dari jawaban menggagalkan job (`{ problem }`), karena memakainya berarti melepas aset.
+ * `sceneAssetIds` (adegan baru, bagian 11): aset non-Karakter yang dipakai scene boleh disebut walau belum di panel.
+ * `allowDrop` (Perintah ke Claude, hanya panel yang sedang dibuka Ay): sebutan yang hilang tidak menggagalkan, tetapi
+ * disebut di `notes` supaya Ay melihatnya sebelum mencentang.
+ */
+export function panelPolishFromClaude(output, { project, panel, sceneAssetIds = null, allowDrop = false }) {
+  const assetOf = (id) => project.assets.find((asset) => asset.id === id);
+  const chosen = (id) => panel.assetIds.includes(id) || Boolean(sceneAssetIds?.includes(id));
+  const own = [...(panel.prompt || '').matchAll(MENTION_PATTERN)];
+  const kept = new Set(own.map((match) => match[0]));
+  // Setelan pilihan Ay menentukan token karakter itu; tanpa setelan, token pertama yang menentukan.
+  const worn = new Map();
+  for (const [token, id, outfitId] of own) if (outfitId || !worn.has(id)) worn.set(id, token);
+  const added = [];
+  const invented = new Set();
+  const plain = new Set();
+  const full = new Set();
+  const noImage = new Set();
+  const title = output.title.replace(MENTION_PATTERN, (_, id) => assetOf(id)?.name ?? '').replace(/\s+/g, ' ').trim();
+  let prompt = output.prompt.replace(MENTION_PATTERN, (token, id, outfitId) => {
+    if (kept.has(token)) return token;
+    const asset = assetOf(id);
+    if (!asset) {
+      invented.add(id);
+      return '';
+    }
+    if (asset.kind !== 'character' && !chosen(id)) {
+      plain.add(asset.name);
+      return asset.name;
+    }
+    if (worn.has(id)) return worn.get(id);
+    if (!panel.assetIds.includes(id) && !added.includes(id)) {
+      if (panel.assetIds.length + added.length >= MAX_PANEL_ASSETS) {
+        full.add(asset.name);
+        return asset.name;
+      }
+      added.push(id);
+    }
+    let made = token;
+    if (outfitId && !(asset.outfits || []).some((outfit) => outfit.id === outfitId && outfit.activeImageId)) {
+      noImage.add(asset.name);
+      made = mentionToken(id);
+    }
+    worn.set(id, made);
+    return made;
+  });
+  prompt = prompt.replace(/[ \t]{2,}/g, ' ').replace(/ +([,.;:])/g, '$1').trim();
+  if (!title) return { problem: 'Claude mengirim Judul panel kosong.' };
+  if (!prompt) return { problem: 'Claude mengirim Prompt visual kosong.' };
+  const lost = [...kept].filter((token) => !prompt.includes(token));
+  const lostNames = lost.map((token) => assetOf(token.slice(2, 17))?.name || token).join(', ');
+  if (lost.length && !allowDrop) {
+    return { problem: `Claude menghapus sebutan ${lostNames} dari Prompt visual. Sebutan yang sudah ada harus tetap utuh.` };
+  }
+  if (prompt.length > PANEL_TEXT_LIMITS.prompt) {
+    return { problem: `Prompt visual dari Claude ${prompt.length.toLocaleString('id-ID')} karakter, lebih dari batas ${PANEL_TEXT_LIMITS.prompt.toLocaleString('id-ID')}.` };
+  }
+  const notes = [
+    ...(invented.size ? [`${invented.size} sebutan dengan id aset yang tidak ada di proyek ini dibuang.`] : []),
+    ...(plain.size ? [`${[...plain].join(', ')} ditulis sebagai nama biasa karena belum dipilih di ${sceneAssetIds ? 'scene' : 'panel'} ini.`] : []),
+    ...(full.size ? [`${[...full].join(', ')} ditulis sebagai nama biasa karena panel sudah memakai ${MAX_PANEL_ASSETS} aset.`] : []),
+    ...(noImage.size ? [`Setelan yang belum bergambar untuk ${[...noImage].join(', ')} diganti setelan utama.`] : []),
+    ...(lost.length ? [`Sebutan ${lostNames} dilepas dari panel ini. Asetnya ikut lepas dari panel saat perubahan ini diterapkan.`] : []),
+  ];
+  return { draft: { title, prompt, added, notes } };
+}
+
+// ---------- Tambah adegan dengan Claude (docs/kontrak-mention-wajah.md bagian 11) ----------
+// Draf tidak disimpan di server: layar menampilkan daftar adegan, Ay membuang yang tidak dipakai, lalu panel dibuat lewat
+// POST scenes/<sid>/panels dengan `items`.
+
+export const SCENE_PANELS_MAX = MAX_NEW_PANELS;
+
+export const scenePanelsSchema = (count) => ({
+  type: 'object',
+  additionalProperties: false,
+  required: ['panels'],
+  properties: { panels: { type: 'array', minItems: count, maxItems: count, items: PANEL_POLISH_SCHEMA } },
+});
+
+/** Aset yang dipakai panel mana pun di scene, urut kemunculan. */
+const sceneAssetIdsOf = (scene) => [...new Set(scene.panels.flatMap((panel) => panel.assetIds))];
+
+/** `count` sudah dicek checkScenePanelsRequest. */
+export function scenePanelsPrompt(project, scene, count) {
+  // Satu tingkat: adegan baru adalah panel utama, jadi yang dilanjutkan juga panel utama (sub adegan punya alurnya sendiri).
+  const existing = scene.panels.filter((item) => !item.parentId).map((item, index) => `${index + 1}. ${orEmpty(item.title)}: ${orEmpty(renderMentions(project, item.prompt))}`);
+  const tags = panelTagLines(project, sceneAssetIdsOf(scene));
+  return [
+    `Usulkan ${count} adegan baru untuk scene ini, dalam bentuk JSON sesuai schema. Tiap adegan menjadi satu panel storyboard baru yang ditaruh sesudah panel terakhir.`,
+    'Prompt visual dikirim ke generator gambar AI (Seedream atau GPT Image) untuk membuat satu gambar diam per panel.',
+    `- panels: tepat ${count} adegan, urut sesuai jalan cerita. Adegan pertama melanjutkan panel terakhir yang sudah ada; bila scene belum punya panel, mulai dari awal scene.`,
+    '- Lanjutkan atau lengkapi alur scene dari konsep, lirik atau dialog, catatan adegan, dan panel yang sudah ada. Jangan mengulang adegan yang sudah ada.',
+    '- Variasikan shot antaradegan: wide atau establishing, medium, close-up, dan sudut berbeda (rendah, tinggi, dari belakang, over the shoulder). Jangan dua adegan berturut-turut dengan shot yang sama.',
+    `- title: judul panel singkat yang menggambarkan isi gambar, maksimal ${PANEL_TEXT_LIMITS.title} karakter, teks biasa tanpa token.`,
+    `- prompt: prompt visual yang konkret dalam satu paragraf: subjek dan penampilannya, aksi atau pose, komposisi dan sudut kamera, latar, pencahayaan, dan suasana. Maksimal ${PANEL_TEXT_LIMITS.prompt} karakter termasuk token.`,
+    '- Bahasa: ikuti bahasa Prompt visual panel yang sudah ada; bila semuanya kosong, ikuti bahasa isian scene. Jangan menerjemahkan.',
+    '- Gaya visual proyek atau scene dan deskripsi aset yang disebut ditambahkan otomatis ke prompt saat generate. Jangan mengulangnya.',
+    '- Satu gambar diam per adegan: jangan menulis gerak kamera, urutan kejadian di dalam satu adegan, suara, atau teks, logo, dan tulisan di dalam gambar.',
+    'Sebutan aset ditulis sebagai token @{...}. Token dibaca generator sebagai nama aset beserta gambar acuannya.',
+    '- Tandai orang otomatis: tiap karakter dari daftar "Aset yang boleh disebut" yang muncul di sebuah adegan ditulis sebagai tokennya, menggantikan namanya.',
+    `- Hanya token dari daftar itu. Jangan membuat token atau id baru. Jangan menulis nama aset tepat di sebelah tokennya. Paling banyak ${MAX_PANEL_ASSETS} aset berbeda per adegan.`,
+    '- Satu karakter memakai satu setelan dalam satu adegan. Token setelan (dengan garis miring) hanya bila setelan itu dipakai di panel yang sudah ada atau disebut di isian scene.',
+    NAMED_PEOPLE_RULE,
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      `Jenis video: ${videoTypeText(project.brief)}`,
+      ...(project.brief ? ['Cerita dan suasana:', orEmpty(project.brief.story)] : []),
+      'Gaya visual default proyek (sudah ditambahkan otomatis):',
+      orEmpty(project.settings.stylePrompt),
+      `Scene: ${orEmpty(scene.title)}`,
+      `Konsep: ${orEmpty(scene.concept)}`,
+      `Lirik atau dialog: ${orEmpty(scene.lyrics)}`,
+      `Catatan adegan: ${orEmpty(scene.note)}`,
+      `Gaya khusus scene (sudah ditambahkan otomatis): ${orEmpty(scene.styleOverride)}`,
+      'Panel yang sudah ada di scene ini, berurutan (judul: prompt visual):',
+      ...(existing.length ? existing : ['(belum ada panel)']),
+      'Aset yang boleh disebut (token = nama):',
+      ...(tags.length ? tags : ['(tidak ada aset yang bisa disebut)']),
+    ]),
+  ].join('\n');
+}
+
+/**
+ * Sub adegan untuk satu panel induk (docs/kontrak-sub-adegan.md bagian 5): induk dipecah menjadi `count` shot berurutan
+ * yang menjadi frame lembar storyboard-nya. Aturan teks dan token sama dengan Tambah adegan.
+ */
+export function subPanelsPrompt(project, scene, parent, count) {
+  const code = (panel) => panelCode(scene.panels, panel);
+  const ancestors = [];
+  for (let at = scene.panels.find((item) => item.id === parent.parentId); at && ancestors.length < 10; at = scene.panels.find((item) => item.id === at.parentId)) {
+    ancestors.unshift(`- Panel ${code(at)}, ${orEmpty(at.title)}: ${orEmpty(renderMentions(project, at.prompt))}`);
+  }
+  const existing = scene.panels.filter((item) => item.parentId === parent.id).map((item, index) => `${index + 1}. ${orEmpty(item.title)}: ${orEmpty(renderMentions(project, item.prompt))}`);
+  const tags = panelTagLines(project, [...new Set([...parent.assetIds, ...sceneAssetIdsOf(scene)])]);
+  return [
+    `Pecah PANEL INDUK menjadi ${count} sub adegan, dalam bentuk JSON sesuai schema. Sub adegan adalah shot-shot berurutan di dalam momen panel induk; bersama-sama mereka menjadi satu lembar storyboard ${count} frame.`,
+    'Prompt visual dikirim ke generator gambar AI (Seedream atau GPT Image) untuk membuat satu gambar diam per sub adegan.',
+    `- panels: tepat ${count} sub adegan, urut waktu di dalam momen panel induk. Bila panel induk sudah punya sub adegan, lanjutkan sesudah sub terakhir tanpa mengulangnya.`,
+    '- Tetap di momen, tempat, dan orang yang sama dengan panel induk. Jangan menambah kejadian atau orang yang tidak ada di panel induk atau konteks scene.',
+    '- Variasikan shot antarsub: wide atau establishing, medium, close-up, detail tangan atau benda, dan sudut berbeda (rendah, tinggi, dari belakang, over the shoulder). Jangan dua sub berturut-turut dengan shot yang sama.',
+    `- title: judul sub singkat yang menggambarkan shot-nya, maksimal ${PANEL_TEXT_LIMITS.title} karakter, teks biasa tanpa token.`,
+    `- prompt: prompt visual yang konkret dalam satu paragraf: subjek dan penampilannya, aksi atau pose, komposisi dan sudut kamera, latar, pencahayaan, dan suasana. Maksimal ${PANEL_TEXT_LIMITS.prompt} karakter termasuk token.`,
+    '- Bahasa: ikuti bahasa Prompt visual panel induk; bila kosong, ikuti bahasa isian scene. Jangan menerjemahkan.',
+    '- Gaya visual proyek atau scene dan deskripsi aset yang disebut ditambahkan otomatis ke prompt saat generate. Jangan mengulangnya.',
+    '- Satu gambar diam per sub adegan: jangan menulis gerak kamera, urutan kejadian di dalam satu sub, suara, atau teks, logo, dan tulisan di dalam gambar.',
+    'Sebutan aset ditulis sebagai token @{...}. Token dibaca generator sebagai nama aset beserta gambar acuannya.',
+    '- Tandai orang otomatis: tiap karakter dari daftar "Aset yang boleh disebut" yang terlihat di sebuah sub ditulis sebagai tokennya, menggantikan namanya. Token setelan dari panel induk disalin persis bila karakter itu muncul.',
+    `- Hanya token dari daftar itu atau dari panel induk. Jangan membuat token atau id baru. Jangan menulis nama aset tepat di sebelah tokennya. Paling banyak ${MAX_PANEL_ASSETS} aset berbeda per sub.`,
+    '- Satu karakter memakai satu setelan dalam satu sub, sama dengan setelannya di panel induk.',
+    NAMED_PEOPLE_RULE,
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      `Jenis video: ${videoTypeText(project.brief)}`,
+      ...(project.brief ? ['Cerita dan suasana:', orEmpty(project.brief.story)] : []),
+      'Gaya visual default proyek (sudah ditambahkan otomatis):',
+      orEmpty(project.settings.stylePrompt),
+      `Scene: ${orEmpty(scene.title)}`,
+      `Konsep: ${orEmpty(scene.concept)}`,
+      `Lirik atau dialog: ${orEmpty(scene.lyrics)}`,
+      `Catatan adegan: ${orEmpty(scene.note)}`,
+      `Gaya khusus scene (sudah ditambahkan otomatis): ${orEmpty(scene.styleOverride)}`,
+      'Panel di atas panel induk (konteks, dari yang paling luar):',
+      ...(ancestors.length ? ancestors : ['(panel induk adalah panel utama scene)']),
+      'Aset yang boleh disebut (token = nama):',
+      ...(tags.length ? tags : ['(tidak ada aset yang bisa disebut)']),
+      `--- PANEL INDUK (Panel ${code(parent)}) ---`,
+      `Judul: ${orEmpty(parent.title)}`,
+      'Prompt visual (dengan token):',
+      orEmpty(parent.prompt),
+      'Sub adegan yang sudah ada, berurutan (judul: prompt visual):',
+      ...(existing.length ? existing : ['(belum ada sub adegan)']),
+    ]),
+  ].join('\n');
+}
+
+export const SUB_PANELS_MIN = 2;
+
+/**
+ * Jumlah adegan baru dari body: 1 sampai SCENE_PANELS_MAX, atau untuk sub adegan (`parentId`) SUB_PANELS_MIN sampai
+ * sisa tempat di lembar induk (SHEET_FRAMES_MAX dikurangi sub yang sudah ada, `room`).
+ */
+export function checkScenePanelsRequest(body, room = null) {
+  const { count } = body;
+  if (room !== null) {
+    const min = Math.min(SUB_PANELS_MIN, room);
+    if (room < 1) throw new InputError(`Panel ini sudah punya ${SHEET_FRAMES_MAX} sub adegan, batas satu lembar storyboard.`);
+    if (!Number.isInteger(count) || count < min || count > room) throw new InputError(`Jumlah sub adegan harus bilangan bulat ${min} sampai ${room}.`);
+    return count;
+  }
+  if (!Number.isInteger(count) || count < 1 || count > SCENE_PANELS_MAX) {
+    throw new InputError(`Jumlah adegan baru harus bilangan bulat 1 sampai ${SCENE_PANELS_MAX}.`);
+  }
+  return count;
+}
+
+/**
+ * Jawaban Claude yang sudah lolos schema menjadi daftar adegan yang pasti diterima POST scenes/<sid>/panels. Tiap adegan
+ * dirapikan dengan aturan panelPolishFromClaude untuk panel kosong; adegan yang tetap bermasalah dibuang dan disebut di
+ * `notes`. Semua adegan bermasalah: `{ problem }`.
+ */
+export function scenePanelsFromClaude(output, { project, scene, count }) {
+  const blank = { title: '', prompt: '', assetIds: [] };
+  const sceneAssetIds = sceneAssetIdsOf(scene);
+  const panels = [];
+  const notes = [];
+  output.panels.slice(0, count).forEach((item, index) => {
+    const made = panelPolishFromClaude(item, { project, panel: blank, sceneAssetIds });
+    if (made.problem) notes.push(`Adegan ${index + 1} dari Claude dibuang: ${made.problem}`);
+    else panels.push(made.draft);
+  });
+  if (!panels.length) return { problem: notes.join(' ') || 'Claude tidak mengirim adegan.' };
+  return { draft: { panels, notes } };
+}
+
+// ---------- Perintah ke Claude untuk semua adegan scene (docs/kontrak-mention-wajah.md bagian 12) ----------
+// Draf tidak disimpan di server: layar menampilkan rencana per operasi, Ay mencentang, lalu ubah, tambah, dan urutan
+// diterapkan sekaligus lewat POST scenes/<sid>/panel-plan dan hapus lewat DELETE panels/<pid> yang bisa diurungkan.
+
+export const SCENE_COMMAND_MAX = INSTRUCTION_MAX;
+const SCENE_COMMAND_OPS = 40;
+
+export const SCENE_COMMAND_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary', 'operations', 'order'],
+  properties: {
+    summary: text(400, 1),
+    operations: {
+      type: 'array',
+      maxItems: SCENE_COMMAND_OPS,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['type', 'panelId', 'title', 'prompt', 'reason'],
+        properties: {
+          type: { type: 'string', enum: ['ubah', 'hapus', 'tambah'] },
+          panelId: text(40),
+          title: text(PANEL_TEXT_LIMITS.title),
+          prompt: text(PANEL_TEXT_LIMITS.prompt),
+          reason: text(200),
+          // Tidak wajib supaya jawaban tanpa isian ini tetap sah; kosong = sesudah panelId pada tingkat yang sama.
+          place: { type: 'string', enum: ['', 'sub'] },
+        },
+      },
+    },
+    order: { type: 'array', maxItems: 200, items: text(40) },
+  },
+};
+
+/** Perintah Ay dari body: wajib diisi, paling banyak SCENE_COMMAND_MAX karakter. */
+export function checkSceneCommandRequest(body) {
+  const { instruction } = body;
+  if (typeof instruction !== 'string' || !instruction.trim()) throw new InputError('Tulis perintah untuk Claude dulu.');
+  if (instruction.length > SCENE_COMMAND_MAX) throw new InputError(`Perintah maksimal ${SCENE_COMMAND_MAX} karakter.`);
+  return instruction.trim();
+}
+
+/**
+ * `openId`: panel yang sedang dibuka Ay saat mengirim perintah, atau null. Tanpa panel ini Claude membaca "ini" sebagai
+ * adegan baru (laporan Ay 27 Nov: perintah dari sebuah sub selalu dijawab tambah).
+ */
+export function sceneCommandPrompt(project, scene, instruction, openId = null) {
+  const nameOf = (id) => project.assets.find((asset) => asset.id === id)?.name || id;
+  const parentOf = (panel) => (panel.parentId && scene.panels.find((item) => item.id === panel.parentId)) || null;
+  const parentCode = (panel) => {
+    const parent = parentOf(panel);
+    return parent ? `, sub adegan dari Panel ${panelCode(scene.panels, parent)}` : '';
+  };
+  const open = openId ? scene.panels.find((panel) => panel.id === openId) || null : null;
+  const openCode = open ? panelCode(scene.panels, open) : '';
+  const openParent = open && parentOf(open);
+  const openRules = open
+    ? [
+        `- Ay mengirim perintah ini sambil membuka Panel ${openCode} (id ${open.id}${parentCode(open)}). Perintah yang menyebut "ini", "adegan ini", "panel ini", "sub ini", atau tidak menyebut panel sasaran berlaku untuk Panel ${openCode}, dan untuk sub adegannya hanya bila perintah memintanya.`,
+        `- Utamakan ubah atas panel yang sudah ada. Pakai tambah hanya bila perintah jelas meminta adegan atau panel baru (misalnya "tambah", "buat adegan baru", "sisipkan"). Jangan membuat panel baru sebagai pengganti panel yang diminta diubah.`,
+        `- Tambah yang letaknya tidak disebut perintah: panelId = ${open.id} dan place teks kosong, jadi adegan baru tepat sesudah Panel ${openCode}${openParent ? ` sebagai sub adegan sejajar di bawah Panel ${panelCode(scene.panels, openParent)}` : ''}. Bila perintah meminta sub adegan dari panel ini: panelId = ${open.id} dan place "sub".`,
+      ]
+    : [];
+  const panels = scene.panels.flatMap((panel) => [
+    `--- Panel ${panelCode(scene.panels, panel)}, id ${panel.id}${parentCode(panel)}${panel === open ? ', PANEL YANG SEDANG DIBUKA AY' : ''} ---`,
+    `Judul: ${orEmpty(panel.title)}`,
+    'Prompt visual (dengan token):',
+    orEmpty(panel.prompt),
+    `Aset terpilih: ${panel.assetIds.length ? panel.assetIds.map(nameOf).join(', ') : '(tidak ada)'}`,
+    `Sudah punya gambar: ${panel.images.length ? `ya, ${panel.images.length} versi` : 'belum'}`,
+  ]);
+  const tags = panelTagLines(project, sceneAssetIdsOf(scene));
+  return [
+    'Kerjakan PERINTAH AY di bahan untuk panel-panel scene ini, dalam bentuk JSON sesuai schema. Tiap panel adalah satu adegan storyboard; prompt visualnya dikirim ke generator gambar AI untuk membuat satu gambar diam.',
+    'Ikuti perintah itu selama tidak bertentangan dengan aturan di bawah. Jangan mengubah panel yang tidak disentuh perintah.',
+    ...openRules,
+    '- summary: satu atau dua kalimat bahasa Indonesia tentang apa yang kamu lakukan, atau kenapa tidak ada perubahan.',
+    '- operations: daftar operasi, urut sesuai panel. Isian yang tidak dipakai sebuah operasi diisi teks kosong.',
+    '  - ubah: panelId = id panel yang diubah; title dan prompt baru (teks kosong = tidak diubah); reason boleh kosong. Paling banyak satu operasi per panel.',
+    '  - hapus: panelId = id panel yang dihapus; reason = alasan singkat. Hapus hanya bila perintah meminta atau jelas mengizinkan merapikan, misalnya adegan yang dobel atau tidak diperlukan lagi sesudah perbaikan.',
+    `  - tambah: adegan baru; panelId = id panel acuan, atau teks kosong untuk di akhir scene; place = "sub" bila adegan baru menjadi sub adegan dari panel acuan (ditaruh di akhir sub-nya), selain itu teks kosong (tepat sesudah panel acuan, pada tingkat yang sama); title dan prompt wajib. Paling banyak ${MAX_NEW_PANELS} tambah.`,
+    '- order: hanya bila perintah meminta mengubah urutan, berisi id semua panel lama yang tidak dihapus dalam urutan baru. Selain itu daftar kosong. Adegan tambah ditaruh sesudah panelId-nya di urutan baru.',
+    '- Hanya id panel dari bahan. Jangan mengarang id.',
+    '- Panel bernomor bertingkat (01.2 adalah sub adegan ke-2 dari Panel 01): sub adegan adalah shot di dalam panel induknya. Hapus panel induk ikut menghapus semua sub adegannya. Adegan tambah sesudah sebuah sub adegan menjadi sub adegan dari induk yang sama; sesudah panel utama menjadi panel utama baru. Urutan hanya berlaku di antara panel dengan induk yang sama; sub adegan selalu tetap di bawah induknya.',
+    `- title: judul panel singkat, maksimal ${PANEL_TEXT_LIMITS.title} karakter, teks biasa tanpa token. prompt: satu paragraf konkret (subjek, aksi atau pose, komposisi dan sudut kamera, latar, pencahayaan, suasana), maksimal ${PANEL_TEXT_LIMITS.prompt} karakter termasuk token.`,
+    '- Bahasa: ikuti bahasa Prompt visual panel yang sudah ada. Jangan menerjemahkan kecuali perintah memintanya.',
+    '- Gaya visual proyek atau scene dan deskripsi aset yang disebut ditambahkan otomatis ke prompt saat generate. Jangan mengulangnya.',
+    '- Satu gambar diam per panel: jangan menulis gerak kamera, urutan kejadian, suara, atau teks, logo, dan tulisan di dalam gambar.',
+    'Sebutan aset ditulis sebagai token @{...}. Token dibaca generator sebagai nama aset beserta gambar acuannya.',
+    '- Pada ubah, semua token di Prompt visual panel itu wajib tetap ada di prompt baru, disalin persis huruf demi huruf. Letaknya boleh dipindah. Bila perintah meminta seseorang keluar dari sebuah panel, jangan ubah panel itu dan sebutkan di summary bahwa sebutannya perlu dihapus sendiri.',
+    ...(open
+      ? [`- Pengecualian untuk Panel ${openCode} yang sedang dibuka: bila perintah meminta seseorang keluar dari panel itu, tetap ubah panel itu dan hapus token orang itu dari prompt baru, lalu sebutkan di summary. Token lain di panel itu tetap wajib ada.`]
+      : []),
+    '- Tandai orang otomatis: karakter dari daftar "Aset yang boleh disebut" yang muncul di sebuah panel ditulis sebagai tokennya, menggantikan namanya.',
+    `- Hanya token dari daftar itu atau yang sudah ada di panel. Jangan membuat token atau id baru. Jangan menulis nama aset tepat di sebelah tokennya. Paling banyak ${MAX_PANEL_ASSETS} aset berbeda per panel.`,
+    '- Satu karakter memakai satu setelan dalam satu panel. Token setelan (dengan garis miring) hanya bila setelan itu sudah dipakai di panel atau disebut di isian scene.',
+    NAMED_PEOPLE_RULE,
+    '',
+    bahan([
+      `Nama proyek: ${project.title}`,
+      `Jenis video: ${videoTypeText(project.brief)}`,
+      ...(project.brief ? ['Cerita dan suasana:', orEmpty(project.brief.story)] : []),
+      `Scene: ${orEmpty(scene.title)}`,
+      `Konsep: ${orEmpty(scene.concept)}`,
+      `Lirik atau dialog: ${orEmpty(scene.lyrics)}`,
+      `Catatan adegan: ${orEmpty(scene.note)}`,
+      'Panel scene ini, berurutan:',
+      ...(panels.length ? panels : ['(belum ada panel)']),
+      'Aset yang boleh disebut (token = nama):',
+      ...(tags.length ? tags : ['(tidak ada aset yang bisa disebut)']),
+      '--- PERINTAH AY ---',
+      instruction,
+    ]),
+  ].join('\n');
+}
+
+/**
+ * Jawaban Claude yang sudah lolos schema menjadi rencana yang pasti diterima POST panel-plan, untuk scene sesudah Claude
+ * selesai menulis. Operasi dengan id panel yang tidak ada, operasi kedua untuk panel yang sama, ubah tanpa perubahan,
+ * dan tambah yang lewat batas dibuang dan disebut di `notes`. Teks dirapikan dengan panelPolishFromClaude; ubah yang
+ * menghapus sebutan Ay dibuang (Ay yang menghapus sebutan itu sendiri). Tambah dengan panel acuan karangan ditaruh di
+ * akhir. `order` dilengkapi panel yang tidak disebut Claude, atau null bila urutan tidak berubah.
+ * `openId`: panel yang dibuka Ay. Hanya ubah untuk panel itu yang boleh melepas sebutan (perintah bisa memintanya).
+ * Tambah dengan place "sub" membawa `under` (id induk barunya) dan `after` null.
+ */
+export function sceneCommandFromClaude(output, { project, scene, openId = null }) {
+  const byId = new Map(scene.panels.map((panel) => [panel.id, panel]));
+  const number = (id) => panelCode(scene.panels, byId.get(id));
+  const sceneAssetIds = sceneAssetIdsOf(scene);
+  const blank = { title: '', prompt: '', assetIds: [] };
+  const notes = [];
+  const invented = new Set();
+  const touched = new Set();
+  const operations = [];
+  let adds = 0;
+  output.operations.forEach((op, index) => {
+    const at = `Operasi ${index + 1} (${op.type})`;
+    if (op.type === 'tambah') {
+      if (adds >= MAX_NEW_PANELS) return notes.push(`${at} dibuang: paling banyak ${MAX_NEW_PANELS} adegan baru.`);
+      const made = panelPolishFromClaude(op, { project, panel: blank, sceneAssetIds });
+      if (made.problem) return notes.push(`${at} dibuang: ${made.problem}`);
+      const anchor = op.panelId.trim();
+      const after = byId.has(anchor) ? anchor : null;
+      if (anchor && !after) made.draft.notes.push('Panel acuan dari Claude tidak ada di scene ini, jadi adegan ditaruh di akhir scene.');
+      adds += 1;
+      const under = after && op.place === 'sub' ? after : null;
+      return operations.push({ type: 'tambah', after: under ? null : after, under, ...made.draft });
+    }
+    const panel = byId.get(op.panelId);
+    if (!panel) return invented.add(op.panelId);
+    if (touched.has(panel.id)) return notes.push(`${at} untuk Panel ${number(panel.id)} dibuang: panel itu sudah punya operasi lain.`);
+    touched.add(panel.id);
+    if (op.type === 'hapus') return operations.push({ type: 'hapus', panelId: panel.id, reason: op.reason.trim(), images: panel.images.length });
+    // Isian kosong berarti tidak diubah. Pengisinya hanya supaya isian lain tetap dicek; hasilnya tidak dipakai.
+    const newTitle = Boolean(op.title.trim());
+    const newPrompt = Boolean(op.prompt.trim());
+    const made = panelPolishFromClaude(
+      { title: newTitle ? op.title : panel.title || '-', prompt: newPrompt ? op.prompt : panel.prompt || '-' },
+      { project, panel, sceneAssetIds, allowDrop: panel.id === openId },
+    );
+    if (made.problem) return notes.push(`${at} untuk Panel ${number(panel.id)} dibuang: ${made.problem}`);
+    const title = newTitle && made.draft.title !== panel.title ? made.draft.title : null;
+    const prompt = newPrompt && made.draft.prompt !== panel.prompt ? made.draft.prompt : null;
+    if (title === null && prompt === null) return notes.push(`${at} untuk Panel ${number(panel.id)} dibuang: tidak ada yang berubah.`);
+    operations.push({ type: 'ubah', panelId: panel.id, title, prompt, reason: op.reason.trim(), added: made.draft.added, notes: made.draft.notes });
+  });
+  if (invented.size) notes.push(`${invented.size} operasi dengan id panel yang tidak ada di scene ini dibuang.`);
+  const named = [...new Set(output.order.filter((id) => byId.has(id)))];
+  if (named.length && named.length < output.order.length) notes.push('Id panel karangan atau ganda di urutan dari Claude dibuang.');
+  const order = named.length ? [...named, ...scene.panels.map((panel) => panel.id).filter((id) => !named.includes(id))] : null;
+  const moved = order && order.some((id, i) => id !== scene.panels[i].id) ? order : null;
+  return { draft: { summary: output.summary.trim(), operations, order: moved, notes } };
 }

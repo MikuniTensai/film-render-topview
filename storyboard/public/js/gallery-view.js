@@ -2,6 +2,9 @@ import { html, useEffect, useRef, useState } from '/vendor/preact-htm.js';
 import {
   allImages,
   attempt,
+  copySheetImage,
+  cropSheetImage,
+  findPanel,
   imageUrl,
   openAsset,
   openDialog,
@@ -13,8 +16,9 @@ import {
 } from './store.js';
 import { cssAspect, formatTime, pad2, parametersLabel } from './ui.js';
 import { Icon } from './icons.js';
-import { Frame, JobError, Rail, RailButton, activeImage, isBusy } from './komponen.js';
+import { Frame, JobError, Rail, RailButton, activeImage, isBusy, sheetCaption } from './komponen.js';
 import { askDeleteImage } from './dialogs.js';
+import { barsCaption, barsProblem } from './versi.js';
 import { makeAsset, makeFace } from './aset-view.js';
 import { LogMini } from './log-view.js';
 import { defaultPanelId, stepPanel, stripSlots } from './strip.js';
@@ -47,7 +51,33 @@ function imageActions(panel, image) {
     makeAsset: image ? () => makeAsset(panel.id, image.id) : null,
     makeFace: image ? () => makeFace(panel.id, image.id) : null,
     remove: image ? () => askDeleteImage(panel.id, image.id) : null,
+    copySheet: sheetTargets(panel, image).length ? () => attempt(() => copySheetImage(panel.id, image.id)) : null,
+    cropSheet: cropTargets(image).length ? () => attempt(() => cropSheetImage(panel.id, image.id)) : null,
   };
+}
+
+/**
+ * Panel frame lain yang belum punya salinan lembar ini (kontrak-aset.md 10.8). Lembar baru disalin otomatis; ini untuk
+ * lembar yang dibuat sebelum aturan itu ada.
+ */
+export function sheetTargets(panel, image, find = findPanel) {
+  if (!image?.storyboard || image.copyOf || image.storyboard.subs) return [];
+  return image.storyboard.panelIds
+    .filter((id) => id !== panel.id)
+    .map((id) => find(id)?.panel)
+    .filter((target) => target && !target.images.some((item) => item.copyOf?.imageId === image.id));
+}
+
+/**
+ * Sub adegan yang belum punya potongan lembar induk ini (kontrak-sub-adegan.md bagian 4). Lembar baru dipotong otomatis;
+ * ini untuk lembar yang gagal dipotong (misalnya sub dibuat ulang) atau sub yang potongannya dihapus.
+ */
+export function cropTargets(image, find = findPanel) {
+  // Lembar susunan (composedOf) dibuat dari gambar sub, jadi tidak dipotong balik (kontrak-sub-adegan.md bagian 10).
+  if (!image?.storyboard?.subs || image.copyOf || image.composedOf) return [];
+  return image.storyboard.panelIds
+    .map((id) => find(id)?.panel)
+    .filter((target) => target && !target.images.some((item) => item.cropOf?.imageId === image.id));
 }
 
 /** Aset yang gambarnya disalin dari gambar panel ini (kontrak-aset.md: `images[].from.imageId`). */
@@ -133,6 +163,24 @@ function ImageIsland({ panel, image }) {
               <div><dt>Rasio gambar</dt><dd>${params.aspectRatio || 'Tidak tercatat'}</dd></div>
               <div><dt>Resolusi</dt><dd>${params.resolution || 'Tidak tercatat'}</dd></div>
               <div><dt>Dibuat</dt><dd class="numeric">${formatTime(image.createdAt)}</dd></div>
+              ${image.storyboard
+                ? html`<div><dt>Jenis</dt><dd>Lembar storyboard, ${image.storyboard.frames} frame (${image.storyboard.columns} x ${image.storyboard.rows})${image.composedOf ? ', disusun dari gambar sub adegan tanpa generate' : image.storyboard.subs ? ', dari sub adegan' : ''}${image.copyOf ? ', salinan dari panel lain' : ''}</dd></div>`
+                : image.cropOf
+                  ? html`<div><dt>Jenis</dt><dd>Potongan frame ${image.cropOf.frame} dari lembar panel induk, ${image.cropOf.box.width} x ${image.cropOf.box.height} px${image.cropOf.approx ? ', batas frame kira-kira karena gutter putih tidak ditemukan' : ''}</dd></div>`
+                  : null}
+              ${image.cinemaBars
+                ? html`<div data-testid="fact-bar">
+                    <dt>Bar sinema</dt>
+                    <dd>
+                      ${image.cinemaBars.skipped
+                        ? barsProblem(image)
+                        : `${image.cinemaBars.ratio}, menempel di berkas (atas ${image.cinemaBars.top} px, bawah ${image.cinemaBars.bottom} px).`}
+                      ${image.unboxedFile
+                        ? html` <a class="text-link" href=${imageUrl({ file: image.unboxedFile })} target="_blank" rel="noopener">Buka berkas tanpa bar</a>`
+                        : null}
+                    </dd>
+                  </div>`
+                : null}
               ${usedBy.length
                 ? html`
                     <div>
@@ -150,10 +198,12 @@ function ImageIsland({ panel, image }) {
                   `
                 : null}
             </dl>
-            <details class="prompt-details">
-              <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
-              <pre class="plan-prompt">${image.prompt}</pre>
-            </details>
+            ${image.prompt
+              ? html`<details class="prompt-details">
+                  <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
+                  <pre class="plan-prompt">${image.prompt}</pre>
+                </details>`
+              : null}
             <a class="text-link" href=${imageUrl(image)} target="_blank" rel="noopener">
               <${Icon} name="arrow-square-out" />Buka berkas asli
             </a>
@@ -184,6 +234,20 @@ function ImageIsland({ panel, image }) {
             `
           : null}
         ${act.makeFace ? html`<button type="button" class="button" onClick=${act.makeFace}>Jadikan detail wajah</button>` : null}
+        ${act.copySheet
+          ? html`
+              <button type="button" class="button" onClick=${act.copySheet}>
+                <${Icon} name="image" />Pasang lembar di panel frame lain
+              </button>
+            `
+          : null}
+        ${act.cropSheet
+          ? html`
+              <button type="button" class="button" onClick=${act.cropSheet}>
+                <${Icon} name="image" />Potong lembar ke sub adegan
+              </button>
+            `
+          : null}
         ${act.remove
           ? html`
               <button type="button" class="button button-danger" onClick=${act.remove}>
@@ -391,7 +455,7 @@ export function GalleryView() {
                           <img src=${imageUrl(i)} alt=${altOf(s, p)} loading="lazy" />
                           <span class="card-body">
                             <span class="card-title">${sceneNum.get(s.id)} ${p.title || 'Tanpa judul'}</span>
-                            <span class="card-meta numeric">${i.modelName} · ${parametersLabel(i.parameters)}</span>
+                            <span class="card-meta numeric">${i.modelName} · ${parametersLabel(i.parameters)}${sheetCaption(i)}${barsCaption(i)}</span>
                           </span>
                         </button>
                       </li>

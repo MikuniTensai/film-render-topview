@@ -12,6 +12,8 @@ export const AUTH_FILE = path.join(DATA_DIR, 'auth.json');
 export const LOG_FILE = path.join(DATA_DIR, 'log.jsonl');
 // Batas gambar acuan per model yang dipelajari dari galat Topview (server/reference-limits.mjs).
 export const REFERENCE_LIMITS_FILE = path.join(DATA_DIR, 'reference-limits.json');
+// Profil Claude Code terpilih untuk seluruh aplikasi (server/claude-profile.mjs).
+export const CLAUDE_PROFILE_FILE = path.join(DATA_DIR, 'claude-profile.json');
 
 // Satu folder per proyek: data/projects/<id>/{project.json, images/, trash/}.
 export const PROJECTS_DIR = path.join(DATA_DIR, 'projects');

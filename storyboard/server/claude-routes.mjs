@@ -4,13 +4,24 @@ import * as store from './store.mjs';
 import * as topview from './topview.mjs';
 import * as jobs from './claude-jobs.mjs';
 import { getStatus } from './claude-runner.mjs';
+import { profileState, selectProfile } from './claude-profile.mjs';
 import { CLAUDE_TIMEOUT_MS } from './config.mjs';
+import { log } from './bus.mjs';
 
 export async function handleClaudeApi({ method, parts, body, send }) {
   const route = `${method} /${parts.join('/')}`;
   try {
     if (route === 'GET /claude/status') {
       return send(200, { ...(await getStatus()), timeoutMs: CLAUDE_TIMEOUT_MS, activeJob: jobs.activeSnapshot() });
+    }
+    if (route === 'GET /claude/profile') return send(200, profileState());
+    if (route === 'PUT /claude/profile') {
+      // Login job yang berjalan sudah dicek dengan profil lama; sisa antreannya tidak boleh pindah akun di tengah.
+      const running = jobs.activeSnapshot();
+      if (running) throw new store.ConflictError('busy', 'Claude masih mengerjakan permintaan lain. Ganti profil setelah selesai atau dibatalkan.', { jobId: running.id });
+      if (!selectProfile(body.profile)) throw new store.InputError('Profil Claude Code tidak dikenal.');
+      log('info', body.profile === null ? 'Profil Claude Code: ikut lingkungan aplikasi.' : `Profil Claude Code diganti ke "${body.profile}".`);
+      return send(200, profileState());
     }
     if (route === 'POST /claude/survey') return send(200, { job: jobs.startSurvey(body) });
     if (parts[0] === 'claude' && parts[1] === 'jobs' && parts[2]) {
@@ -23,6 +34,9 @@ export async function handleClaudeApi({ method, parts, body, send }) {
       if (parts[2] === 'claude' && parts[3] === 'scenes') return send(200, { job: jobs.startScenes(parts[1], body) });
       if (parts[2] === 'claude' && parts[3] === 'music-lyrics') return send(200, { job: jobs.startMusicLyrics(parts[1], body) });
       if (parts[2] === 'claude' && parts[3] === 'music-style') return send(200, { job: jobs.startMusicStyle(parts[1], body) });
+      if (parts[2] === 'claude' && parts[3] === 'panel-polish') return send(200, { job: jobs.startPanelPolish(parts[1], body) });
+      if (parts[2] === 'claude' && parts[3] === 'scene-panels') return send(200, { job: jobs.startScenePanels(parts[1], body) });
+      if (parts[2] === 'claude' && parts[3] === 'scene-command') return send(200, { job: jobs.startSceneCommand(parts[1], body) });
       if (parts[2] === 'claude' && parts[3] === 'mark-text') return send(200, { job: jobs.startMarkText(parts[1], body) });
       if (parts[2] === 'drafts' && parts[3] === 'apply') return send(200, { scenes: store.applyDrafts(parts[1], body.items) });
     }

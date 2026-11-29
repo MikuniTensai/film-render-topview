@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CLAUDE_TIMEOUT_MS } from './config.mjs';
 import { log } from './bus.mjs';
+import { missingProfile, withProfile } from './claude-profile.mjs';
 
 const HEAD_ARGS = ['-p', '--output-format', 'json'];
 const BASE_ARGS = [
@@ -21,9 +22,10 @@ const OUTPUT_LIMIT = 2 * 1024 * 1024;
 const DETAIL_MAX = 500;
 const RAW_MAX = 20_000;
 
-// Pesan batas pemakaian dan belum login di `-p` belum pernah terlihat (P0),
-// jadi polanya dibuat longgar dan mudah diganti di sini.
-const USAGE_LIMIT_PATTERN = /usage limit|rate limit|limit reached|limit will reset|out of (extra )?usage|quota/i;
+// Pesan belum login di `-p` belum pernah terlihat (P0), jadi polanya dibuat longgar dan mudah diganti di sini.
+// Batas pemakaian: pesan asli 27 Nov 2026 "You've hit your Fable limit · resets Nov 30, 6pm ..." tidak memuat
+// "usage limit", jadi "hit your <paling banyak dua kata> limit" ikut ditangkap, juga tanpa status 429.
+const USAGE_LIMIT_PATTERN = /usage limit|rate limit|limit reached|limit will reset|hit your (?:[\w-]+ ){0,2}limit|out of (extra )?usage|quota/i;
 const NOT_LOGGED_IN_PATTERN = /not logged in|please run \/login|invalid api key|authenticat|oauth/i;
 
 const MESSAGES = {
@@ -71,11 +73,12 @@ export function resolveBin() {
 }
 
 // Selalu memakai login Claude Code, tidak pernah API key (keputusan Ay no. 12).
+// Login yang dipakai adalah milik profil terpilih (kontrak bagian 9); codex-runner punya lingkungannya sendiri.
 function childEnv() {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_AUTH_TOKEN;
-  return env;
+  return withProfile(env);
 }
 
 /** Menjalankan satu proses tanpa shell. Selalu resolve, tidak pernah reject. Dipakai juga codex-runner.mjs. */
@@ -140,6 +143,8 @@ export function runProcess(bin, args, { input = '', timeoutMs, signal, cwd, env 
 export async function getStatus() {
   const bin = resolveBin();
   if (!bin) return { state: 'not-installed', version: null };
+  const missing = missingProfile();
+  if (missing) return { state: 'failed', version: null, detail: missing };
   const opts = { timeoutMs: STATUS_TIMEOUT_MS, cwd: os.tmpdir() };
   const version = await runProcess(bin, ['--version'], opts);
   if (version.spawnError) return { state: 'not-installed', version: null };
@@ -251,7 +256,7 @@ const toolArgs = (readDir) => (readDir ? ['--tools', 'Read', '--add-dir', readDi
 /**
  * Satu panggilan `claude -p`. `prompt` berisi teks pengguna dan hanya dikirim
  * lewat stdin. `readDir`: folder gambar yang boleh dibaca Claude (lihat toolArgs).
- * `meta` hanya untuk log: { jobId, kind, projectId, sceneId }.
+ * `meta` hanya untuk log: { jobId, kind, projectId, sceneId, panelId }.
  * Hasil: { ok: true, output, model, ms } atau { ok: false, error, ms }.
  */
 export function runClaude({ schema, systemPrompt, prompt, signal, readDir = null, meta = {}, timeoutMs = CLAUDE_TIMEOUT_MS }) {
@@ -268,8 +273,11 @@ async function runOnce({ schema, systemPrompt, prompt, signal, readDir, meta, ti
     result = { error: claudeError('cancelled') };
   } else {
     const bin = resolveBin();
+    const missing = missingProfile();
     if (!bin) {
       result = { error: claudeError('not-installed') };
+    } else if (missing) {
+      result = { error: claudeError('failed', { detail: missing }) };
     } else {
       // Folder kosong baru: tidak ada CLAUDE.md proyek atau berkas Ay di sekitarnya.
       const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-claude-'));
@@ -295,6 +303,7 @@ async function runOnce({ schema, systemPrompt, prompt, signal, readDir, meta, ti
         jobId: meta.jobId || null,
         kind: meta.kind || null,
         sceneId: meta.sceneId || null,
+        panelId: meta.panelId || null,
         ms,
         outcome,
         code: result.error ? result.error.code : null,

@@ -34,6 +34,15 @@ Hasilnya `src-tauri/target/release/bundle/appimage/NiteMovie_0.1.0_amd64.AppImag
 - Jendela hanya membuka halaman bawaan dan `http://localhost:<port>`. Alamat lain dan semua tab baru dibuka dengan `xdg-open` di browser bawaan. Halaman tidak diberi izin API Tauri apa pun (tanpa capability, `withGlobalTauri` mati); permintaan izin kamera, mikrofon, lokasi, dan notifikasi ditolak. CSP Tauri hanya berlaku untuk halaman bawaan (`src-tauri/halaman/`); halaman aplikasi dilayani server Node seperti sebelumnya.
 - Ikon: ikon tema Adwaita `video-x-generic` (CC-BY-SA-3.0 atau LGPL-3.0) sampai ada logo resmi.
 
+### Windows
+
+Butuh Rust (target `x86_64-pc-windows-msvc`), WebView2, dan jaringan saat build pertama (Tauri mengunduh NSIS). `npm run tauri:build` menghasilkan `src-tauri/target/release/bundle/nsis/NiteMovie_0.1.0_x64-setup.exe`, installer per pengguna tanpa admin (ke `%LOCALAPPDATA%\NiteMovie`, shortcut Start Menu "NiteMovie"). Pengaturan khusus Windows ada di `src-tauri/tauri.windows.conf.json`.
+
+- Node bawaan: `node-v24.22.3-win-x64.zip` resmi, sha256 dipatok di `scripts/siapkan-tauri.mjs`; hanya `node.exe` dan `LICENSE` yang ikut.
+- Data: `%APPDATA%\NiteMovie`, kecuali `STORYBOARD_DATA_DIR` diset. Saat pertama jalan, bila folder itu kosong, isi `~\.buzz\REPOS\film-render-topview\storyboard\data` disalin sekali (sumber tidak diubah).
+- Windows tidak punya SIGTERM: NiteMovie menjalankan server dengan `STORYBOARD_STOP_ON_STDIN_END=1` dan menutup stdin-nya saat jendela ditutup; server lalu menjalankan `shutdown()` yang sama (menyimpan `project.json`). Bila NiteMovie mati mendadak, server dan proses Claude/Codex anaknya ikut dimatikan lewat Job Object `KILL_ON_JOB_CLOSE`. Server jalan tanpa jendela konsol.
+- Claude dan Codex dicari lewat variabel lingkungan pengguna `STORYBOARD_CLAUDE_BIN` dan `STORYBOARD_CODEX_BIN` (path ke `.exe`), karena pencarian di PATH hanya mengenal nama tanpa `.exe`.
+
 ### Pasang AppImage di menu aplikasi
 
 Tingkat pengguna, tanpa sudo. Perintah ini menimpa `~/.local/share/applications/nitemovie.desktop` (menu versi Electron), jadi jalankan setelah Ay setuju pindah ke Tauri. Tutup NiteMovie versi Electron dulu, supaya port 4317 bebas dan salinan data pertama memuat perubahan terakhir.
@@ -79,6 +88,15 @@ Cari "NiteMovie" (atau "storyboard", "mv") di menu aplikasi. Kalau folder `story
 
 Ikon memakai ikon tema `video-x-generic` sampai ada logo resmi.
 
+## Profil Claude Code
+
+Tulisan Claude memakai Claude Code yang sudah login di komputer ini. Bila langganan satu profil kena batas pemakaian, pindah profil dari Pengaturan, bagian "Claude Code", atau dari "Ganti profil Claude Code" di pesan "Batas pemakaian Claude sudah tercapai".
+
+- Profil adalah folder `.claude` (bawaan) atau `.claude-<nama>` di folder pengguna. Aplikasi hanya membaca nama foldernya, lalu menjalankan `claude` dengan `CLAUDE_CONFIG_DIR` ke folder terpilih.
+- Pilihan berlaku untuk semua proyek dan tersimpan di folder data (`claude-profile.json`), jadi tetap dipakai setelah aplikasi dibuka lagi. Tanpa pilihan, aplikasi memakai profil dari lingkungannya sendiri.
+- Aplikasi tidak pindah profil sendiri. Profil yang belum login tampil "belum login"; login ke profil itu dilakukan dari terminal.
+- Rincian: `docs/kontrak-claude.md` bagian 9.
+
 ## Proyek
 
 Halaman awal adalah menu proyek: daftar proyek (yang terakhir diubah di atas), form proyek baru, dan tombol hapus. Tiap proyek punya scene, gambar, canvas Topview, model, dan gaya visualnya sendiri.
@@ -120,11 +138,12 @@ Semua ada di `storyboard/data/` (tidak ikut git):
 | Lokasi | Isi |
 | --- | --- |
 | `projects/<id>/project.json` | Scene, panel, pengaturan, dan daftar gambar satu proyek |
-| `projects/<id>/images/` | Hasil generate proyek itu |
+| `projects/<id>/images/` | Hasil generate proyek itu. Gambar yang diberi bar hitam sinema punya pasangan `<id>-asli.png`, berkas aslinya tanpa bar (`docs/kontrak-bar-sinema.md`) |
 | `projects/<id>/trash/` | Gambar yang dihapus dari proyek (dipindah, tidak dimusnahkan) |
 | `trash-projects/` | Folder proyek yang dihapus |
 | `auth.json` | Pendaftaran klien dan token OAuth Topview. Rahasia. |
 | `log.jsonl` | Arsip log semua proyek |
+| `claude-profile.json` | Profil Claude Code yang dipilih di Pengaturan, berlaku untuk semua proyek. Tidak ada berarti ikut lingkungan aplikasi |
 
 Data versi pertama (satu proyek langsung di `data/`) dipindahkan otomatis ke `projects/<id>/` saat server mulai.
 

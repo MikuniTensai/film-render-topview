@@ -1,5 +1,8 @@
 // Tanpa impor browser supaya bisa diuji dengan node --test.
 import { MENTION_PATTERN, outfitMentions, parseMentions } from './mention.js';
+import { CODEX_MODEL } from './model-groups.js';
+import { sheetSource } from './pohon.js';
+import { bodyText, cinemaBand, cinemaCharsText, cinemaSentence, heightOrderText, ratioValue } from './versi.js';
 
 /** Salinan server/plan.mjs renderMentions: sebutan pertama aset acuan jadi `<<@shortCode>>`, sisanya nama aset. */
 export function renderMentions(project, text, mentions = null) {
@@ -71,6 +74,12 @@ export const MAX_STYLE_IMAGES = 2;
 export const WARDROBE_KINDS = ['style', 'prop', 'custom'];
 // Sama dengan server/codex-image.mjs CODEX_REFERENCE_MAX (uji nyata 25 Nov 2026).
 export const CODEX_REFERENCE_MAX = 5;
+// Salinan CODEX_CANVASES di server/codex-image.mjs: ukuran image_gen untuk susunan lembar Codex.
+export const CODEX_CANVASES = [
+  { ratio: '1:1', width: 1024, height: 1024 },
+  { ratio: '3:2', width: 1536, height: 1024 },
+  { ratio: '2:3', width: 1024, height: 1536 },
+];
 
 export const activeOutfitImage = (outfit) => outfit?.images.find((image) => image.id === outfit.activeImageId) || null;
 export const outfitsOf = (asset) => (asset.kind === 'character' ? asset.outfits || [] : []);
@@ -143,12 +152,21 @@ export function outfitRefState(asset, outfit, { connected, canvasId, mounting = 
   return { tone: 'ready', short: `Kartu ${label} siap di canvas Topview` };
 }
 
+const CODEX_ROLE = { character: 'main character reference', environment: 'main environment reference', prop: 'main object reference', custom: 'main reference image' };
+const CODEX_KEY_RULE = "Wherever this prompt names a referenced person or object, draw exactly the one in its reference images. A face close-up decides that person's face.";
+/** Salinan guideText di server/codex-image.mjs: baris pola tata letak lembar di daftar lampiran. */
+export const codexGuideText = (number) =>
+  `<<@image${number}>> is the layout guide for this sheet, not a picture to draw: each grey box marks where one frame goes, numbered left to right and top to bottom. Draw every frame exactly inside its box, at the box's shape and size, and keep everything outside the boxes plain white. Do not copy the guide's grey fill or outlines.`;
+
 /**
  * Lampiran Codex untuk panel, salinan server/codex-image.mjs attachmentsFor tanpa cek berkas (klien tidak bisa
  * membacanya): token `image<n>` per aset bergambar, setelan menggantikan gambar utama, detail wajah dipangkas ke 5.
- * `blocked`: Karakter yang setelannya belum bergambar (server menahan Generate).
+ * `blocked`: Karakter yang setelannya belum bergambar (server menahan Generate). `key`: daftar acuan bernama di awal
+ * prompt gambar, salinan referenceKey server (kontrak-aset.md 10.7). `guide` (lembar Codex berasio frame terbaca):
+ * pola tata letak dilampirkan terakhir bila acuan aset menyisakan tempat; pola tidak menggeser detail wajah
+ * (kontrak-aset.md 10.10).
  */
-export function codexMentions(project, panel) {
+export function codexMentions(project, panel, guide = false) {
   const outfits = panelOutfits(project, panel);
   const candidates = [];
   const blocked = [];
@@ -165,12 +183,21 @@ export function codexMentions(project, panel) {
   }
   const sent = sentFaces(project, new Map(candidates.map((asset) => [asset.id, null])), CODEX_REFERENCE_MAX, panel.prompt);
   const mentions = new Map();
-  let count = 0;
+  const lines = [];
   for (const asset of candidates) {
-    mentions.set(asset.id, `image${count + 1}`);
-    count += 1 + sent.get(asset.id);
+    const token = `image${lines.length + 1}`;
+    mentions.set(asset.id, token);
+    const worn = outfits.get(asset.id);
+    lines.push(`<<@${token}>> is ${asset.name}: ${CODEX_ROLE[asset.kind]}${worn ? `, wardrobe "${worn.outfit.name}"` : ''}.`);
+    for (let n = 0; n < sent.get(asset.id); n += 1) {
+      lines.push(`<<@image${lines.length + 1}>> is a face close-up of ${asset.name}, the same person as <<@${token}>>.`);
+    }
   }
-  return { mentions, faces: sent, blocked };
+  if (guide && lines.length < CODEX_REFERENCE_MAX) lines.push(codexGuideText(lines.length + 1));
+  const key = lines.length
+    ? ['Reference images, in attachment order:', ...lines.map((line, index) => `${index + 1}. ${line}`), CODEX_KEY_RULE].join('\n')
+    : '';
+  return { mentions, faces: sent, blocked, key };
 }
 
 /** Kalimat aturan busana dari gaya proyek, dikutip apa adanya (mockup layar 2); seluruh gaya bila tidak ada yang cocok. */
@@ -231,9 +258,10 @@ export function referenceImageCount(project, mentions) {
 }
 
 /**
- * Peringatan saat acuan panel melebihi batas model (permintaan Ay 25 Nov 2026), dipakai panel Scene dan dialog
+ * Keterangan saat acuan panel melebihi batas model (permintaan Ay 25 Nov 2026), dipakai panel Scene dan dialog
  * Generate. `total`: semua gambar utama dan detail wajah aset acuan; `assets`: jumlah gambar utamanya. null bila
- * semuanya muat. `blocked`: gambar utama saja sudah lewat batas, jadi server menolak Generate.
+ * semuanya muat. `blocked`: gambar utama saja sudah lewat batas, jadi server menolak Generate. Tanpa `blocked` server
+ * sudah membagi detail wajah sendiri, jadi teksnya catatan, bukan perintah memperbaiki (laporan Ay 27 Nov 2026).
  */
 export function referenceNotice(modelName, total, assets, max, outfits = 0) {
   if (!max || total <= max) return null;
@@ -253,14 +281,39 @@ export function referenceNotice(modelName, total, assets, max, outfits = 0) {
   }
   return {
     blocked: false,
-    title,
+    title: `Detail wajah dibagi otomatis, batas ${modelName} ${max} gambar acuan.`,
     lines: [
       outfits
         ? `${total - max} detail wajah tidak dikirim. Tiap karakter tetap mengirim gambar setelannya, yang sudah memuat wajah; detail wajah dibagi bergilir urut sebutan.`
         : `${total - max} detail wajah tidak dikirim. Tiap aset tetap mengirim gambar utamanya; detail wajah dibagi bergilir antar karakter.`,
-      'Kurangi detail wajah, atau pilih model dengan batas acuan lebih besar.',
+      'Generate tetap jalan, tidak ada yang perlu diubah.',
     ],
   };
+}
+
+/** Lampiran rencana yang berasal dari aset: tanpa pola tata letak lembar Codex (`layout`, kontrak-aset.md 10.10). */
+export const assetInputCount = (inputs) => inputs.filter((input) => !input.layout).length;
+
+/**
+ * Kalimat ringkas acuan di dialog Generate. `inputCount`: gambar aset yang benar-benar dikirim (gambar utama atau
+ * setelan ditambah detail wajah, assetInputCount), bisa lebih banyak dari jumlah aset acuan. null bila tidak ada acuan.
+ */
+export function referenceSummary(references, inputCount) {
+  if (!references.length) return null;
+  const names = references.map((ref) => ref.name).join(', ');
+  return inputCount > references.length
+    ? `${inputCount} gambar acuan dari ${references.length} aset ikut dikirim: ${names}.`
+    : `${references.length} gambar acuan ikut dikirim: ${names}.`;
+}
+
+/**
+ * Pesan saat tidak ada panel yang bisa dikirim. Hanya baris "Dilewati" yang menahan; catatan dan keterangan acuan
+ * cuma informasi, jadi pesan menunjuk penyebabnya langsung bila hanya satu.
+ */
+export function blockedText(items) {
+  const problems = [...new Set(items.flatMap((item) => item.problems))];
+  if (problems.length === 1) return `Belum bisa dikirim: ${problems[0]}`;
+  return 'Tidak ada panel yang siap dikirim. Perbaiki yang bertanda "Dilewati" di atas; catatan lain hanya informasi.';
 }
 
 const TEXT_ONLY = 'Belum bisa jadi acuan gambar, deskripsinya tetap ikut prompt';
@@ -353,17 +406,22 @@ const ROLE_SENTENCE = { character: 'Identity reference', environment: 'Environme
  * Prompt akhir, salinan server/plan.mjs composePrompt dan assetCharCount (kontrak-aset.md 4 dan 8.2).
  * `mentions`: id aset -> shortCode untuk aset yang dikirim sebagai acuan. Dialog Generate tetap memakai prompt
  * dari server; ini hanya pratinjau di panel. `sent` (id aset -> jumlah, dari sentFaces): detail wajah yang ikut setelah batas acuan.
+ * `cinema`: kalimat bar sinema sesudah prompt panel; bawaannya dari rasio panel. Pratinjau di panel memakai
+ * panelFinalPrompt, yang memberi kalimat dari rasio yang diminta ke model, atau '' untuk lembar.
  */
-export function finalPrompt(project, scene, panel, mentions = null, sent = null) {
+export function finalPrompt(project, scene, panel, mentions = null, sent = null, key = '', cinema = cinemaSentence(cinemaBand(project.settings, panel.aspectRatio || project.settings.aspectRatio))) {
   const outfits = panelOutfits(project, panel);
   const texts = (withOutfits) => {
     const subject = [];
     const styleAssets = [];
     const inline = new Set(parseMentions(panel.prompt));
+    const picked = [];
     for (const id of panel.assetIds || []) {
       const asset = (project.assets || []).find((item) => item.id === id);
       if (!asset) continue;
+      picked.push(asset);
       const text = asset.description.trim();
+      const body = bodyText(asset);
       const code = asset.kind !== 'style' ? mentions?.get(id) : undefined;
       const outfit = withOutfits ? outfits.get(id)?.outfit : null;
       if (code) {
@@ -371,20 +429,157 @@ export function finalPrompt(project, scene, panel, mentions = null, sent = null)
         const faceText = faces ? ` Face close-up references for ${asset.name}: ${faces} image${faces > 1 ? 's' : ''}.` : '';
         const who = inline.has(id) ? asset.name : `<<@${code}>>`;
         const role = outfit ? 'Identity and wardrobe reference' : ROLE_SENTENCE[asset.kind];
-        subject.push(`${role} ${who}${text ? `: ${text}` : '.'}${outfit ? ` ${wardrobeText(outfit)}` : ''}${faceText}`);
-      } else if (outfit) subject.push([text, wardrobeText(outfit)].filter(Boolean).join(' '));
-      else if (text) (asset.kind === 'style' ? styleAssets : subject).push(text);
+        subject.push(`${role} ${who}${text ? `: ${text}` : '.'}${outfit ? ` ${wardrobeText(outfit)}` : ''}${faceText}${body ? ` ${body}` : ''}`);
+      } else if (outfit) subject.push([text, wardrobeText(outfit), body].filter(Boolean).join(' '));
+      else if (text || body) (asset.kind === 'style' ? styleAssets : subject).push([text, body].filter(Boolean).join(' '));
     }
+    const order = heightOrderText(picked);
+    if (order) subject.push(order);
     return { subject, styleAssets };
   };
   const chars = ({ subject, styleAssets }) => [...subject, ...styleAssets].reduce((sum, text) => sum + text.length + 2, 0);
   const { subject, styleAssets } = texts(true);
   const style = (scene.styleOverride || '').trim() || (project.settings.stylePrompt || '').trim();
-  const prompt = [renderMentions(project, panel.prompt.trim(), mentions), ...subject, style, ...styleAssets].filter(Boolean).join('\n\n');
+  // `key`: daftar acuan panel Codex (codexMentions), paling depan seperti planCodexPanel.
+  const faceLock = faceLockText(project, panel, mentions);
+  const prompt = [key, renderMentions(project, panel.prompt.trim(), mentions), cinema, ...subject, style, ...styleAssets, faceLock].filter(Boolean).join('\n\n');
   const assetChars = chars({ subject, styleAssets });
   // Bagian dari deskripsi setelan, disebut terpisah di pesan batas (salinan validatePrompt server).
   const outfitChars = outfits.size ? assetChars - chars(texts(false)) : 0;
-  return { prompt, assetChars, outfitChars };
+  return { prompt, assetChars, outfitChars, cinema, faceLock };
+}
+
+// Kunci struktur wajah, salinan faceLockOn, FACE_LOCK_TEXT, faceLockText, dan faceLockCharsText di server/plan.mjs.
+export const faceLockOn = (settings) => settings.faceLock ?? true;
+
+export const FACE_LOCK_TEXT =
+  'Face lock, overriding any camera, pose, light or alternate-take direction: every referenced character keeps the exact face structure of their reference images. Do not change skull or jaw shape, eyes, nose, lips, brows, ears, hairline, proportions, skin tone or age. The face matches the references from every angle; the left and right profiles of a 3-in-1 face sheet, when given, set the side view. Expressions may change, face structure may not.';
+
+export function faceLockText(project, panel, mentions) {
+  if (!faceLockOn(project.settings) || !mentions?.size) return '';
+  const referenced = (panel.assetIds || []).some((id) => mentions.has(id) && (project.assets || []).find((item) => item.id === id)?.kind === 'character');
+  return referenced ? FACE_LOCK_TEXT : '';
+}
+
+export const faceLockCharsText = (text) => `Aturan kunci wajah menyumbang ${text.length + 2} karakter; sakelarnya ada di Pengaturan.`;
+
+/**
+ * Pesan prompt akhir (hasil finalPrompt atau panelFinalPrompt) yang lewat batas Topview, salinan validatePrompt server
+ * ditambah kalimat bar sinema seperti planPanel. Tanpa teks aset (panel tanpa aset) pesannya tidak menyebut aset, sama
+ * dengan server. `sheet`: pesan lembar storyboard dari planPanel.
+ */
+export function promptLimitText({ prompt, assetChars, outfitChars, cinema, faceLock = '', sheet = false }) {
+  const head = `Prompt ${sheet ? 'lembar storyboard' : 'akhir'} ${prompt.length} karakter, batas Topview ${FINAL_PROMPT_MAX}.`;
+  const text = sheet
+    ? `${head} Pendekkan Prompt visual panel-panel scene ini, kurangi aset, atau matikan centang lembar storyboard.`
+    : outfitChars
+    ? `${head} Deskripsi aset menyumbang ${assetChars - outfitChars} karakter, deskripsi setelan ${outfitChars}. Pendekkan prompt panel, gaya visual, deskripsi aset atau setelan, atau kurangi aset di panel ini.`
+    : assetChars
+    ? `${head} Deskripsi aset menyumbang ${assetChars} karakter. Pendekkan prompt panel, gaya visual, atau deskripsi aset, atau kurangi aset di panel ini.`
+    : `${head} Pendekkan prompt panel atau gaya visual.`;
+  return [text, cinema && cinemaCharsText(cinema), faceLock && faceLockCharsText(faceLock)].filter(Boolean).join(' ');
+}
+
+// ---------- Lembar storyboard (docs/kontrak-aset.md bagian 10, kontrak-sub-adegan.md bagian 3) ----------
+// Salinan sheetGrid, sheetLayout, sheetPanel, dan panel semu sheetOf di server/plan.mjs, untuk "Prompt akhir" panel
+// bercentang lembar. Kesamaannya dengan server diuji di test/bar-sinema.test.mjs.
+
+const SHEET_GRID = { 2: [2, 1], 3: [3, 1], 4: [2, 2], 5: [3, 2], 6: [3, 2], 7: [3, 3], 8: [3, 3], 9: [3, 3] };
+
+export const sheetGrid = (count) => {
+  const [columns, rows] = SHEET_GRID[count] || [1, 1];
+  return { columns, rows };
+};
+
+const SHEET_FIT_MAX = 1.2;
+
+/** Salinan sheetLayout server: grid dan kanvas lembar Codex dipilih bersama. */
+export function sheetLayout(count, frameRatio, canvases) {
+  const frame = ratioValue(frameRatio) ?? 16 / 9;
+  const frames = Math.max(1, count);
+  const options = [];
+  for (const canvas of canvases) {
+    for (let columns = 1; columns <= Math.min(3, frames); columns += 1) {
+      const rows = Math.ceil(frames / columns);
+      const width = canvas.width / columns;
+      const height = canvas.height / rows;
+      options.push({
+        columns,
+        rows,
+        ratio: canvas.ratio,
+        off: Math.round(Math.abs(Math.log(width / height / frame)) * 1e6),
+        used: Math.round(Math.min(width, height * frame) ** 2 / frame),
+        empty: columns * rows - frames,
+      });
+    }
+  }
+  const limit = Math.round(Math.log(SHEET_FIT_MAX) * 1e6);
+  const nearest = Math.min(...options.map((item) => item.off));
+  const [best] = options
+    .filter((item) => item.off <= Math.max(limit, nearest))
+    .sort((a, b) => b.used - a.used || a.empty - b.empty || a.off - b.off || b.columns - a.columns);
+  return { columns: best.columns, rows: best.rows, ratio: best.ratio };
+}
+
+const oneLine = (text) => text.trim().replace(/\s+/g, ' ');
+
+/** Salinan sheetPanel server: prompt grid (sebutan @ tetap token) dan gabungan aset frame. */
+export function sheetPanel(frames, grid, frameRatio = null, cinema = '') {
+  const value = ratioValue(frameRatio);
+  const shape = value && `${value > 1 ? 'landscape' : value < 1 ? 'portrait' : 'square'} ${frameRatio}`;
+  const head = [
+    `One storyboard sheet image: a grid of ${frames.length} numbered frames, ${grid.columns} columns by ${grid.rows} rows, read left to right and top to bottom.`,
+    shape
+      ? `Every frame is a separate shot of the same scene and one ${shape} picture; all frames are the same size. White gutters separate the frames: where a grid cell is not ${frameRatio}, the frame keeps its ${frameRatio} shape and the rest of the cell stays white.`
+      : 'Every frame is a separate shot of the same scene; all frames are the same size and shape, separated by white gutters.',
+    cinema,
+    'Each frame has its frame number small in its top-left corner. Keep the same characters, wardrobe, and visual style in every frame.',
+    'Every referenced character keeps exactly the face of their reference images in every frame, also in side views and small or blurred figures. Do not add extra people who look like a referenced character; a person without a reference image must look clearly different from every referenced character.',
+    'No captions, titles, or any other text besides the frame numbers. No watermark.',
+  ].filter(Boolean).join(' ');
+  const lines = frames.map((panel, index) => `Frame ${index + 1}${panel.title.trim() ? ` (${oneLine(panel.title)})` : ''}: ${oneLine(panel.prompt)}`);
+  return {
+    prompt: [head, ...lines].join('\n'),
+    assetIds: [...new Set(frames.flatMap((panel) => panel.assetIds || []))],
+  };
+}
+
+/** Panel semu `sheetOf(...).panel` server, atau null bila centang lembar panel ini mati. Frame dari sheetSource (pohon.js). */
+export function sheetPanelOf(scene, panel, { frameRatio = null, canvases = null, cinema = '' } = {}) {
+  if (!panel.storyboardSheet) return null;
+  const { frames } = sheetSource(scene.panels, panel);
+  const grid = canvases ? sheetLayout(frames.length, frameRatio, canvases) : sheetGrid(frames.length);
+  return { ...panel, ...sheetPanel(frames, grid, frameRatio, cinema) };
+}
+
+/**
+ * Rasio yang diminta ke model Topview, salinan bagian rasio resolveParameters di server/plan.mjs: rasio panel yang tidak
+ * ada di model diganti default model itu bila ada. `task`: `tasks[taskType]` entri GET models, atau null.
+ */
+export function requestedRatio(task, ratio) {
+  const options = task?.enums?.aspectRatio;
+  return options && !options.includes(ratio) && options.includes(task.defaults?.aspectRatio) ? task.defaults.aspectRatio : ratio;
+}
+
+/**
+ * Prompt yang dikirim untuk panel ini, urutannya sama dengan planPanel (Topview) dan planCodexPanel (Codex): panel
+ * bercentang lembar storyboard mengirim prompt grid dari panel semunya, dengan acuan gabungan frame-nya. `model`: entri
+ * GET models untuk model panel atau proyek, atau null. Hasil finalPrompt ditambah `sheet`; `cinema` kalimat bar yang
+ * terkirim (versi lembar untuk lembar), untuk pesan batas.
+ */
+export function panelFinalPrompt(project, scene, own, model) {
+  const codex = own.model === CODEX_MODEL;
+  const frameRatio = own.aspectRatio || project.settings.aspectRatio;
+  const sheetCinema = cinemaSentence(cinemaBand(project.settings, frameRatio), true);
+  const sheet = sheetPanelOf(scene, own, { frameRatio, canvases: codex ? CODEX_CANVASES : null, cinema: sheetCinema });
+  const panel = sheet || own;
+  const refs = codex ? codexMentions(project, panel, Boolean(sheet) && Boolean(ratioValue(frameRatio))) : null;
+  const mentions = refs ? refs.mentions : panelMentions(project, panel, model);
+  const faces = refs ? refs.faces : sentFaces(project, mentions, referenceMax(model), panel.prompt);
+  // Panel tunggal Topview: pita dari rasio yang benar-benar diminta ke model, task mengikuti ada tidaknya acuan.
+  const ratio = codex ? frameRatio : requestedRatio(model?.tasks?.[mentions.size ? 'image_edit' : 'text_to_image'], frameRatio);
+  const cinema = sheet ? sheetCinema : cinemaSentence(cinemaBand(project.settings, ratio));
+  return { ...finalPrompt(project, scene, panel, mentions, faces, refs?.key, sheet ? '' : cinema), cinema, sheet: Boolean(sheet) };
 }
 
 function wardrobeText(outfit) {

@@ -34,6 +34,11 @@
   border-bottom: 1px solid var(--color-border);
 }
 
+/* Judul dialog bisa memuat judul proyek, scene, atau panel; kata panjang tidak boleh mendorong Tutup keluar dialog. */
+.dialog-head h2 {
+  overflow-wrap: anywhere;
+}
+
 .dialog-body {
   display: grid;
   gap: var(--space-4);
@@ -160,6 +165,28 @@
   min-width: 0;
 }
 
+/* Pindah varian lembar (kontrak-sub-adegan.md 13.4): posisi di atas, dua tombol sama lebar, 44px juga untuk mouse. */
+.varian-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.varian-nav-posisi,
+.varian-nav-petunjuk {
+  grid-column: 1 / -1;
+}
+
+.varian-nav-posisi {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.varian-nav .button {
+  min-height: var(--touch);
+  padding-inline: var(--space-2);
+}
+
 .facts {
   display: grid;
   min-width: 0;
@@ -197,4 +224,14 @@
 
 .fact .plan-prompt {
   margin: 0;
+}
+
+/* Urutan frame lembar storyboard: nomornya sama dengan nomor frame di gambar. */
+.sheet-frames {
+  margin: 0;
+  padding-inline-start: var(--space-5);
+  list-style: decimal;
+  font-size: var(--text-md);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
 }

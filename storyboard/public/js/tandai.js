@@ -134,19 +134,59 @@ export function maxSideText(natural, limits = MARK_LIMITS) {
 }
 
 // ---------- Tanda yang belum dikirim, job, dan versi hasil ----------
-// Tanda di klien: { box, assetId, withOutfit, instruction, note }. Draf per panel: { imageId, mark, undo, notice, sentId }.
+// Tanda di klien: { box, assetId, target, withOutfit, instruction, note }. `target`: 'character' atau 'object' (aset Prop,
+// Lokasi, Lainnya; kontrak bagian 12), tanpa nilai berarti Karakter. Draf per panel: { imageId, mark, undo, notice, sentId }.
 
-export const markScope = (mark) => (mark.withOutfit ? 'region' : 'face');
-export const scopeText = (scope) => (scope === 'region' ? 'wajah dan busana' : 'wajah');
+export const markScope = (mark) => (mark.target === 'object' ? 'object' : mark.withOutfit ? 'region' : 'face');
+export const scopeText = (scope) => ({ region: 'wajah dan busana', object: 'isi tanda' })[scope] || 'wajah';
 
-/** Badan POST marks/preview dan marks (kontrak 3.2): larik `marks` berisi tepat satu tanda. */
-export function markBody(imageId, mark) {
-  return { imageId, marks: [{ box: mark.box, assetId: mark.assetId, scope: markScope(mark), instruction: mark.instruction.trim() }] };
+/**
+ * Badan POST marks/preview dan marks (kontrak 3.2): larik `marks` berisi tepat satu tanda. `model`: id model gambar
+ * Topview (kontrak bagian 13); tanpa nilai berarti Codex dan badannya sama dengan sebelum ada pilihan mesin.
+ */
+export function markBody(imageId, mark, model = null) {
+  const body = { imageId, marks: [{ box: mark.box, assetId: mark.assetId, scope: markScope(mark), instruction: mark.instruction.trim() }] };
+  return model ? { ...body, model } : body;
+}
+
+// ---------- Mesin tanda: Codex atau model gambar Topview (kontrak bagian 13.1) ----------
+
+/** Model dari GET models yang bisa mengedit gambar dengan acuan: task `image_edit` dengan role `reference_image`. */
+export function markModels(list) {
+  return list.flatMap((item) => {
+    const role = item.tasks?.image_edit?.roles?.find((entry) => entry.role === 'reference_image');
+    return role ? [{ model: item.model, displayName: item.displayName, referenceMax: role.max, preferred: Boolean(item.preferred) }] : [];
+  });
+}
+
+/** Model Topview yang dipakai: pilihan tersimpan bila masih ada, lalu model `preferred` Topview, lalu yang pertama. */
+export function pickMarkModel(saved, models) {
+  if (models.some((item) => item.model === saved)) return saved;
+  return (models.find((item) => item.preferred) || models[0])?.model ?? null;
+}
+
+/** `settings.markModel` null atau "codex" berarti Codex. */
+export const isTopviewChoice = (saved) => Boolean(saved) && saved !== 'codex';
+
+export const creditText = (value) => `${Number(value).toLocaleString('id-ID', { maximumFractionDigits: 2 })} kredit`;
+
+/** Kalimat biaya rencana Topview untuk baris kirim dan dialog konfirmasi. */
+export function markCostText(plan) {
+  const estimate = Number.isFinite(plan?.estimate) ? `Perkiraan ${creditText(plan.estimate)}` : 'Perkiraan biaya belum terbaca';
+  const balance = Number.isFinite(plan?.balance) ? `, saldo ${creditText(plan.balance)}` : '';
+  return `${estimate}${balance}.`;
 }
 
 /** Tanda dari job atau rekaman versi (bentuk server) kembali ke bentuk isian, untuk "Tandai lagi bagian ini". */
 export function markFromRecord(record) {
-  return { box: { ...record.box }, assetId: record.assetId, withOutfit: record.scope === 'region', instruction: record.instruction || '', note: null };
+  return {
+    box: { ...record.box },
+    assetId: record.assetId,
+    target: record.scope === 'object' ? 'object' : 'character',
+    withOutfit: record.scope === 'region',
+    instruction: record.instruction || '',
+    note: null,
+  };
 }
 
 export const isMarkJob = (job) => job?.kind === 'mark';
@@ -215,7 +255,7 @@ export function draftForOpen(draft, panel) {
 /** Yang menahan kirim sebelum server ditanya. Pesan server (`plan.problems`) ditambahkan pemanggil. */
 export function draftProblems(mark) {
   if (!mark) return ['Buat satu tanda di gambar dulu.'];
-  if (!mark.assetId) return ['Tanda 1: pilih karakternya.'];
+  if (!mark.assetId) return ['Tanda 1: pilih karakter atau asetnya.'];
   return [];
 }
 
@@ -239,10 +279,43 @@ const MARK_STAGE_HINT = {
  * sekali lagi masuk akal (bukan kena batas, bukan gambar asal yang hilang atau tidak terbaca).
  */
 export function markFailure(job) {
+  if (job.engine === 'topview') return topviewFailure(job);
   if (job.errorCode === 'usage-limit') return { title: 'Codex kena batas pemakaian, bagian bertanda belum dibuat.', hint: LIMIT_HINT, retry: false };
   if (job.stage === 'mark') {
     const noSource = job.errorCode === 'source-missing' || job.errorCode === 'bad-source';
     return { title: 'Bagian bertanda tidak bisa ditempel ke gambar.', hint: MARK_STAGE_HINT[job.errorCode] || KEPT_HINT, retry: !noSource };
   }
   return { title: 'Codex gagal membuat ulang bagian bertanda.', hint: KEPT_HINT, retry: true };
+}
+
+const TOPVIEW_SPENT_HINT = `${KEPT_HINT} Percobaan ini tetap memakai kredit Topview.`;
+
+/**
+ * Job tandai Topview yang gagal (kontrak bagian 13.4). `resume`: pesanan sudah diterima Topview, hasilnya bisa diambil
+ * lagi tanpa kredit baru, jadi mengirim ulang tidak ditawarkan.
+ */
+function topviewFailure(job) {
+  if (/subscribe/i.test(job.error || '')) {
+    return {
+      title: 'Topview menolak tanda ini: akun belum berlangganan paket.',
+      hint: `Pesanan ditolak sebelum gambar dibuat, jadi kredit tidak terpotong. ${KEPT_HINT} Setelah berlangganan di topview.ai, kirim lagi, atau pilih Codex.`,
+      retry: false,
+      resume: false,
+    };
+  }
+  if (['poll', 'download'].includes(job.stage) && job.nodeId && job.taskId) {
+    return {
+      title: 'Hasil tandai dari Topview belum tersalin ke aplikasi.',
+      hint: 'Pesanan sudah diterima Topview. Tekan Cek lagi untuk mengambil hasilnya tanpa kredit baru; mengirim tanda lagi berarti membayar lagi.',
+      retry: false,
+      resume: true,
+    };
+  }
+  if (job.stage === 'mark') {
+    const noSource = job.errorCode === 'source-missing' || job.errorCode === 'bad-source';
+    if (job.errorCode === 'reference-missing') return { title: 'Acuan tanda tidak bisa diunggah ke Topview.', hint: `${KEPT_HINT} Tidak ada kredit terpakai.`, retry: true, resume: false };
+    return { title: 'Bagian bertanda tidak bisa ditempel ke gambar.', hint: noSource ? MARK_STAGE_HINT[job.errorCode] : TOPVIEW_SPENT_HINT, retry: !noSource, resume: false };
+  }
+  if (job.stage === 'generate') return { title: 'Topview gagal membuat ulang bagian bertanda.', hint: KEPT_HINT, retry: true, resume: false };
+  return { title: 'Topview menolak pesanan tandai.', hint: KEPT_HINT, retry: true, resume: false };
 }

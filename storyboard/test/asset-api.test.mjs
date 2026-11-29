@@ -89,6 +89,9 @@ before(async () => {
 
   mv = (await api('POST', '/api/projects', { title: 'Great To Grow', template: 'great-to-grow' })).data.projectId;
   other = (await api('POST', '/api/projects', { title: 'Proyek lain' })).data.projectId;
+  // Bar sinema (bawaan tercentang sejak 28 Nov 2026) dimatikan: berkas ini memeriksa prompt akhir dari aset saja.
+  // Kalimat bar diuji di bar-sinema.test.mjs.
+  await api('PATCH', inProject(mv, '/settings'), { cinemaBars: false });
   await api('POST', inProject(mv, '/canvases'), { name: 'Great To Grow' });
   imagePanelId = (await project()).scenes[0].panels[0].id;
   await api('POST', inProject(mv, '/generate'), { panelIds: [imagePanelId] });

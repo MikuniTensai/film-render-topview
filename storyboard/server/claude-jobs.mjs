@@ -12,6 +12,10 @@ import { checkOutfitTextRequest, outfitTextPrompt, outfitTextSchema } from './cl
 import { MARK_TEXT_SCHEMA, markTextPrompt } from './claude-content.mjs';
 import { musicLyricsPrompt, musicLyricsSchema } from './claude-content.mjs';
 import { musicStyleFromClaude, musicStylePrompt, musicStyleSchema } from './claude-content.mjs';
+import { PANEL_POLISH_SCHEMA, panelPolishFromClaude, panelPolishPrompt } from './claude-content.mjs';
+import { checkScenePanelsRequest, scenePanelsFromClaude, scenePanelsPrompt, scenePanelsSchema, subPanelsPrompt } from './claude-content.mjs';
+import { SHEET_FRAMES_MAX, SUB_DEPTH_MAX, childrenOf, depthOf } from './plan.mjs';
+import { SCENE_COMMAND_SCHEMA, checkSceneCommandRequest, sceneCommandFromClaude, sceneCommandPrompt } from './claude-content.mjs';
 import * as topview from './topview.mjs';
 import { markTextRequest } from './mark.mjs';
 import { sectionsFromClaude } from './lyrics.mjs';
@@ -393,6 +397,155 @@ export function startMusicStyle(projectId, body) {
     const made = musicStyleFromClaude(result.output, { limit, modelName, characters: project.assets.filter((asset) => asset.kind === 'character') });
     if (made.problem) return finish(job, 'failed', claudeError('invalid-output', { detail: made.problem, raw: JSON.stringify(result.output) }));
     job.result = { ...made.draft, notes: [...(note ? [note] : []), ...made.draft.notes] };
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+// ---------- Judul panel dan Prompt visual (docs/kontrak-mention-wajah.md bagian 10) ----------
+
+/**
+ * Draf judul dan prompt satu panel dari isian tersimpan (layar menyimpan ketikan dulu). Hasil hanya di `job.result`;
+ * panel berubah saat Ay memakainya lewat PATCH panels/<pid>.
+ */
+export function startPanelPolish(projectId, body) {
+  const { project, scene, panel } = store.findPanel(projectId, body.panelId);
+  if (!panel.title.trim() && !panel.prompt.trim()) throw new store.InputError('Isi Judul panel atau Prompt visual dulu supaya Claude punya bahan.');
+  const seen = { prompt: panel.prompt, assetIds: [...panel.assetIds] };
+  const prompt = panelPolishPrompt(project, scene, panel);
+  const job = createJob('panel-polish', { projectId });
+  job.panelId = panel.id;
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema: PANEL_POLISH_SCHEMA,
+      systemPrompt: SYSTEM_PROMPT,
+      prompt,
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    let current;
+    try {
+      current = store.getProject(projectId);
+    } catch {
+      return finish(job, 'failed', claudeError('failed', { detail: 'Proyeknya dihapus selagi Claude menulis.' }));
+    }
+    // Aset yang dihapus selagi Claude menulis ikut terbuang sebagai id yang tidak ada.
+    const made = panelPolishFromClaude(result.output, { project: current, panel: seen });
+    if (made.problem) return finish(job, 'failed', claudeError('invalid-output', { detail: made.problem, raw: JSON.stringify(result.output) }));
+    job.result = made.draft;
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+// ---------- Tambah adegan (docs/kontrak-mention-wajah.md bagian 11) ----------
+
+/**
+ * Draf `count` adegan baru untuk satu scene dari isian tersimpan. Hasil hanya di `job.result`; panel baru dibuat saat Ay
+ * memakainya lewat POST scenes/<sid>/panels dengan `items`.
+ */
+export function startScenePanels(projectId, body) {
+  const { project, scene } = store.findScene(projectId, body.sceneId);
+  // `parentId`: sub adegan untuk panel itu (docs/kontrak-sub-adegan.md bagian 5), bukan adegan lanjutan scene.
+  const parent = body.parentId === undefined || body.parentId === null ? null : scene.panels.find((panel) => panel.id === body.parentId);
+  if (body.parentId != null && !parent) throw new store.NotFoundError('Panel induk di scene ini');
+  if (parent && depthOf(scene.panels, parent) >= SUB_DEPTH_MAX) {
+    throw new store.InputError(`Sub adegan paling dalam ${SUB_DEPTH_MAX} tingkat, dan panel ini sudah di tingkat ${SUB_DEPTH_MAX}.`);
+  }
+  const count = checkScenePanelsRequest(body, parent ? SHEET_FRAMES_MAX - childrenOf(scene.panels, parent.id).length : null);
+  if (parent && !parent.title.trim() && !parent.prompt.trim()) throw new store.InputError('Isi Judul panel atau Prompt visual panel ini dulu supaya Claude punya bahan.');
+  const material = [scene.concept, scene.lyrics, scene.note, ...scene.panels.map((panel) => panel.prompt)].some((value) => value?.trim());
+  if (!material) throw new store.InputError('Isi Konsep, Lirik, atau Catatan adegan scene ini, atau Prompt visual satu panel dulu supaya Claude punya bahan.');
+  const prompt = parent ? subPanelsPrompt(project, scene, parent, count) : scenePanelsPrompt(project, scene, count);
+  const job = createJob('scene-panels', { projectId });
+  job.sceneId = scene.id;
+  job.parentId = parent?.id ?? null;
+  job.count = count;
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema: scenePanelsSchema(count),
+      systemPrompt: SYSTEM_PROMPT,
+      prompt,
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    let current;
+    try {
+      current = store.findScene(projectId, scene.id);
+    } catch {
+      return finish(job, 'failed', claudeError('failed', { detail: 'Scene atau proyeknya dihapus selagi Claude menulis.' }));
+    }
+    const made = scenePanelsFromClaude(result.output, { project: current.project, scene: current.scene, count });
+    if (made.problem) return finish(job, 'failed', claudeError('invalid-output', { detail: made.problem, raw: JSON.stringify(result.output) }));
+    job.result = made.draft;
+    finish(job, 'done');
+  });
+  return snapshot(job);
+}
+
+// ---------- Perintah ke Claude untuk semua adegan (docs/kontrak-mention-wajah.md bagian 12) ----------
+
+/**
+ * Rencana perubahan panel satu scene dari perintah Ay. Hasil hanya di `job.result`; panel berubah saat Ay menerapkannya
+ * lewat POST scenes/<sid>/panel-plan dan DELETE panels/<pid>.
+ */
+export function startSceneCommand(projectId, body) {
+  const { project, scene } = store.findScene(projectId, body.sceneId);
+  // `panelId`: panel yang sedang dibuka Ay; perintah "ini" berlaku untuknya (kontrak-mention-wajah.md bagian 12).
+  const open = body.panelId === undefined || body.panelId === null ? null : scene.panels.find((panel) => panel.id === body.panelId);
+  if (body.panelId != null && !open) throw new store.NotFoundError('Panel di scene ini');
+  const instruction = checkSceneCommandRequest(body);
+  const prompt = sceneCommandPrompt(project, scene, instruction, open?.id ?? null);
+  const job = createJob('scene-command', { projectId, instruction });
+  job.sceneId = scene.id;
+  job.panelId = open?.id ?? null;
+  launch(job, async () => {
+    const check = await preflight();
+    if (check.error) return finish(job, 'failed', check.error);
+    const result = await runClaude({
+      schema: SCENE_COMMAND_SCHEMA,
+      systemPrompt: SYSTEM_PROMPT,
+      prompt,
+      signal: job.controller.signal,
+      meta: { jobId: job.id, kind: job.kind, projectId, sceneId: scene.id, panelId: job.panelId, cliVersion: check.cliVersion },
+    });
+    if (!result.ok) return finish(job, result.error.code === 'cancelled' ? 'cancelled' : 'failed', result.error);
+    let current;
+    try {
+      current = store.findScene(projectId, scene.id);
+    } catch {
+      return finish(job, 'failed', claudeError('failed', { detail: 'Scene atau proyeknya dihapus selagi Claude menulis.' }));
+    }
+    job.result = sceneCommandFromClaude(result.output, { project: current.project, scene: current.scene, openId: job.panelId }).draft;
+    // Job hanya di memori; baris ini supaya perintah dan rencananya masih bisa diaudit sesudah aplikasi ditutup.
+    // Teks perintah dan judul tulisan Ay sendiri; prompt lengkap tidak dicatat supaya log tetap kecil.
+    log('info', `Perintah ke Claude: ${job.result.operations.length} operasi diusulkan`, {
+      projectId,
+      detail: {
+        command: {
+          jobId: job.id,
+          sceneId: job.sceneId,
+          panelId: job.panelId,
+          instruction,
+          summary: job.result.summary,
+          operations: job.result.operations.map((op) => ({
+            type: op.type,
+            panelId: op.panelId ?? null,
+            after: op.after ?? null,
+            under: op.under ?? null,
+            title: op.title ?? null,
+          })),
+          order: Boolean(job.result.order),
+          notes: job.result.notes,
+        },
+      },
+    });
     finish(job, 'done');
   });
   return snapshot(job);

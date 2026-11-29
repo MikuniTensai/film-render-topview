@@ -4,6 +4,7 @@ import { PROJECTS_HREF, allImages, clearNotice, projectHref } from './store.js';
 import { formatCredit } from './ui.js';
 import { Icon } from './icons.js';
 import { SceneList } from './komponen.js';
+import { AntreanDock } from './antrean-view.js';
 
 export const APP_NAME = 'Papan Storyboard';
 
@@ -119,6 +120,7 @@ export function ProjectShell({ state, project, tabs, children }) {
         <${Tree} />
         ${children}
       </main>
+      <${AntreanDock} />
     </div>
   `;
 }

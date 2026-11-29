@@ -88,6 +88,9 @@ before(async () => {
   await app.ready;
   mv = (await api('POST', '/api/projects', { title: 'Great To Grow', template: 'great-to-grow' })).data.projectId;
   canvasId = (await api('POST', inProject('/canvases'), { name: 'Great To Grow' })).data.canvasId;
+  // Bar sinema (bawaan tercentang sejak 28 Nov 2026) dimatikan: berkas ini memeriksa susunan prompt sebutan dan acuan
+  // tanpa kalimat bar. Kalimat itu diuji di bar-sinema.test.mjs.
+  await api('PATCH', inProject('/settings'), { cinemaBars: false });
 });
 
 after(async () => {
@@ -418,7 +421,7 @@ test('bagi rata, kasus Ay 25 Nov 2026: 5 Character x (1 + 4 detail wajah) = 25 d
   assert.equal(item.droppedFaces, 15);
   assert.deepEqual(item.inputs, expected);
   for (const { name } of five) assert.match(item.prompt, new RegExp(`Face close-up references for ${name}: 1 image\\.`));
-  assert.equal(noticeOf(item).title, 'Acuan melebihi batas Seedream 5.5: 25 gambar, batasnya 10.');
+  assert.equal(noticeOf(item).title, 'Detail wajah dibagi otomatis, batas Seedream 5.5 10 gambar acuan.');
   assert.match(noticeOf(item).lines[0], /^15 detail wajah tidak dikirim\. /);
 
   const submitCount = submits().length;

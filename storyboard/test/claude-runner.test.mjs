@@ -124,6 +124,43 @@ test('klasifikasi galat sesuai kontrak bagian 2', async () => {
   assert.equal(await codeOf(), 'usage-limit');
 });
 
+// Fungsi murni: tidak menjalankan proses apa pun, jadi jalan juga di sistem yang tidak bisa menjalankan claude tiruan.
+test('klasifikasi dari kalimat: batas pemakaian tanpa status 429; belum login dan galat biasa tetap pada golongannya', () => {
+  // Pesan yang diterima Ay 27 Nov 2026 saat profil bawaan kena batas.
+  const LIMIT = "You've hit your Fable limit · resets Nov 30, 6pm (Asia/Bangkok). Switch to another model to continue.";
+  const asJson = (result, extra = {}) => ({ code: 1, stderr: '', stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result, ...extra }) });
+  const asStderr = (text) => ({ code: 1, stdout: '', stderr: text });
+  const codeFor = (run) => runner.classify(run).error.code;
+
+  assert.equal(codeFor(asJson(LIMIT)), 'usage-limit');
+  assert.equal(runner.classify(asJson(LIMIT)).error.detail, LIMIT);
+  assert.equal(codeFor(asStderr(LIMIT)), 'usage-limit');
+  for (const text of ["You've hit your limit · resets 3pm", "You've hit your weekly limit", 'You have hit your 5-hour limit', 'Claude usage limit reached.']) {
+    assert.equal(codeFor(asJson(text)), 'usage-limit', text);
+  }
+  assert.equal(codeFor(asJson('Galat tanpa kalimat batas.', { api_error_status: 429 })), 'usage-limit');
+
+  for (const text of ['Not logged in · Please run /login', 'Invalid API key · Please run /login', 'OAuth token has expired. Please run /login']) {
+    assert.equal(codeFor(asJson(text)), 'not-logged-in', text);
+    assert.equal(codeFor(asStderr(text)), 'not-logged-in', text);
+  }
+  assert.equal(codeFor(asJson('Galat tanpa kalimat login.', { api_error_status: 401 })), 'not-logged-in');
+
+  const ordinary = [
+    'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}',
+    'input length and `max_tokens` exceed context limit: 205000 + 21333 > 200000',
+    'Could not hit your endpoint, the size limit was exceeded',
+    'Request timed out',
+  ];
+  for (const text of ordinary) {
+    assert.equal(codeFor(asJson(text)), 'failed', text);
+    assert.equal(codeFor(asStderr(text)), 'failed', text);
+  }
+  // Jawaban yang tidak ditandai galat tidak dipindai: lirik boleh memuat "hit your limit" tanpa menghentikan antrean.
+  const answered = { code: 0, stderr: '', stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: LIMIT }) };
+  assert.equal(codeFor(answered), 'invalid-output');
+});
+
 test('keluaran lewat batas, properti asing, atau tipe salah menjadi invalid-output, tidak dipotong', async () => {
   for (const output of [{ note: 'x'.repeat(2001) }, { note: 'a', extra: 'b' }, { note: 5 }, {}]) {
     process.env.FAKE_CLAUDE_OUTPUT = JSON.stringify(output);

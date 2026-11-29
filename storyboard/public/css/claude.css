@@ -454,6 +454,17 @@
   }
 }
 
+/* Pemilih profil Claude Code: di Pengaturan dan di dalam kotak galat Claude. */
+.claude-profile {
+  display: grid;
+  gap: var(--space-2);
+}
+
+/* Di kotak galat: jarak supaya cincin fokus ringkasan tidak menimpa label di bawahnya. */
+.prompt-details > .claude-profile {
+  padding-top: var(--space-2);
+}
+
 /* Isian scene yang menunggu tinjauan: teks biasa di meta pohon dan di kepala isian scene. */
 .pending-note {
   color: var(--color-text);

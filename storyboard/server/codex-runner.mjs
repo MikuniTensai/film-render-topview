@@ -195,19 +195,26 @@ async function newestExecImage(sinceMs) {
  * 4. exec-*.png terbaru di generated_images/ yang dibuat setelah job mulai.
  * shortcut: cadangan 4 bisa mengambil gambar sesi `codex exec` lain milik Ay yang selesai di waktu yang sama;
  * hanya dipakai bila thread_id tidak terbaca dari --json. Hapus cadangan ini bila thread_id selalu ada.
+ * `ownOnly`: hanya langkah 1 sampai 3 (folder job dan folder sesi job ini), tanpa cadangan 4.
  */
-export async function findResult(jobDir, threadId, sinceMs) {
+export async function findResult(jobDir, threadId, sinceMs, { ownOnly = false } = {}) {
   const target = await readImage(path.join(jobDir, RESULT_NAME));
   if (target) return { ...target, source: 'target' };
   const inJob = await newestImage(jobDir, sinceMs);
   if (inJob) return { ...inJob, source: 'job-dir' };
   if (threadId && /^[\w-]+$/.test(threadId)) {
-    const inHome = await newestImage(path.join(codexHome(), 'generated_images', threadId), 0, 0);
+    const inHome = await newestImage(path.join(codexHome(), 'generated_images', threadId), ownOnly ? sinceMs : 0, 0);
     return inHome ? { ...inHome, source: 'codex-home' } : null;
   }
+  if (ownOnly) return null;
   const recent = await newestExecImage(sinceMs);
   return recent ? { ...recent, source: 'codex-home-recent' } : null;
 }
+
+// PNG utuh berakhir dengan chunk IEND, JPEG dengan penanda EOI.
+const PNG_END = Buffer.from([0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+const isWhole = ({ bytes, extension }) =>
+  extension === 'png' ? bytes.subarray(-8).equals(PNG_END) : bytes.at(-2) === 0xff && bytes.at(-1) === 0xd9;
 
 function classifyText(text) {
   if (USAGE_LIMIT_PATTERN.test(text)) return 'usage-limit';
@@ -218,6 +225,7 @@ function classifyText(text) {
 /**
  * Satu `codex exec`. `jobDir` folder kosong milik job ini; `images` path gambar acuan.
  * Hasil: { ok: true, bytes, extension, source, threadId, ms } atau { ok: false, error, threadId, ms }.
+ * `timedOut: true` pada hasil ok: gambar sudah jadi, tetapi Codex dihentikan karena batas waktu.
  */
 export async function runCodexImage({ prompt, images, jobDir, signal, timeoutMs }) {
   const started = Date.now();
@@ -232,7 +240,14 @@ export async function runCodexImage({ prompt, images, jobDir, signal, timeoutMs 
   const { threadId, errors } = readEvents(run.stdout || '');
   if (run.spawnError && ['ENOENT', 'EACCES'].includes(run.spawnError.code)) return done({ ok: false, error: codexError('not-installed'), threadId });
   if (run.aborted) return done({ ok: false, error: codexError('cancelled'), threadId });
-  if (run.timedOut) return done({ ok: false, error: codexError('timeout'), threadId });
+  if (run.timedOut) {
+    // Codex bisa macet menunggu modelnya sesudah image_gen selesai (27 Nov 2026: gambar jadi di menit ke-2, sesi tidak
+    // pernah ditutup). Yang dipakai hanya gambar milik job ini, tanpa cadangan "gambar terbaru" yang bisa milik sesi
+    // lain, dan hanya yang utuh, karena prosesnya baru saja dihentikan paksa.
+    const late = await findResult(jobDir, threadId, sinceMs, { ownOnly: true });
+    if (late && isWhole(late)) return done({ ok: true, bytes: late.bytes, extension: late.extension, source: late.source, threadId, timedOut: true });
+    return done({ ok: false, error: codexError('timeout'), threadId });
+  }
   if (run.spawnError) return done({ ok: false, error: codexError('failed', run.spawnError.message), threadId });
 
   // Gambar yang sudah jadi dipakai walau Codex keluar dengan galat sesudahnya.

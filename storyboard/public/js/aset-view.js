@@ -53,21 +53,25 @@ import {
   assetUsers,
   codexMentions,
   faceImagesOf,
-  finalPrompt,
   kindLabel,
   outfitsOf,
+  panelFinalPrompt,
   panelMentions,
   panelOutfits,
   panelRefStatus,
+  promptLimitText,
   referenceImageCount,
   referenceMax,
   referenceNotice,
+  assetInputCount,
+  referenceSummary,
   referenceStatus,
   refState,
   sentFaces,
   uploadProblem,
 } from './aset.js';
 import { outfitMentions, parseMentions, unmention } from './mention.js';
+import { BODY_FIELDS, bodyValue } from './versi.js';
 import { CODEX_MODEL } from './model-groups.js';
 import { AssetClaude } from './claude-view.js';
 import { BusanaSection, busanaLine } from './busana-view.js';
@@ -189,6 +193,53 @@ function DescriptionField({ id, value, onInput, hint = DESCRIPTION_HINT }) {
         onInput=${(event) => onInput(event.target.value)}
       ></textarea>
       <span class="field-hint">${hint}</span>
+    </div>
+  `;
+}
+
+/**
+ * Tinggi dan berat badan Karakter (kontrak-aset.md bagian 11). Ketikan disimpan dengan simpan tertunda begitu nilainya
+ * sah; yang belum sah tetap tampil di kotaknya dan tidak dikirim.
+ */
+function BodyField({ asset, field }) {
+  const id = `aset-${field.key}-${asset.id}`;
+  const [text, setText] = useState(asset[field.key] == null ? '' : String(asset[field.key]));
+  const bad = bodyValue(text, field) === undefined;
+  const onInput = (event) => {
+    setText(event.target.value);
+    const value = bodyValue(event.target.value, field);
+    if (value !== undefined) editAsset(asset.id, { [field.key]: value });
+  };
+  return html`
+    <div class="field">
+      <label class="field-label" for=${id}>${field.label}</label>
+      <input
+        id=${id}
+        class="input"
+        type="text"
+        inputmode="numeric"
+        autocomplete="off"
+        maxlength="3"
+        value=${text}
+        aria-invalid=${bad ? 'true' : null}
+        aria-describedby=${`${id}-hint`}
+        onInput=${onInput}
+      />
+      <span id=${`${id}-hint`} class=${bad ? 'field-hint status-error' : 'field-hint'}>
+        ${bad ? `Isi bilangan bulat ${field.min} sampai ${field.max}, atau kosongkan. Belum disimpan.` : `Boleh kosong. ${field.min} sampai ${field.max}.`}
+      </span>
+    </div>
+  `;
+}
+
+function BodyFields({ asset }) {
+  return html`
+    <div class="field">
+      <div class="field-grid">${BODY_FIELDS.map((field) => html`<${BodyField} key=${field.key} asset=${asset} field=${field} />`)}</div>
+      <span class="field-hint">
+        Angka ini ikut dikirim di prompt tiap panel yang memakai karakter ini, supaya proporsi tubuhnya konsisten antar shot.
+        Bila dua karakter atau lebih di satu panel punya tinggi badan, urutan tingginya ikut disebut.
+      </span>
     </div>
   `;
 }
@@ -1260,6 +1311,7 @@ function AssetDetail({ asset, state }) {
         onInput=${(description) => editAsset(asset.id, { description })}
         hint="Ikut prompt setiap panel yang memakai aset ini, jadi ditulis dalam bahasa Inggris."
       />
+      ${asset.kind === 'character' ? html`<${BodyFields} key=${`badan-${asset.id}`} asset=${asset} />` : null}
       <${AssetClaude} key=${asset.id} asset=${asset} />
       <div class="field">
         <span class="field-label">${users.length ? `Dipakai di ${users.length} panel` : 'Belum dipakai di panel'}</span>
@@ -1583,12 +1635,42 @@ function ReferenceNotice({ notice }) {
   `;
 }
 
+/**
+ * "Prompt akhir" panel: hitungan, pesan batas, dan isi yang dikirim (`composed` = hasil panelFinalPrompt). Tampil juga
+ * di panel tanpa aset, karena kalimat bar sinema dan gaya visual tetap ikut terkirim di sana. Panel bercentang lembar
+ * storyboard mengirim prompt grid, bukan prompt panel ini, jadi judulnya menyebut lembar.
+ */
+function FinalPrompt({ composed, codex }) {
+  const { prompt } = composed;
+  // Batas 4000 karakter hanya untuk Topview.
+  const over = !codex && prompt.length > FINAL_PROMPT_MAX;
+  return html`
+    <div class="field-head">
+      <span class="field-label">${composed.sheet ? 'Prompt akhir lembar storyboard' : 'Prompt akhir'}</span>
+      <span class=${over ? 'field-hint numeric status-error' : 'field-hint numeric'}>${prompt.length} / ${FINAL_PROMPT_MAX}</span>
+    </div>
+    ${over ? html`<p class="message message-error" role="alert">${promptLimitText(composed)}</p>` : null}
+    <details class="prompt-details">
+      <summary><${Icon} name="file-text" />Lihat prompt akhir</summary>
+      <pre class="plan-prompt">${prompt}</pre>
+    </details>
+  `;
+}
+
 /** Bagian "Aset di panel ini" di isian panel (mockup 6, 3a). */
 export function PanelAssets({ project, scene, panel }) {
   const state = useStore();
   const assets = projectAssets();
   const picked = (panel.assetIds || []).map((id) => findAsset(id)).filter(Boolean);
   const titleId = `panel-aset-${panel.id}`;
+  const model = modelForPanel(panel);
+  // Panel Codex: lampiran dihitung tanpa canvas, batas image_gen 5 (kontrak-busana bagian 4, mockup layar 4).
+  const codex = panel.model === CODEX_MODEL ? codexMentions(project, panel) : null;
+  const mentions = codex ? codex.mentions : panelMentions(project, panel, model);
+  const refMax = codex ? CODEX_REFERENCE_MAX : referenceMax(model);
+  // Sama dengan yang dikirim server: detail wajah di atas batas acuan sudah dibuang.
+  const faces = codex ? codex.faces : sentFaces(project, mentions, refMax, panel.prompt);
+  const composed = panelFinalPrompt(project, scene, panel, model);
 
   if (!assets.length) {
     return html`
@@ -1596,6 +1678,7 @@ export function PanelAssets({ project, scene, panel }) {
         <h3 id=${titleId} class="field-label">Aset di panel ini</h3>
         <p class="meta">Proyek ini belum punya aset. Buat karakter, prop, atau lokasi di tab Aset, lalu pilih di sini.</p>
         <div class="button-row"><a class="button" href=${projectHref('aset')}>Buka tab Aset</a></div>
+        <${FinalPrompt} composed=${composed} codex=${Boolean(codex)} />
       </section>
     `;
   }
@@ -1607,27 +1690,18 @@ export function PanelAssets({ project, scene, panel }) {
         <div class="button-row">
           <button type="button" class="button" onClick=${() => pickAssets(panel.id)}><${Icon} name="stack" />Pilih aset</button>
         </div>
+        <${FinalPrompt} composed=${composed} codex=${Boolean(codex)} />
       </section>
     `;
   }
 
   const described = picked.filter((asset) => asset.description.trim()).length;
-  const model = modelForPanel(panel);
-  // Panel Codex: lampiran dihitung tanpa canvas, batas image_gen 5 (kontrak-busana bagian 4, mockup layar 4).
-  const codex = panel.model === CODEX_MODEL ? codexMentions(project, panel) : null;
-  const mentions = codex ? codex.mentions : panelMentions(project, panel, model);
-  const refMax = codex ? CODEX_REFERENCE_MAX : referenceMax(model);
   const modelName = codex ? 'Codex' : model?.displayName;
-  // Sama dengan yang dikirim server: detail wajah di atas batas acuan sudah dibuang.
-  const faces = codex ? codex.faces : sentFaces(project, mentions, refMax, panel.prompt);
-  const { prompt, assetChars, outfitChars } = finalPrompt(project, scene, panel, mentions, faces);
   const worn = panelOutfits(project, panel);
   const waiting = codex
     ? []
     : picked.filter((asset) => ['not-mounted', 'pending', 'no-primary', 'no-faces', 'outfit-not-mounted', 'outfit-pending', 'outfit-no-primary'].includes(panelRefStatus(project, panel, asset)));
   const noImage = picked.filter((asset) => worn.has(asset.id) && !activeOutfitImage(worn.get(asset.id).outfit));
-  // Batas 4000 karakter hanya untuk Topview.
-  const over = !codex && prompt.length > FINAL_PROMPT_MAX;
   const mentioned = new Set(parseMentions(panel.prompt));
   const tokens = new Map(outfitMentions(panel.prompt).map((item) => [item.assetId, item.outfitId]));
   const refCount = mentions.size + [...faces.values()].reduce((sum, n) => sum + n, 0);
@@ -1746,23 +1820,7 @@ export function PanelAssets({ project, scene, panel }) {
           .filter(Boolean)
           .join(' ')}
       </p>
-      <div class="field-head">
-        <span class="field-label">Prompt akhir</span>
-        <span class=${over ? 'field-hint numeric status-error' : 'field-hint numeric'}>${prompt.length} / ${FINAL_PROMPT_MAX}</span>
-      </div>
-      ${over
-        ? html`
-            <p class="message message-error" role="alert">
-              ${outfitChars
-                ? `Prompt akhir ${prompt.length} karakter, batas Topview ${FINAL_PROMPT_MAX}. Deskripsi aset menyumbang ${assetChars - outfitChars} karakter, deskripsi setelan ${outfitChars}. Pendekkan prompt panel, gaya visual, deskripsi aset atau setelan, atau kurangi aset di panel ini.`
-                : `Prompt akhir ${prompt.length} karakter, batas Topview ${FINAL_PROMPT_MAX}. Deskripsi aset menyumbang ${assetChars} karakter. Pendekkan prompt panel, gaya visual, atau deskripsi aset, atau kurangi aset di panel ini.`}
-            </p>
-          `
-        : null}
-      <details class="prompt-details">
-        <summary><${Icon} name="file-text" />Lihat prompt akhir</summary>
-        <pre class="plan-prompt">${prompt}</pre>
-      </details>
+      <${FinalPrompt} composed=${composed} codex=${Boolean(codex)} />
     </section>
   `;
 }
@@ -1811,9 +1869,8 @@ export function GenerateAssets({ item, onChanged }) {
     return { text: 'Deskripsi saja' };
   };
 
-  const summary = sent.size
-    ? `${sent.size} gambar acuan ikut dikirim: ${item.references.map((ref) => ref.name).join(', ')}.`
-    : null;
+  // Pola tata letak ikut dihitung di batas lampiran di bawah, tetapi bukan gambar milik aset.
+  const summary = referenceSummary(item.references || [], assetInputCount(item.inputs || []));
 
   return html`
     ${summary ? html`<p class="prose">${summary}</p>` : null}
@@ -1822,7 +1879,7 @@ export function GenerateAssets({ item, onChanged }) {
           <div class=${inputCount > max ? 'ref-total is-over' : 'ref-total'}>
             <span>Gambar acuan</span>
             <strong>${inputCount} dari ${max}</strong>
-            <span class="meta">Batas ${item.modelName} di Topview.</span>
+            <span class="meta">${item.engine === 'codex' ? 'Batas image_gen Codex.' : `Batas ${item.modelName} di Topview.`}</span>
           </div>
         `
       : null}

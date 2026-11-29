@@ -65,8 +65,9 @@ async function sameAsClient(item) {
   let mentions;
   let faces;
   if (item.engine === 'codex') {
-    ({ mentions, faces } = client.codexMentions(p, panel));
-    assert.equal(client.finalPrompt(p, scene, panel, mentions, faces).prompt, item.composedPrompt, 'prompt Codex klien = server');
+    let key;
+    ({ mentions, faces, key } = client.codexMentions(p, panel));
+    assert.equal(client.finalPrompt(p, scene, panel, mentions, faces, key).prompt, item.composedPrompt, 'prompt Codex klien = server');
   } else {
     const model = { tasks: { image_edit: { roles: [{ role: 'reference_image', max: item.referenceMax }] } } };
     mentions = client.panelMentions(p, panel, model);
@@ -145,9 +146,10 @@ test('setelan utama otomatis dari unggahan pertama; Codex 5 member bersetelan: 5
   assert.deepEqual(item.problems, []);
   assert.equal(item.inputs.length, 5);
   assert.equal(item.droppedFaces, 5);
-  assert.match(item.notes[0], /5 detail wajah tidak ikut/);
+  // Sejak 27 Nov 2026 detail wajah yang tidak ikut dihitung dialog dari droppedFaces, bukan dicatat di notes.
+  assert.deepEqual(item.notes, []);
   assert.deepEqual(item.inputs.map((input) => input.file), MEMBERS.map((name) => member[name].outfit.images[0].file), 'gambar setelan menggantikan gambar utama');
-  assert.match(item.inputs[0].text, /^<<@image1>>: main character reference "Afris", wardrobe "Glam hitam"\.$/);
+  assert.equal(item.inputs[0].text, '<<@image1>> is Afris: main character reference, wardrobe "Glam hitam".');
   assert.deepEqual(item.references.map((ref) => [ref.outfitName, ref.outfitSource]), MEMBERS.map(() => ['Glam hitam', 'main']));
   assert.match(item.composedPrompt, /Identity and wardrobe reference Afris: Afris, member 1\. Wardrobe "Glam hitam": Black leather jacket, black hijab\./);
 });
@@ -183,7 +185,19 @@ test('Codex close-up @Afris · Seragam putih: setelan dari token, 1 setelan + 1 
   assert.equal(item.inputs.length, 2);
   assert.equal(item.inputs[0].file, putih.images[0].file);
   assert.deepEqual([item.references[0].outfitName, item.references[0].outfitSource], ['Seragam putih', 'token']);
-  assert.match(item.composedPrompt, /^Close-up <<@image1>> tersenyum\./);
+  assert.ok(
+    item.composedPrompt.startsWith(
+      [
+        'Reference images, in attachment order:',
+        '1. <<@image1>> is Afris: main character reference, wardrobe "Seragam putih".',
+        '2. <<@image2>> is a face close-up of Afris, the same person as <<@image1>>.',
+        "Wherever this prompt names a referenced person or object, draw exactly the one in its reference images. A face close-up decides that person's face.",
+        '',
+        'Close-up <<@image1>> tersenyum.',
+      ].join('\n'),
+    ),
+    item.composedPrompt,
+  );
 });
 
 test('Seedream 5.5 (batas 10): 5 member bersetelan = 5 kartu setelan + 5 detail wajah, tanpa catatan', async () => {

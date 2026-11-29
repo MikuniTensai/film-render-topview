@@ -1,0 +1,200 @@
+/*
+  Antrean generate (docs/kontrak-antrean.md): tombol tetap di pojok kanan bawah semua layar proyek, pop up di atasnya.
+  Tanpa bayangan seperti permukaan lain; batas pop up dari garis kontrol. Baris memakai latar surface, bukan raised,
+  karena teks galat merah hanya lolos AA di atas bg atau surface (styles.css).
+*/
+
+/* Ruang di bawah isi halaman supaya baris terakhir bisa digulir keluar dari bawah tombol. */
+.app-frame {
+  padding-bottom: calc(var(--touch) + var(--space-4) * 2);
+}
+
+.antrean-button {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 20;
+  display: inline-grid;
+  place-items: center;
+  width: var(--touch);
+  height: var(--touch);
+  padding: 0;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+.antrean-button[aria-expanded="true"] {
+  border-color: var(--color-selected-outline);
+}
+
+/* Ada yang gagal selagi pop up tertutup dan lencana masih menghitung yang berjalan: bingkai tombol ikut merah. */
+.antrean-button[data-alert="failed"] {
+  border: 2px solid var(--color-danger-border);
+}
+
+@media (hover: hover) {
+  .antrean-button:hover {
+    background: var(--color-raised-hover);
+  }
+  .antrean-go:is(button):hover {
+    border-color: var(--color-border-control);
+  }
+}
+
+.antrean-badge {
+  position: absolute;
+  top: calc(var(--space-2) * -1);
+  right: calc(var(--space-2) * -1);
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-control);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 1.25rem;
+  text-align: center;
+}
+
+/* Kuning = sedang berjalan (satu-satunya arti aksen untuk proses), merah = ada yang gagal, terang = baru selesai. */
+.antrean-badge[data-tone="active"] {
+  background: var(--color-accent-solid);
+  color: var(--color-text-on-accent);
+}
+.antrean-badge[data-tone="failed"] {
+  background: var(--color-danger-surface);
+  color: var(--color-text-on-danger);
+}
+.antrean-badge[data-tone="done"] {
+  background: var(--color-text);
+  color: var(--color-bg);
+}
+
+.antrean-panel {
+  position: fixed;
+  right: var(--space-4);
+  bottom: calc(var(--touch) + var(--space-4) + var(--space-2));
+  z-index: 20;
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  width: min(26rem, calc(100vw - var(--space-4) * 2));
+  max-height: min(38rem, calc(100dvh - var(--touch) - var(--space-7)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+
+.antrean-head,
+.antrean-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.antrean-subhead {
+  min-height: var(--target);
+}
+
+.antrean-empty {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-4) var(--space-3);
+  border: 1px dashed var(--color-border-control);
+  border-radius: var(--radius-surface);
+}
+
+.antrean-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.antrean-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.antrean-go {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  min-height: var(--target);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.antrean-row:has(.antrean-cancel) .antrean-go {
+  padding-inline-end: calc(var(--space-3) + 5.5rem);
+}
+
+button.antrean-go {
+  cursor: pointer;
+}
+
+.antrean-go:focus-visible {
+  outline-offset: -2px;
+}
+
+.antrean-cancel {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+}
+
+.antrean-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+}
+
+.antrean-kind {
+  font-weight: 700;
+}
+
+.antrean-target {
+  overflow-wrap: anywhere;
+}
+
+.antrean-status {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.antrean-row[data-status="running"] .antrean-status {
+  color: var(--color-text);
+}
+
+.antrean-error,
+.antrean-row[data-status="failed"] .antrean-status {
+  color: var(--color-danger-text);
+}
+
+.antrean-error {
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.antrean-row-error {
+  grid-column: 1 / -1;
+  padding: var(--space-1) var(--space-3) 0;
+}
+
+.antrean-row .progress {
+  border-radius: 0 0 var(--radius-control) var(--radius-control);
+}

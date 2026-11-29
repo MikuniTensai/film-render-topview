@@ -2,6 +2,7 @@
 // dan layar tinjau draf (mockup 2026-11-25-claude-survei-scene layar 7 sampai 9). API: storyboard/docs/kontrak-claude.md.
 // Tombol Claude sengaja abu biasa: kuning dan kata "Generate" berarti pesanan berbayar ke Topview.
 import { html, useEffect, useState } from '/vendor/preact-htm.js';
+import { api } from './api.js';
 import {
   applyAssetDraft,
   applyDrafts,
@@ -66,6 +67,8 @@ export const TAIL = {
   busana: 'Isian busana tidak berubah.',
   lirik: 'Lirik tidak berubah.',
   style: 'Style, Tema, dan Tag tidak berubah.',
+  panel: 'Judul panel dan Prompt visual tidak berubah.',
+  adegan: 'Panel scene ini tidak berubah.',
   tandai: 'Instruksi tidak berubah.',
 };
 
@@ -97,11 +100,12 @@ export function statusError(status) {
 
 const BODY = {
   'not-installed': 'Aplikasi mencari perintah claude dan tidak menemukannya. Pasang Claude Code, lalu tekan Cek lagi.',
-  'not-logged-in': 'Buka terminal, jalankan claude, lalu selesaikan login. Setelah itu tekan Coba lagi.',
+  'not-logged-in':
+    'Buka terminal, jalankan claude dengan profil yang dipakai aplikasi ini, lalu selesaikan login. Setelah itu tekan Coba lagi. Profil yang dipakai bisa dilihat dan diganti di bawah.',
   timeout: 'Penulisan dihentikan supaya aplikasi tidak menunggu tanpa batas.',
   // Copy usage-limit belum dari Uci (catatan antislop di bukti P5/P6).
   'usage-limit':
-    'Langganan Claude di komputer ini sedang kena batas pemakaian. Aplikasi berhenti dan tidak mencoba ulang sendiri, supaya jatah untuk pekerjaan lain tidak ikut habis. Coba lagi setelah batasnya pulih.',
+    'Langganan Claude di profil yang sedang dipakai kena batas pemakaian. Aplikasi berhenti dan tidak mencoba ulang sendiri, supaya jatah untuk pekerjaan lain tidak ikut habis. Coba lagi setelah batasnya pulih, atau ganti profil Claude Code di bawah lalu coba lagi.',
   'invalid-output': 'Claude menjawab, tapi bentuknya bukan isian yang dikenali aplikasi, jadi tidak ada yang dipakai.',
 };
 
@@ -129,12 +133,122 @@ export function ClaudeError({ error, context, timeoutMs, onRetry, onCheck, child
             <pre class="plan-prompt">${error.raw}</pre>
           </details>`
         : null}
+      ${code === 'usage-limit' || code === 'not-logged-in'
+        ? html`<details class="prompt-details">
+            <summary>Ganti profil Claude Code</summary>
+            <${ClaudeProfile} />
+          </details>`
+        : null}
       ${again || children
         ? html`<div class="button-row job-actions">
             ${again ? html`<button type="button" class="button" onClick=${again}>${checkFirst ? 'Cek lagi' : 'Coba lagi'}</button>` : null}
             ${children}
           </div>`
         : null}
+    </div>
+  `;
+}
+
+// ---------- Profil Claude Code (docs/kontrak-claude.md bagian 9) ----------
+
+const PROFILE_NAMING = 'Profil dikenali dari folder .claude dan .claude-nama di folder pengguna.';
+const PROFILE_PROBLEM = {
+  'not-logged-in': 'Profil ini belum login di Claude Code. Pilih profil lain, atau login ke profil ini dari terminal.',
+};
+
+/**
+ * Pemilih profil Claude Code untuk seluruh aplikasi, dengan status login profil yang sedang dipakai.
+ * Tampil di Pengaturan dan di kotak galat batas pemakaian atau belum login.
+ */
+export function ClaudeProfile() {
+  const { claude } = useStore();
+  const [data, setData] = useState(null); // jawaban GET /api/claude/profile
+  const [pick, setPick] = useState(null); // pilihan di daftar yang belum diterapkan
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+
+  const load = async () => {
+    setError(null);
+    try {
+      setData(await api.get('/api/claude/profile'));
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+  useEffect(() => {
+    load();
+    const { status, checking } = getState().claude;
+    if (!status && !checking) checkClaude();
+  }, []);
+
+  if (!data) {
+    return html`
+      <div class="claude-profile">
+        ${error
+          ? html`
+              <p class="meta status-error" role="alert">Daftar profil Claude Code tidak bisa dimuat: ${error}</p>
+              <div class="button-row">
+                <button type="button" class="button" onClick=${load}>Muat ulang</button>
+              </div>
+            `
+          : html`<p class="meta" role="status">Memuat daftar profil Claude Code…</p>`}
+      </div>
+    `;
+  }
+
+  const { profiles, selected, inherited } = data;
+  const value = pick ?? selected ?? '';
+  const using = `Dipakai sekarang: ${selected ?? (inherited ? `lingkungan aplikasi (${inherited})` : 'lingkungan aplikasi')}.`;
+  const problem = statusError(claude.status);
+
+  // Berganti akun hanya lewat tombol, bukan saat daftar digeser dengan panah atau roda mouse.
+  const apply = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      setData(await api.put('/api/claude/profile', { profile: value || null }));
+      setPick(null);
+      await checkClaude();
+    } catch (err) {
+      setError(err.message);
+    }
+    setSaving(false);
+  };
+
+  return html`
+    <div class="claude-profile">
+      ${profiles.length > 1 || selected
+        ? html`
+            <div class="inline-form">
+              <label class="field">
+                <span class="field-label">Profil Claude Code</span>
+                <select class="select" value=${value} onChange=${(event) => setPick(event.target.value)}>
+                  <option value="">${inherited ? `Ikut lingkungan aplikasi (sekarang ${inherited})` : 'Ikut lingkungan aplikasi'}</option>
+                  ${selected && !profiles.includes(selected)
+                    ? html`<option value=${selected}>${selected} (foldernya tidak ada)</option>`
+                    : null}
+                  ${profiles.map((id) => html`<option key=${id} value=${id}>${id}</option>`)}
+                </select>
+              </label>
+              <button type="button" class="button" disabled=${saving || value === (selected ?? '')} onClick=${apply}>
+                ${saving ? 'Mengganti…' : 'Pakai profil ini'}
+              </button>
+            </div>
+            <p class="field-hint">Berlaku untuk semua proyek. ${PROFILE_NAMING}</p>
+          `
+        : html`<p class="meta">
+            ${profiles.length
+              ? `Hanya ada satu profil Claude Code di komputer ini (${profiles[0]}), jadi belum ada yang bisa diganti. ${PROFILE_NAMING}`
+              : `Folder profil Claude Code belum ada di komputer ini. ${PROFILE_NAMING}`}
+          </p>`}
+      ${error ? html`<p class="meta status-error" role="alert">Profil tidak berganti: ${error}</p>` : null}
+      ${claude.checking || !claude.status
+        ? html`<p class="meta" role="status">Memeriksa login Claude Code…</p>`
+        : problem
+          ? html`<p class="meta status-error" role="alert">
+              ${[using, PROFILE_PROBLEM[problem.code] || errorTitle(problem), problem.detail].filter(Boolean).join(' ')}
+            </p>`
+          : html`<p class="meta" role="status">${using} Sudah login dan siap dipakai.</p>`}
     </div>
   `;
 }

@@ -358,3 +358,42 @@
   font-size: var(--text-md);
   color: var(--color-text-secondary);
 }
+
+/* Penanda lembar storyboard di deretan versi: teks pada latar pekat supaya terbaca di atas gambar apa pun. */
+.version {
+  position: relative;
+}
+
+.version-tag {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--color-text);
+  color: var(--color-surface);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+/* Sub adegan di DAFTAR SCENE (kontrak-sub-adegan.md bagian 7): indentasi per tingkat dari --depth, tombol lipat
+   di ujung kanan baris supaya judul sesama saudara tetap sejajar. Lima tingkat x 0,75rem masih muat di kolom kiri. */
+.tree-sub {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-start: calc(var(--depth, 0) * var(--space-3));
+}
+
+.tree-sub .tree-panel {
+  flex: 1;
+  min-width: 0;
+}
+
+.tree-sub .tree-num {
+  flex: none;
+}
+
+.tree-fold {
+  color: var(--color-text-secondary);
+}

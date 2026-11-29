@@ -144,7 +144,8 @@ test('pratinjau Codex: tanpa perkiraan kredit Topview, prompt dengan sebutan @ d
   assert.equal(item.modelName, 'Codex');
   assert.equal(item.estimate, null);
   assert.equal(item.inputs.length, 2); // gambar utama + detail wajah
-  assert.match(item.composedPrompt, /^<<@image1>> berdiri di panggung kantor\./);
+  // Daftar acuan bernama di awal prompt gambar (kontrak-aset.md 10.7), lalu prompt panel.
+  assert.match(item.composedPrompt, /^Reference images, in attachment order:\n1\. <<@image1>> is Afris: main character reference\.\n2\. <<@image2>> is a face close-up of Afris, the same person as <<@image1>>\.\n.+\n\n<<@image1>> berdiri di panggung kantor\./);
   assert.match(item.prompt, /image_gen/);
   assert.match(item.prompt, /Aspect ratio: 16:9 \(landscape\)/);
   assert.equal(data.balance, null);
@@ -183,8 +184,9 @@ test('generate Codex: flag exec, folder job sementara, gambar tersimpan sebagai 
   assert.equal(call.images.length, 2);
   for (const file of call.images) assert.equal(path.dirname(file), path.join(dataDir, 'projects', projectId, 'assets'));
   assert.match(call.stdin, new RegExp(`at exactly this path: ${jobDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/hasil\\.png`));
-  assert.match(call.stdin, /1\. <<@image1>>: main character reference "Afris"\./);
-  assert.match(call.stdin, /2\. Face close-up of "Afris"\./);
+  assert.match(call.stdin, /1\. <<@image1>> is Afris: main character reference\./);
+  assert.match(call.stdin, /2\. <<@image2>> is a face close-up of Afris, the same person as <<@image1>>\./);
+  assert.match(call.stdin, /a plain name in the prompt means that same person/);
 });
 
 test('cadangan: gambar hanya ada di $CODEX_HOME/generated_images/<thread_id>/ tetap diambil', async () => {
@@ -201,7 +203,7 @@ test('cadangan: gambar hanya ada di $CODEX_HOME/generated_images/<thread_id>/ te
   setMode('success');
 });
 
-test('batas 5 gambar acuan image_gen: detail wajah dipangkas dengan catatan, lebih dari 5 aset bergambar ditolak', async () => {
+test('batas 5 gambar acuan image_gen: detail wajah dipangkas, lebih dari 5 aset bergambar ditolak', async () => {
   const data = await project();
   const afris = data.assets[0];
   const upload = (assetId, kind) =>
@@ -218,7 +220,8 @@ test('batas 5 gambar acuan image_gen: detail wajah dipangkas dengan catatan, leb
   assert.equal(item.droppedFaces, 2);
   assert.equal(item.referenceMax, 5);
   assert.deepEqual(item.problems, []);
-  assert.match(item.notes[0], /2 detail wajah tidak ikut dikirim ke Codex/);
+  // Catatan detail wajah dihitung dialog dari droppedFaces (aset.js referenceNotice), tidak dobel di notes.
+  assert.deepEqual(item.notes, []);
   assert.deepEqual(item.references.map((ref) => ref.faceNodeIds.length), [2, 1]);
 
   const extra = [];

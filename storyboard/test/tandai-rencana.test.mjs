@@ -293,8 +293,8 @@ test('galat 400 dan 404 sebelum apa pun dijalankan', async () => {
   await bad(body({ box: null }), /bilangan bulat tidak negatif/, 'tanpa kotak');
   await bad(body({ box: { x: 0, y: 0, side: 119 } }), /terlalu kecil: 119 px, paling kecil 120 px/, 'di bawah batas');
   await bad(body({ box: { x: 0, y: 0, side: 151 } }), /terlalu besar: 151 px, paling besar 150 px/, 'di atas batas');
-  await bad(body({ assetId: seed.style.id }), /hanya bisa ditujukan ke aset Karakter\. "Gaya MV" bukan Karakter/, 'aset Gaya');
-  await bad(body({ scope: 'body' }), /"face" atau "region"/, 'cakupan');
+  await bad(body({ assetId: seed.style.id }), /hanya bisa ditujukan ke aset Karakter, Prop, Lokasi, atau Lainnya\. "Gaya MV" aset Gaya/, 'aset Gaya');
+  await bad(body({ scope: 'body' }), /"face", "region", atau "object"/, 'cakupan');
   await bad(body({ instruction: 'x'.repeat(601) }), /maksimal 600 karakter/, 'instruksi panjang');
   await bad(body({ instruction: 7 }), /maksimal 600 karakter/, 'instruksi bukan teks');
   await bad(body({ assetId: 5 }), /Pilih karakter/, 'assetId bukan teks');

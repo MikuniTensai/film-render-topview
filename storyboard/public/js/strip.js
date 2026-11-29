@@ -1,16 +1,19 @@
 // Strip dan pilihan Galeri. Tanpa impor browser supaya bisa diuji dengan node --test.
 
+import { panelTree } from './pohon.js';
+
 /**
- * Satu slot per panel dalam urutan scene. Scene berpanel banyak diberi nomor 05.1, 05.2, 05.3
- * supaya slotnya bisa dibedakan (BACA.md mockup ui4-tata-letak, penyimpangan 2).
+ * Satu slot per panel dalam urutan pohon scene. Scene berpanel banyak diberi nomor 05.1, 05.2, 05.3
+ * supaya slotnya bisa dibedakan (BACA.md mockup ui4-tata-letak, penyimpangan 2); sub adegan menyambung
+ * nomor induknya, mis. 05.2.1 (kontrak-sub-adegan.md bagian 7).
  */
 export function stripSlots(scenes) {
   return scenes.flatMap((scene, sceneIndex) => {
     const num = String(sceneIndex + 1).padStart(2, '0');
-    return scene.panels.map((panel, panelIndex) => ({
+    return panelTree(scene.panels).map(({ panel, code }) => ({
       scene,
       panel,
-      num: scene.panels.length > 1 ? `${num}.${panelIndex + 1}` : num,
+      num: scene.panels.length > 1 ? `${num}.${code.replace(/^0+(?=\d)/, '')}` : num,
     }));
   });
 }

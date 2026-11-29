@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DOWNLOAD_HOST, UPLOAD_HOST, startFakeTopview } from './fake-topview.mjs';
 import { freePort } from './free-port.mjs';
+import { FACE_LOCK_TEXT } from '../public/js/aset.js';
 
 const PORT = await freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -249,7 +250,8 @@ test('B2: panel dengan Character terpasang dan Style: image_edit, satu acuan, to
   assert.deepEqual(item.references, [{ assetId: m1.id, name: 'M1', kind: 'character', nodeId: 'node_asset_1', shortCode: 'chr_1', faceNodeIds: [] }]);
   assert.deepEqual(item.textOnlyAssets.map((asset) => asset.code), ['style']);
   assert.match(item.prompt, /\n\nIdentity reference <<@chr_1>>: Woman in a chrome jacket, short hair\.\n\n/);
-  assert.ok(item.prompt.endsWith('Pearl white soundstage, chrome accents.'));
+  // Karakter acuan: paragraf kunci wajah paling akhir (kontrak-kunci-wajah.md), sesudah gaya visual.
+  assert.ok(item.prompt.endsWith(`Pearl white soundstage, chrome accents.\n\n${FACE_LOCK_TEXT}`));
   assert.doesNotMatch(item.prompt, /<<@sty/);
   assert.equal(item.estimate, 0.4);
   const estimate = calls('topview_estimate_task_credits').slice(estimatesBefore);

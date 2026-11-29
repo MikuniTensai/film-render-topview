@@ -8,7 +8,8 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, body, { file = null, signal } = {}) {
+// `keepalive`: permintaan tetap sampai ke server walau halaman sudah ditutup (simpan tertunda di store.js).
+async function request(method, path, body, { file = null, signal, keepalive = false } = {}) {
   let response;
   let headers;
   let payload;
@@ -21,7 +22,7 @@ async function request(method, path, body, { file = null, signal } = {}) {
     payload = JSON.stringify(body);
   }
   try {
-    response = await fetch(path, { method, headers, body: payload, signal });
+    response = await fetch(path, { method, headers, body: payload, signal, keepalive });
   } catch (err) {
     if (err.name === 'AbortError') throw new ApiError('Unggahan dibatalkan.', 0, 'ABORTED');
     throw new ApiError('Server storyboard tidak menjawab. Pastikan "npm start" masih berjalan.', 0, 'OFFLINE');
@@ -41,8 +42,8 @@ async function request(method, path, body, { file = null, signal } = {}) {
 export const api = {
   get: (path) => request('GET', path),
   post: (path, body = {}) => request('POST', path, body),
-  patch: (path, body) => request('PATCH', path, body),
-  put: (path, body) => request('PUT', path, body),
+  patch: (path, body, options) => request('PATCH', path, body, options),
+  put: (path, body, options) => request('PUT', path, body, options),
   delete: (path) => request('DELETE', path),
   upload: (path, file, signal) => request('POST', path, undefined, { file, signal }),
 };

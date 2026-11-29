@@ -1,27 +1,38 @@
 // NiteMovie versi Tauri: server Node Papan Storyboard berjalan sebagai proses anak,
 // jendela hanya menampilkan halaman lokalnya (keputusan Ay no. 23, menggantikan Electron).
+// Build release di Windows tanpa jendela konsol; build debug tetap menampilkan log di konsol.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const WINDOW: &str = "utama";
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(30);
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const SAVE_BEFORE_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 // Data Electron/npm start tempat Ay membuat proyek "Great To Grow"; disalin sekali, tidak dipindah.
+#[cfg(unix)]
 const LEGACY_DATA: &str = ".copilot/jalur/film-render-topview/integrasi/storyboard/data";
+// Di PC Windows Ay proyek itu ada di folder data clone repo (npm start).
+#[cfg(windows)]
+const LEGACY_DATA: &str = ".buzz/REPOS/film-render-topview/storyboard/data";
 
 struct Server(Mutex<Option<Child>>);
 
@@ -40,6 +51,14 @@ fn main() {
             }
         }))
         .manage(Server(Mutex::new(None)))
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if let Some(win) = window.get_webview_window(window.label()) {
+                    api.prevent_close();
+                    close_after_saving(win);
+                }
+            }
+        })
         .setup(|app| {
             let port = port();
             let origin = format!("http://localhost:{port}");
@@ -83,7 +102,7 @@ fn build_window(app: &AppHandle, origin: &str) -> tauri::Result<WebviewWindow> {
         // (login Topview, canvas) dibuka di browser bawaan; login tetap selesai karena
         // Topview kembali ke localhost:PORT/oauth/callback dan server memberi tahu jendela lewat /api/events.
         .on_navigation(move |url| {
-            if url.scheme() == "tauri" || url.origin() == nav_origin {
+            if is_bundled_page(url) || url.origin() == nav_origin {
                 return true;
             }
             open_external(url);
@@ -102,6 +121,44 @@ fn build_window(app: &AppHandle, origin: &str) -> tauri::Result<WebviewWindow> {
         .build()
 }
 
+// Halaman bawaan (frontendDist) disajikan di tauri://localhost di Linux, tetapi di Windows
+// WebView2 memakai http://tauri.localhost. Tanpa pengecualian ini halaman memuat ikut dibuka di browser.
+#[cfg(windows)]
+const BUNDLED_ORIGIN: &str = "http://tauri.localhost";
+#[cfg(unix)]
+const BUNDLED_ORIGIN: &str = "tauri://localhost";
+
+fn is_bundled_page(url: &Url) -> bool {
+    url.origin() == Url::parse(BUNDLED_ORIGIN).expect("origin bawaan valid").origin()
+}
+
+#[cfg(windows)]
+fn open_external(url: &Url) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
+    // ShellExecute langsung, bukan "cmd /c start": tanpa cmd.exe, & dan ^ di URL tidak ditafsirkan shell.
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open"), wide(url.as_str()));
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    // Nilai 32 ke bawah berarti gagal (dokumentasi ShellExecuteW).
+    if code <= 32 {
+        eprintln!("Membuka {url} di browser gagal (kode {code})");
+    }
+}
+
+#[cfg(unix)]
 fn open_external(url: &Url) {
     if !matches!(url.scheme(), "http" | "https") {
         return;
@@ -190,7 +247,7 @@ fn start_server(app: &AppHandle, port: u16) -> Result<(), (String, String)> {
                 "Port {port} sudah dipakai program lain, kemungkinan NiteMovie versi Electron atau Papan Storyboard \
                  yang dijalankan dengan \"npm start\" di terminal lain.\n\nAplikasi tidak pindah port, karena alamat \
                  kembali login Topview terdaftar ke port {port}. Tutup program itu, lalu buka NiteMovie lagi. \
-                 Untuk melihat siapa yang memakainya: ss -ltnp | grep {port}"
+                 Untuk melihat siapa yang memakainya: {PORT_CHECK}{port}"
             ),
         ));
     }
@@ -207,10 +264,17 @@ fn start_server(app: &AppHandle, port: u16) -> Result<(), (String, String)> {
     cmd.arg(app_dir.join("server/index.mjs"))
         .current_dir(&app_dir)
         .env("STORYBOARD_PORT", port.to_string())
-        .env("STORYBOARD_DATA_DIR", &data)
-        .stdin(Stdio::null());
+        .env("STORYBOARD_DATA_DIR", &data);
     clean_appimage_env(&mut cmd);
+    // Windows tidak punya SIGTERM: server berhenti rapi saat stdin ditutup (lihat stop_server).
+    #[cfg(windows)]
+    cmd.stdin(Stdio::piped())
+        .env("STORYBOARD_STOP_ON_STDIN_END", "1")
+        .creation_flags(CREATE_NO_WINDOW);
+    #[cfg(unix)]
+    cmd.stdin(Stdio::null());
     // Server ikut berhenti (SIGTERM, sempat menyimpan project.json) bila NiteMovie mati mendadak.
+    #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
@@ -223,12 +287,59 @@ fn start_server(app: &AppHandle, port: u16) -> Result<(), (String, String)> {
         (
             "Node.js tidak bisa dijalankan".to_string(),
             format!(
-                "NiteMovie butuh Node.js 20 atau lebih baru ({}): {err}\n\nPasang dengan: sudo pacman -S nodejs",
+                "NiteMovie butuh Node.js 20 atau lebih baru ({}): {err}{NODE_HINT}",
                 node.display()
             ),
         )
     })?;
+    #[cfg(windows)]
+    if let Err(err) = kill_with_parent(&child) {
+        // Server tetap jalan; yang hilang hanya pembersihan saat NiteMovie mati mendadak.
+        eprintln!("Job Object untuk server gagal: {err}");
+    }
     *app.state::<Server>().0.lock().unwrap() = Some(child);
+    Ok(())
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const PORT_CHECK: &str = "netstat -ano | findstr :";
+#[cfg(unix)]
+const PORT_CHECK: &str = "ss -ltnp | grep ";
+#[cfg(windows)]
+const NODE_HINT: &str = "";
+#[cfg(unix)]
+const NODE_HINT: &str = "\n\nPasang dengan: sudo pacman -S nodejs";
+
+/// Padanan PR_SET_PDEATHSIG: server (beserta proses Claude/Codex anaknya) masuk Job Object
+/// KILL_ON_JOB_CLOSE. Handle sengaja tidak pernah ditutup; Windows menutupnya saat NiteMovie
+/// keluar dengan cara apa pun, dan saat itu semua proses di job ikut dimatikan.
+#[cfg(windows)]
+fn kill_with_parent(child: &Child) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of_val(&info) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job, child.as_raw_handle()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
     Ok(())
 }
 
@@ -270,22 +381,42 @@ fn wait_for_server(app: &AppHandle, win: &WebviewWindow, port: u16, origin: &str
 
 fn show_error(win: &WebviewWindow, title: &str, message: &str) {
     eprintln!("{title}: {message}");
-    let mut url = Url::parse("tauri://localhost/index.html").expect("url halaman bawaan");
+    let mut url = Url::parse(&format!("{BUNDLED_ORIGIN}/index.html")).expect("url halaman bawaan");
     url.query_pairs_mut()
         .append_pair("judul", title)
         .append_pair("pesan", message);
     let _ = win.navigate(url);
 }
 
-/// SIGTERM lalu tunggu: server menutup koneksi dan menyelesaikan tulisan project.json.
+/// Halaman menunda simpan ketikan 500 ms (public/js/store.js). WebView2 Close tidak menjamin pagehide sempat
+/// mengirimnya, dan RunEvent::Exit langsung menghentikan server. Jadi sisa ketikan dikirim sinkron lewat
+/// saveBeforeClose dulu; jendela baru ditutup sesudah callback eval datang, saat server sudah menerima kirimannya.
+fn close_after_saving(win: WebviewWindow) {
+    let (saved, wait) = mpsc::channel();
+    let _ = win.eval_with_callback("window.saveBeforeClose?.()", move |_| {
+        let _ = saved.send(());
+    });
+    // Ditutup dari thread ini, bukan dari callback, supaya webview tidak ditutup di tengah event-nya sendiri.
+    thread::spawn(move || {
+        // Bila eval gagal atau tidak pernah dijawab, pengirimnya ikut dibuang dan penantian ini langsung selesai;
+        // batas waktu untuk halaman yang macet.
+        let _ = wait.recv_timeout(SAVE_BEFORE_CLOSE_TIMEOUT);
+        let _ = win.destroy();
+    });
+}
+
+/// SIGTERM (Windows: stdin ditutup) lalu tunggu: server menutup koneksi dan menyelesaikan tulisan project.json.
 fn stop_server(app: &AppHandle) {
     let Some(mut child) = app.state::<Server>().0.lock().unwrap().take() else {
         return;
     };
     if let Ok(None) = child.try_wait() {
+        #[cfg(unix)]
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
         }
+        #[cfg(windows)]
+        drop(child.stdin.take());
         let deadline = Instant::now() + SERVER_STOP_TIMEOUT;
         while let Ok(None) = child.try_wait() {
             if Instant::now() > deadline {
@@ -305,6 +436,17 @@ fn stop_server(app: &AppHandle) {
 // Node resmi yang ikut di paket (scripts/siapkan-tauri.mjs) dipakai dulu, supaya tidak
 // bergantung pada Node di PC. Bila tidak ada, PATH lalu lokasi umum (PATH systemd --user
 // hanya /usr/local/bin:/usr/bin; di PC Ay node ada di ~/.local/bin).
+#[cfg(windows)]
+fn node_bin(app_dir: &Path) -> PathBuf {
+    let path = env::var_os("PATH").unwrap_or_default();
+    std::iter::once(app_dir.join("node"))
+        .chain(env::split_paths(&path))
+        .map(|dir| dir.join("node.exe"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("node.exe"))
+}
+
+#[cfg(unix)]
 fn node_bin(app_dir: &Path) -> PathBuf {
     let path = env::var_os("PATH").unwrap_or_default();
     let fallbacks = home()
@@ -320,29 +462,40 @@ fn node_bin(app_dir: &Path) -> PathBuf {
 }
 
 fn home() -> io::Result<PathBuf> {
-    env::var_os("HOME")
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env::var_os(var)
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME tidak diset"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{var} tidak diset")))
 }
 
-/// STORYBOARD_DATA_DIR bila diset, selain itu $XDG_DATA_HOME/NiteMovie (~/.local/share/NiteMovie).
+/// STORYBOARD_DATA_DIR bila diset, selain itu $XDG_DATA_HOME/NiteMovie (~/.local/share/NiteMovie),
+/// atau %APPDATA%\NiteMovie di Windows.
 fn data_dir() -> io::Result<PathBuf> {
     if let Some(dir) = env::var_os("STORYBOARD_DATA_DIR").filter(|d| !d.is_empty()) {
         // Diubah jadi path absolut karena server berjalan dari folder aplikasi, bukan folder kerja ini.
         return Ok(env::current_dir()?.join(dir));
     }
     let home = home()?;
+    #[cfg(unix)]
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".local/share"));
+    #[cfg(windows)]
+    let base = env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join("AppData/Roaming"));
     let dir = base.join("NiteMovie");
     let legacy = home.join(LEGACY_DATA);
     if is_empty_dir(&dir)? && legacy.is_dir() {
         copy_once(&legacy, &dir)?;
     } else {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.recursive(true).create(&dir)?;
     }
     Ok(dir)
 }
@@ -367,7 +520,8 @@ fn copy_once(from: &Path, to: &Path) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     copy_tree(from, &tmp)?;
-    // Berisi token OAuth Topview: hanya pemilik yang boleh membaca.
+    // Berisi token OAuth Topview: hanya pemilik yang boleh membaca (%APPDATA% di Windows sudah per pengguna).
+    #[cfg(unix)]
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))?;
     fs::rename(&tmp, to)?; // folder tujuan kosong boleh ditimpa rename
     eprintln!("Data lama disalin dari {} ke {}", from.display(), to.display());
@@ -421,17 +575,27 @@ mod tests {
         assert!(to.join("projects/pr_000000000001/images").is_dir());
         assert!(from.join("projects/pr_000000000001/project.json").is_file());
         assert!(!root.join("baru/NiteMovie.menyalin").exists());
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o700);
         assert!(!is_empty_dir(&to).unwrap());
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
+    fn bundled_page_is_not_external() {
+        assert!(is_bundled_page(&Url::parse(&format!("{BUNDLED_ORIGIN}/index.html?judul=a")).unwrap()));
+        assert!(!is_bundled_page(&Url::parse("https://www.topview.ai/").unwrap()));
+        assert!(!is_bundled_page(&Url::parse("http://localhost:4317/").unwrap()));
+    }
+
+    #[test]
     fn node_bin_prefers_bundled_node() {
         let app_dir = scratch("node");
-        fs::create_dir_all(app_dir.join("node/bin")).unwrap();
-        fs::write(app_dir.join("node/bin/node"), "").unwrap();
-        assert_eq!(node_bin(&app_dir), app_dir.join("node/bin/node"));
+        // Tata letak dari scripts/siapkan-tauri.mjs.
+        let bundled = app_dir.join(if cfg!(windows) { "node/node.exe" } else { "node/bin/node" });
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        fs::write(&bundled, "").unwrap();
+        assert_eq!(node_bin(&app_dir), bundled);
         fs::remove_dir_all(&app_dir).unwrap();
     }
 
@@ -460,6 +624,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // pemisah PATH ":" dan AppImage hanya ada di Linux
     fn without_appdir_drops_only_bundle_paths() {
         let value = OsString::from("/tmp/.mount_x/usr/bin:/usr/local/bin:/usr/bin");
         assert_eq!(

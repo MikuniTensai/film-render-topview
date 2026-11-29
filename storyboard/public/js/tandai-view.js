@@ -1,16 +1,18 @@
 // Tandai bagian: buat ulang satu bagian gambar panel lewat Codex (TD5 dan tombol TD6). Mockup: mockup/2026-11-26-tandai/
 // index.html v1, SETUJU (keputusan Ay no. 43). API: docs/kontrak-tandai.md. Satu tanda per kirim; beberapa tanda
 // sekali kirim menyusul di TD8, jadi nomor tanda di layar selalu 1.
-import { html, useEffect, useRef, useState } from '/vendor/preact-htm.js';
+import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact-htm.js';
 import {
   assetImageUrl,
   cancelQueued,
   closeDialog,
   decideMark,
+  editSettings,
   findPanel,
   getMarkOptions,
   getState,
   imageUrl,
+  loadModels,
   markFileUrl,
   notify,
   openAsset,
@@ -26,9 +28,14 @@ import { Dialog, Elapsed, cssAspect, parametersLabel } from './ui.js';
 import { Icon } from './icons.js';
 import { RunBox } from './claude-view.js';
 import { ClaudeFill } from './busana-view.js';
-import { MarkFailure } from './komponen.js';
+import { MarkFailure, ModelPicker } from './komponen.js';
 import {
   MARK_LIMITS,
+  creditText,
+  isTopviewChoice,
+  markCostText,
+  markModels,
+  pickMarkModel,
   activeMarkJob,
   boxAfterKey,
   boxPlace,
@@ -58,8 +65,15 @@ import {
 
 const UNDO_MS = 8000;
 const PREVIEW_DELAY = 300;
-const NEW_MARK = { assetId: null, withOutfit: false, instruction: '', note: null };
+const NEW_MARK = { assetId: null, target: 'character', withOutfit: false, instruction: '', note: null };
+// Kelompok aset objek di layar Tandai, urut `objects` dari server (kontrak bagian 12.1).
+const OBJECT_GROUPS = [
+  ['prop', 'Prop'],
+  ['environment', 'Lokasi'],
+  ['custom', 'Lainnya'],
+];
 const STOPPED = 'Codex dihentikan. Tidak ada versi baru dan gambar panel tidak berubah. Tanda dan isinya masih ada.';
+const isTopviewJob = (job) => job?.engine === 'topview';
 const UNQUEUED = 'Antrean dibatalkan. Tidak ada versi baru dan gambar panel tidak berubah. Tanda dan isinya masih ada.';
 
 // Hapus tanda bisa diurungkan selama UNDO_MS. Pewaktu di tingkat modul supaya tetap berjalan saat mode ditutup.
@@ -218,7 +232,8 @@ export function TandaiNote({ panel }) {
   return html`<p class="message" role="status">${note.text}</p>`;
 }
 
-export function TandaiEntry({ panel }) {
+/** `extra`: tombol lain yang duduk di sebelah tombol Tandai (Hapus versi, dari scene-view.js). */
+export function TandaiEntry({ panel, extra = null }) {
   const { tandai } = useStore();
   const [busy, setBusy] = useState(false);
   const image = imageOf(panel, panel.activeImageId);
@@ -237,25 +252,32 @@ export function TandaiEntry({ panel }) {
   }
   if (job) {
     const queued = job.status === 'queued';
+    const viaTopview = isTopviewJob(job);
     const stop = async () => {
       setBusy(true);
       await stopMark(panel, queued);
       setBusy(false);
     };
+    let title = queued ? 'Tandai: antre, menunggu giliran Codex' : 'Tandai: bagian bertanda sedang dibuat Codex di PC ini';
+    if (viaTopview) title = queued ? 'Tandai: antre, menunggu giliran kirim ke Topview' : `Tandai: bagian bertanda sedang dibuat Topview (${job.modelName})`;
+    // Pesanan Topview yang sudah terkirim tidak bisa dihentikan; yang masih antre bisa.
+    const canStop = queued || !viaTopview;
     return html`
       <div class="tandai-entry">
         <div class="run">
           <p class="run-line">
-            <span class="run-title" role="status">
-              ${queued ? 'Tandai: antre, menunggu giliran Codex' : 'Tandai: bagian bertanda sedang dibuat Codex di PC ini'}
-            </span>
+            <span class="run-title" role="status">${title}</span>
             ${!queued && job.startedAt ? html`<span class="meta numeric">Berjalan <${Elapsed} since=${job.startedAt} /></span>` : null}
           </p>
           ${queued ? null : html`<div class="progress-line" aria-hidden="true"></div>`}
           <div class="button-row">
             <button type="button" class="button" data-fokus="tandai-masuk" onClick=${() => openTandai(panel)}>Lihat proses</button>
-            <button type="button" class="button" disabled=${busy} onClick=${stop}>${queued ? 'Batalkan antrean' : 'Hentikan Codex'}</button>
+            ${canStop
+              ? html`<button type="button" class="button" disabled=${busy} onClick=${stop}>${queued ? 'Batalkan antrean' : 'Hentikan Codex'}</button>`
+              : null}
+            ${extra}
           </div>
+          ${canStop ? null : html`<p class="meta">Pesanan sudah diterima Topview dan tidak bisa dihentikan dari aplikasi.</p>`}
         </div>
       </div>
     `;
@@ -264,8 +286,9 @@ export function TandaiEntry({ panel }) {
     return html`
       <div class="tandai-entry">
         <button type="button" class="button" disabled aria-describedby="tandai-masuk-ket">Tandai bagian</button>
+        ${extra}
         <p class="meta" id="tandai-masuk-ket">
-          Panel ini sedang membuat gambar. Tandai bisa dipakai lagi sesudah gambarnya jadi atau pembuatannya dihentikan.
+          Panel ini sedang membuat gambar. Tandai dan Hapus bisa dipakai lagi sesudah gambarnya jadi atau pembuatannya dihentikan.
         </p>
       </div>
     `;
@@ -300,10 +323,11 @@ export function TandaiEntry({ panel }) {
       <button type="button" class="button" data-fokus="tandai-masuk" onClick=${() => openTandai(panel)}>
         ${kept ? 'Lanjutkan menandai' : 'Tandai bagian'}
       </button>
+      ${extra}
       <p class="meta">
         ${kept
           ? '1 tanda belum dikirim.'
-          : 'Untuk wajah atau busana yang meleset: tandai bagiannya, Codex membuat ulang bagian itu saja, dan hasilnya jadi versi baru. Versi ini tidak berubah.'}
+          : 'Untuk wajah atau busana yang meleset: tandai bagiannya, Codex atau model gambar Topview membuat ulang bagian itu saja, dan hasilnya jadi versi baru. Versi ini tidak berubah.'}
       </p>
     </div>
   `;
@@ -371,12 +395,24 @@ function TandaiEdit({ scene, panel, draft }) {
   const blocked = data?.problems.length ? data.problems : null;
   const canEdit = Boolean(natural && range && range.max >= range.min && !blocked);
   const characters = data?.characters || [];
-  const chosen = mark ? characters.find((item) => item.assetId === mark.assetId) || null : null;
+  const objects = data?.objects || [];
+  const isObject = mark?.target === 'object';
+  const chosen = mark && !isObject ? characters.find((item) => item.assetId === mark.assetId) || null : null;
+  const chosenObject = isObject ? objects.find((item) => item.assetId === mark.assetId) || null : null;
+  const picked = chosen || chosenObject;
   const box = mark ? live || mark.box : null;
   const busyPanel = Boolean(panel.job && panel.job.status !== 'failed');
   const failed = failedMarkJob(panel);
   const nextVersion = panel.images.length + 1;
   const version = versionNumber(panel, image.id);
+
+  // Mesin tanda (kontrak bagian 13.1): pilihan terakhir tersimpan di pengaturan proyek. Selama daftar model belum
+  // terbaca, pilihan tersimpan dikirim apa adanya dan server yang menilai.
+  const store = useStore();
+  const { settings } = store.project;
+  const usable = markModels(store.models.list);
+  const topviewOn = isTopviewChoice(settings.markModel);
+  const model = topviewOn ? (store.models.status === 'ready' ? pickMarkModel(settings.markModel, usable) : settings.markModel) : null;
 
   // Tanda yang digambar dengan batas cadangan disesuaikan begitu batas dari server tiba.
   useEffect(() => {
@@ -386,7 +422,7 @@ function TandaiEdit({ scene, panel, draft }) {
   }, [canEdit, range?.min, range?.max, natural?.w, natural?.h]);
 
   // Pratinjau dihitung server tiap isian tanda berubah; ketikan dan geseran keyboard ditunggu sebentar.
-  const body = canEdit && mark?.assetId ? markBody(image.id, mark) : null;
+  const body = canEdit && mark?.assetId && (!topviewOn || model) ? markBody(image.id, mark, model) : null;
   const key = body ? `${JSON.stringify(body)} ${busyPanel} ${round}` : '';
   // Pratinjau untuk isian lama tidak pernah dipakai: tombol kirim baru hidup lagi sesudah server menghitung isian ini.
   const plan = planned?.key === key ? planned.plan : null;
@@ -433,7 +469,7 @@ function TandaiEdit({ scene, panel, draft }) {
     focusOn('tandai-kotak');
     say(
       `Tanda 1 ${mark ? 'digambar ulang' : 'dibuat'}, ${sizeText(placed.box.side)}, ${boxPlace(placed.box, natural)}.${
-        mark?.assetId ? '' : ' Pilih karakternya di daftar tanda.'
+        mark?.assetId ? '' : ' Pilih karakter atau asetnya di daftar tanda.'
       }`,
     );
   };
@@ -517,10 +553,20 @@ function TandaiEdit({ scene, panel, draft }) {
   const problems = [
     ...(options.status === 'error' ? [`Batas dan daftar karakter tidak bisa dibaca: ${options.error}`] : []),
     ...(canEdit ? draftProblems(mark) : []),
+    ...(topviewOn && !model ? ['Pilih model gambar Topview dulu, atau pilih Codex.'] : []),
     ...(plan?.problems || []),
     ...(planError ? [planError] : []),
   ];
   const ready = !blocked && !problems.length && Boolean(plan) && !loading && !sending;
+  // Topview berbayar: kirim selalu lewat dialog konfirmasi dengan perkiraan biaya dari server (kontrak 13.3).
+  const confirmSend = () =>
+    openDialog({
+      type: 'confirm',
+      title: 'Kirim tanda ke Topview?',
+      body: `${plan.modelName}, 1 bagian. ${markCostText(plan)} Potongan dan ${plan.marks[0].inputs.length - 1} acuan diunggah dulu ke canvas proyek tanpa kredit. Hasilnya masuk sebagai versi ${nextVersion}; gambar aktif tidak berubah. Pesanan yang sudah diterima Topview tidak bisa dihentikan.`,
+      confirmLabel: Number.isFinite(plan.estimate) ? `Kirim, perkiraan ${creditText(plan.estimate)}` : 'Kirim ke Topview',
+      onConfirm: send,
+    });
   const send = async () => {
     setSending(true);
     setSendError(null);
@@ -537,6 +583,7 @@ function TandaiEdit({ scene, panel, draft }) {
   };
 
   const missing = characters.filter((item) => !item.identity);
+  const missingObjects = objects.filter((item) => !item.reference);
   const scope = mark ? markScope(mark) : 'face';
   const card = mark
     ? html`
@@ -546,9 +593,9 @@ function TandaiEdit({ scene, panel, draft }) {
               <${MarkThumb} box=${box} natural=${natural} src=${src} />
               <span class="mark-title">
                 <span class="slate">Tanda 1</span>
-                ${chosen
-                  ? html`<span class="mark-name">${chosen.name} · ${scopeText(scope)}</span>`
-                  : html`<span class="mark-name is-open-need"><${Icon} name="warning" /><span>Belum pilih karakter</span></span>`}
+                ${picked
+                  ? html`<span class="mark-name">${picked.name} · ${scopeText(scope)}</span>`
+                  : html`<span class="mark-name is-open-need"><${Icon} name="warning" /><span>Belum pilih karakter atau aset</span></span>`}
               </span>
             </div>
             <button type="button" class="icon-button" aria-label="Hapus tanda 1" title="Hapus tanda 1" onClick=${removeMark}>
@@ -556,7 +603,7 @@ function TandaiEdit({ scene, panel, draft }) {
             </button>
           </div>
           <div class="mark-card-body">
-            ${failed && failed.fromImageId === image.id ? html`<${MarkFailure} job=${failed} inCard=${true} />` : null}
+            ${failed && failed.fromImageId === image.id ? html`<${MarkFailure} job=${failed} panelId=${panel.id} inCard=${true} />` : null}
             ${mark.note && range
               ? html`<p class="message" role="status">
                   ${mark.note.kind === 'kecil'
@@ -609,9 +656,9 @@ function TandaiEdit({ scene, panel, draft }) {
                               type="radio"
                               name="tandai-karakter"
                               value=${item.assetId}
-                              checked=${mark.assetId === item.assetId}
+                              checked=${!isObject && mark.assetId === item.assetId}
                               disabled=${!item.identity}
-                              onChange=${() => putMark(panel.id, { assetId: item.assetId, withOutfit: false })}
+                              onChange=${() => putMark(panel.id, { assetId: item.assetId, target: 'character', withOutfit: false })}
                             />
                             ${item.identity
                               ? html`<span class="char-face"><img src=${assetImageUrl(item.identity)} alt="" /></span>`
@@ -638,6 +685,76 @@ function TandaiEdit({ scene, panel, draft }) {
                 `,
               )}
             </fieldset>
+            <fieldset class="choice-group">
+              <legend class="field-label">Atau benda, lokasi, dan aset lain</legend>
+              ${options.status === 'loading' ? html`<p class="meta" role="status">Memuat daftar aset…</p>` : null}
+              ${options.status === 'ready' && !objects.length
+                ? html`
+                    <p class="meta">Proyek ini belum punya aset Prop, Lokasi, atau Lainnya.</p>
+                    <div class="char-reason">
+                      <a class="text-link" href=${projectHref('aset')} onClick=${() => openDialog({ type: 'asset-add', kind: 'prop' })}>Buat aset Prop</a>
+                    </div>
+                  `
+                : null}
+              ${OBJECT_GROUPS.map(([kind, label]) => {
+                const group = objects.filter((item) => item.kind === kind);
+                return group.length
+                  ? html`
+                      <div class="object-group" key=${kind}>
+                        <p class="meta object-group-title">${label}</p>
+                        <div class="char-grid">
+                          ${group.map(
+                            (item) => html`
+                              <label class="char-opt" key=${item.assetId}>
+                                <input
+                                  type="radio"
+                                  name="tandai-karakter"
+                                  value=${item.assetId}
+                                  checked=${isObject && mark.assetId === item.assetId}
+                                  disabled=${!item.reference}
+                                  onChange=${() => putMark(panel.id, { assetId: item.assetId, target: 'object', withOutfit: false })}
+                                />
+                                ${item.reference
+                                  ? html`<span class="char-face"><img src=${assetImageUrl(item.reference)} alt="" /></span>`
+                                  : html`<span class="char-face is-empty"><${Icon} name="file-text" /></span>`}
+                                <span class="char-name">${item.name}</span>
+                              </label>
+                            `,
+                          )}
+                        </div>
+                      </div>
+                    `
+                  : null;
+              })}
+              ${missingObjects.map(
+                (item) => html`
+                  <div class="char-reason" key=${item.assetId}>
+                    <p class="ref-state is-error">
+                      <${Icon} name="x-circle" />
+                      <span>${item.name} belum punya gambar utama, jadi belum bisa dipilih: tanpa gambar, Codex harus mengarang bentuknya.</span>
+                    </p>
+                    <a class="text-link" href=${projectHref('aset')} onClick=${() => openAsset(item.assetId)}>Buka aset ${item.name}</a>
+                  </div>
+                `,
+              )}
+            </fieldset>
+            ${chosenObject?.reference
+              ? html`
+                  <fieldset class="choice-group">
+                    <legend class="field-label">Acuan yang dikirim bersama potongan tanda</legend>
+                    <div class="acuan-list">
+                      <div class="acuan-row is-locked">
+                        <span class="acuan-lock"><${Icon} name="push-pin" /><span class="visually-hidden">Selalu dikirim:</span></span>
+                        <img src=${assetImageUrl(chosenObject.reference)} alt="" />
+                        <span class="acuan-text">
+                          <span>Gambar utama ${chosenObject.name}</span>
+                          <span class="meta">Isi tanda diganti mengikuti gambar ini dan deskripsi aset.</span>
+                        </span>
+                      </div>
+                    </div>
+                  </fieldset>
+                `
+              : null}
             ${chosen?.identity
               ? html`
                   <fieldset class="choice-group">
@@ -697,7 +814,9 @@ function TandaiEdit({ scene, panel, draft }) {
                 onInput=${(event) => putMark(panel.id, { instruction: event.target.value })}
               ></textarea>
               <span class="field-hint" id="tandai-instruksi-ket">
-                ${scope === 'region'
+                ${scope === 'object'
+                  ? 'Tanpa instruksi pun yang diganti hanya isi tanda, mengikuti gambar dan deskripsi aset. Orang dan bagian di luar tanda diminta tetap.'
+                  : scope === 'region'
                   ? 'Tanpa instruksi pun yang diganti hanya wajah dan busana di dalam tanda. Posisi badan dan latar diminta tetap.'
                   : 'Tanpa instruksi pun yang diganti hanya wajah di dalam tanda. Posisi kepala, busana, dan latar diminta tetap.'}
               </span>
@@ -705,12 +824,12 @@ function TandaiEdit({ scene, panel, draft }) {
                 what="instruksi"
                 context="tandai"
                 startJob=${startMarkTextJob}
-                disabled=${!chosen}
+                disabled=${!picked}
                 request=${() => ({ panelId: panel.id, imageId: image.id, assetId: mark.assetId, scope, draft: mark.instruction })}
                 onUse=${(text) => putMark(panel.id, { instruction: text.slice(0, limits.instructionMax) })}
                 savedBy="Pakai mengganti isi instruksi di atas."
               />
-              ${chosen ? null : html`<span class="field-hint">Pilih karakter dulu, supaya Claude tahu wajah siapa yang ditulis.</span>`}
+              ${picked ? null : html`<span class="field-hint">Pilih karakter atau aset dulu, supaya Claude tahu apa yang ditulis.</span>`}
             </div>
             <details class="prompt-details">
               <summary><${Icon} name="file-text" />Lihat prompt yang dikirim</summary>
@@ -721,7 +840,7 @@ function TandaiEdit({ scene, panel, draft }) {
                       ? 'Menyusun prompt yang dikirim…'
                       : plan
                         ? 'Prompt belum disusun: selesaikan dulu yang menahan kirim di bawah.'
-                        : 'Prompt disusun sesudah tanda punya karakter.'}
+                        : 'Prompt disusun sesudah tanda punya karakter atau aset.'}
                   </p>`}
             </details>
           </div>
@@ -767,8 +886,13 @@ function TandaiEdit({ scene, panel, draft }) {
                 </p>
               </div>
             `}
+      <${MarkEngine} settings=${settings} usable=${usable} model=${model} topviewOn=${topviewOn} />
       <ul class="tandai-facts">
-        <li>Tanda dikerjakan Codex di PC ini, satu tanda per kirim, dan bisa dihentikan di tengah jalan.</li>
+        <li>
+          ${topviewOn
+            ? 'Tanda dikirim ke Topview, satu tanda per kirim. Yang masih antre bisa dibatalkan; pesanan yang sudah diterima Topview tidak.'
+            : 'Tanda dikerjakan Codex di PC ini, satu tanda per kirim, dan bisa dihentikan di tengah jalan.'}
+        </li>
         <li>Hasilnya masuk sebagai versi ${nextVersion}. Versi ${version} tetap ada, dan di luar tanda gambarnya tidak berubah.</li>
       </ul>
       <div class="tandai-send-bar">
@@ -780,11 +904,16 @@ function TandaiEdit({ scene, panel, draft }) {
           data-fokus="tandai-kirim"
           disabled=${!ready}
           aria-describedby=${blocked || problems.length ? 'tandai-tahan' : null}
-          onClick=${send}
+          onClick=${plan?.engine === 'topview' ? confirmSend : send}
         >
           <${Icon} name="paper-plane-tilt" />${sending ? 'Mengirim…' : mark ? 'Buat ulang 1 bagian' : 'Buat ulang bagian bertanda'}
         </button>
-        <p class="meta">Memakai <strong>jatah Codex akunmu</strong>, bukan kredit Topview. Sekitar 1 sampai 2 menit per tanda.</p>
+        ${topviewOn
+          ? html`<p class="meta" aria-live="polite">
+              Memakai <strong>kredit Topview</strong>${plan?.modelName ? ` (${plan.modelName})` : ''}. ${plan ? markCostText(plan) : 'Perkiraan biaya tampil sesudah tanda punya karakter atau aset.'}
+              Konfirmasi diminta sebelum dikirim.
+            </p>`
+          : html`<p class="meta">Memakai <strong>jatah Codex akunmu</strong>, bukan kredit Topview. Sekitar 1 sampai 2 menit per tanda.</p>`}
       </div>
     </section>
   `;
@@ -844,19 +973,98 @@ function TandaiEdit({ scene, panel, draft }) {
   `;
 }
 
+/** Alasan model Topview belum bisa dipilih, atau null bila daftar model sudah siap dan berisi. */
+function topviewBlock({ topview: tv, models }, settings, usable) {
+  if (!tv.connected) return { text: 'Hubungkan Topview di Pengaturan untuk memakai model gambar Topview.', settingsLink: true };
+  if (!settings.canvasId) return { text: 'Pilih canvas Topview di Pengaturan dulu: daftar model dibaca per canvas.', settingsLink: true };
+  if (models.status === 'error') return { text: `Daftar model tidak bisa dibaca dari Topview: ${models.error}`, retry: true };
+  if (models.status !== 'ready') return { text: 'Memuat daftar model dari Topview…', loading: true };
+  if (!usable.length) return { text: 'Tidak ada model gambar di canvas ini yang bisa mengedit gambar dengan acuan.', retry: true };
+  return null;
+}
+
+/**
+ * Pilihan mesin tanda (kontrak bagian 13.1): Codex di PC ini atau model gambar Topview yang menerima acuan. Pilihan
+ * disimpan di pengaturan proyek (`markModel`), jadi tanda berikutnya memakai pilihan terakhir.
+ */
+function MarkEngine({ settings, usable, model, topviewOn }) {
+  const store = useStore();
+  const block = topviewBlock(store, settings, usable);
+  const list = store.models.list.filter((item) => usable.some((entry) => entry.model === item.model));
+  const pinned = useMemo(() => [settings.markModel], [store.models.list]); // beku, lihat ModelPicker
+  const noteOf = (item) => {
+    const max = usable.find((entry) => entry.model === item.model)?.referenceMax;
+    return [item.preferred ? 'default Topview' : '', Number.isFinite(max) ? `acuan paling banyak ${max}` : ''].filter(Boolean).join(', ');
+  };
+  return html`
+    <fieldset class="choice-group">
+      <legend class="field-label">Dibuat ulang oleh</legend>
+      <div class="engine-list">
+        <label class="engine">
+          <input type="radio" name="tandai-mesin" checked=${!topviewOn} onChange=${() => editSettings({ markModel: null })} />
+          <span class="engine-body"><strong>Codex di PC ini</strong><span class="meta">Jatah Codex akunmu, tanpa kredit Topview.</span></span>
+        </label>
+        <label class=${block && !topviewOn ? 'engine is-off' : 'engine'}>
+          <input
+            type="radio"
+            name="tandai-mesin"
+            checked=${topviewOn}
+            disabled=${Boolean(block) && !topviewOn}
+            aria-describedby=${block ? 'tandai-topview-ket' : null}
+            onChange=${() => editSettings({ markModel: pickMarkModel(settings.markModel, usable) })}
+          />
+          <span class="engine-body">
+            <strong>Model gambar Topview</strong>
+            <span class="meta">Kredit Topview. Potongan dan acuan diunggah ke canvas proyek.</span>
+          </span>
+        </label>
+      </div>
+      ${block
+        ? html`
+            <p class="field-hint" id="tandai-topview-ket" role=${block.loading ? 'status' : null}>${block.text}</p>
+            ${block.settingsLink ? html`<a class="link-target" href=${projectHref('pengaturan')}>Buka Pengaturan</a>` : null}
+            ${block.retry
+              ? html`<div class="button-row"><button type="button" class="button" onClick=${() => loadModels({ refresh: true })}>Muat ulang daftar model</button></div>`
+              : null}
+          `
+        : null}
+      ${topviewOn && !block
+        ? html`
+            <div class="field">
+              <label class="field-label" for="tandai-model">Model gambar Topview</label>
+              <${ModelPicker}
+                id="tandai-model"
+                label="Model gambar Topview"
+                value=${model}
+                onChange=${(value) => editSettings({ markModel: value })}
+                list=${list}
+                pinned=${pinned}
+                note=${noteOf}
+              />
+              <span class="field-hint">Hanya model yang bisa mengedit gambar dengan acuan. Batas acuan dari Topview.</span>
+            </div>
+          `
+        : null}
+    </fieldset>
+  `;
+}
+
 function TandaiRun({ scene, panel, job }) {
   const base = imageOf(panel, job.fromImageId);
   const src = base ? imageUrl(base) : null;
   const [natural, onLoad] = useNatural(src);
   const [busy, setBusy] = useState(false);
   const queued = job.status === 'queued';
+  const viaTopview = isTopviewJob(job);
+  const canStop = queued || !viaTopview;
   const [mark] = job.marks;
-  useFocusIfLost('tandai-hentikan');
+  useFocusIfLost('tandai-hentikan', 'tandai-tutup');
   const stop = async () => {
     setBusy(true);
     await stopMark(panel, queued);
     setBusy(false);
   };
+  const who = viaTopview ? 'Topview' : 'Codex';
 
   const side = html`
     <section class="island tandai-panel" aria-labelledby="tandai-daftar">
@@ -864,15 +1072,28 @@ function TandaiRun({ scene, panel, job }) {
       ${queued
         ? html`
             <div class="run">
-              <p class="run-line"><span class="run-title" role="status">Antre, menunggu giliran Codex</span></p>
-              <p class="meta">Satu proses Codex berjalan sekaligus untuk gambar panel, setelan, dan tanda di semua proyek, urut masuk.</p>
+              <p class="run-line"><span class="run-title" role="status">${viaTopview ? 'Antre, menunggu giliran kirim ke Topview' : 'Antre, menunggu giliran Codex'}</span></p>
+              <p class="meta">
+                ${viaTopview
+                  ? 'Antrean Topview dipakai bersama generate gambar panel, urut masuk. Belum ada kredit terpakai.'
+                  : 'Satu proses Codex berjalan sekaligus untuk gambar panel, setelan, dan tanda di semua proyek, urut masuk.'}
+              </p>
             </div>
           `
-        : html`
-            <${RunBox} title="Tanda 1 sedang dibuat Codex di PC ini" since=${job.startedAt}>
-              <p class="meta">Sekitar 1 sampai 2 menit per tanda. Yang terpakai jatah Codex akunmu, bukan kredit Topview.</p>
-            <//>
-          `}
+        : viaTopview
+          ? html`
+              <${RunBox} title=${`Tanda 1 sedang dibuat Topview (${job.modelName})`} since=${job.startedAt}>
+                <p class="meta">
+                  Potongan dan acuan diunggah ke canvas proyek, lalu pesanan dikirim. Kredit Topview terpotong saat pesanan diterima.
+                  ${job.costEstimate && Number.isFinite(job.costEstimate.credits) ? ` Perkiraan ${creditText(job.costEstimate.credits)}.` : ''}
+                </p>
+              <//>
+            `
+          : html`
+              <${RunBox} title="Tanda 1 sedang dibuat Codex di PC ini" since=${job.startedAt}>
+                <p class="meta">Sekitar 1 sampai 2 menit per tanda. Yang terpakai jatah Codex akunmu, bukan kredit Topview.</p>
+              <//>
+            `}
       <ol class="mark-list">
         <li class="mark-card">
           <div class="mark-toggle">
@@ -880,16 +1101,20 @@ function TandaiRun({ scene, panel, job }) {
             <span class="mark-title">
               <span class="slate">Tanda 1</span>
               <span class="mark-name">${mark.assetName} · ${scopeText(mark.scope)}</span>
-              <span class="mark-state">${queued ? 'Antre, menunggu giliran Codex' : 'Sedang dibuat Codex'}</span>
+              <span class="mark-state">${queued ? `Antre, menunggu giliran ${who}` : `Sedang dibuat ${who}`}</span>
             </span>
           </div>
         </li>
       </ol>
-      <div class="button-row">
-        <button type="button" class="button" data-fokus="tandai-hentikan" disabled=${busy} onClick=${stop}>
-          ${queued ? 'Batalkan antrean' : 'Hentikan Codex'}
-        </button>
-      </div>
+      ${canStop
+        ? html`
+            <div class="button-row">
+              <button type="button" class="button" data-fokus="tandai-hentikan" disabled=${busy} onClick=${stop}>
+                ${queued ? 'Batalkan antrean' : 'Hentikan Codex'}
+              </button>
+            </div>
+          `
+        : html`<p class="meta">Pesanan sudah diterima Topview dan tidak bisa dihentikan dari aplikasi.</p>`}
       <p class="meta">
         Layar ini boleh ditutup: pembuatan tetap berjalan dan hasilnya muncul di panel ${panel.title || 'ini'}.
       </p>
@@ -932,7 +1157,7 @@ function TandaiResult({ scene, panel, result }) {
   const number = versionNumber(panel, result.id);
   const fromNumber = from ? versionNumber(panel, from.id) : 0;
   const activeNumber = versionNumber(panel, panel.activeImageId);
-  const identity = mark.references.find((item) => item.role === 'identity') || null;
+  const identity = mark.references.find((item) => item.role === 'identity' || item.role === 'object') || null;
   const before = from && shown === 'sebelum';
 
   /** Keputusan dicatat dulu; `then` baru jalan bila server menerimanya. */
@@ -1015,7 +1240,7 @@ function TandaiResult({ scene, panel, result }) {
     <${Zones} heading="Hasil tandai" slate="Hasil tandai" title=${titleOf(scene, panel)} side=${side}>
       <p class="message">
         <strong>Versi ${number} jadi.</strong> ${result.mark.marks.length} bagian dibuat
-        ulang${from ? ` dari versi ${fromNumber}. Di luar tanda, gambarnya sama dengan versi ${fromNumber}.` : '. Versi asalnya sudah dihapus, jadi tidak ada bandingan sebelum.'}
+        ulang${mark.engine === 'topview' ? ` oleh Topview (${result.modelName})` : ' oleh Codex'}${from ? ` dari versi ${fromNumber}. Di luar tanda, gambarnya sama dengan versi ${fromNumber}.` : '. Versi asalnya sudah dihapus, jadi tidak ada bandingan sebelum.'}
       </p>
       <div class="mark-stage-wrap" style=${stageWidth(natural)}>
         <div class=${lines ? 'mark-stage' : 'mark-stage no-outline'}>
@@ -1065,17 +1290,18 @@ export function MarkCompareDialog({ panelId, imageId }) {
 
   const [mark] = result.mark.marks;
   const fromNumber = versionNumber(found.panel, result.mark.fromImageId);
-  const identity = mark.references.find((item) => item.role === 'identity') || null;
+  const identity = mark.references.find((item) => item.role === 'identity' || item.role === 'object') || null;
+  const who = mark.engine === 'topview' ? `Topview (${result.modelName})` : 'Codex';
   return html`
     <${Dialog} title=${`Tanda 1: ${mark.assetName}`} onClose=${closeDialog} wide=${true}>
       <div class="compare-big">
         <figure>
-          <img src=${markFileUrl(mark.cropFile)} alt="Potongan gambar yang dikirim ke Codex, diperbesar" />
+          <img src=${markFileUrl(mark.cropFile)} alt=${`Potongan gambar yang dikirim ke ${who}, diperbesar`} />
           <figcaption>Sebelum: ${fromNumber ? `versi ${fromNumber}` : 'versi asal'}</figcaption>
         </figure>
         <figure>
-          <img src=${markFileUrl(mark.resultFile)} alt="Hasil Codex untuk potongan itu, diperbesar" />
-          <figcaption>Sesudah: hasil Codex sebelum ditempel</figcaption>
+          <img src=${markFileUrl(mark.resultFile)} alt=${`Hasil ${who} untuk potongan itu, diperbesar`} />
+          <figcaption>Sesudah: hasil ${who} sebelum ditempel</figcaption>
         </figure>
         ${identity
           ? html`<figure class="is-acuan">
@@ -1085,7 +1311,7 @@ export function MarkCompareDialog({ panelId, imageId }) {
           : null}
       </div>
       <p class="meta">
-        Kemiripan wajah kamu yang menilai. Potongan memuat sedikit ruang di sekeliling tanda; yang ditempel ke gambar hanya
+        ${mark.scope === 'object' ? 'Kecocokan dengan acuan' : 'Kemiripan wajah'} kamu yang menilai. Potongan memuat sedikit ruang di sekeliling tanda; yang ditempel ke gambar hanya
         bagian di dalam tanda.
       </p>
     <//>

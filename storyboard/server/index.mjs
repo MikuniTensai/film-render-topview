@@ -181,8 +181,19 @@ async function handleProjectApi({ method, parts, body, url, ok }, projectId) {
       return ok({ project: store.moveScene(projectId, sceneId, Number(body.direction)) });
     }
     if (parts[2] === 'panels' && method === 'POST') {
-      const panel = store.addPanel(projectId, sceneId);
+      // `items`: adegan dari Claude yang dipilih Ay (kontrak-mention-wajah.md bagian 11).
+      // `parentId`: panel baru menjadi sub adegan panel itu (kontrak-sub-adegan.md bagian 2).
+      if (body && 'items' in body) {
+        const panels = store.addPanels(projectId, sceneId, body.items, body.parentId ?? null);
+        return ok({ project, panelIds: panels.map((panel) => panel.id) });
+      }
+      const panel = store.addPanel(projectId, sceneId, body?.parentId ?? null);
       return ok({ project, panelId: panel.id });
+    }
+    // Rencana Perintah ke Claude (kontrak-mention-wajah.md bagian 12): ubah, tambah, dan urutan sekaligus.
+    if (parts[2] === 'panel-plan' && parts.length === 3 && method === 'POST') {
+      const panels = store.applyPanelPlan(projectId, sceneId, body);
+      return ok({ project, panelIds: panels.map((panel) => panel.id) });
     }
   }
   if (parts[0] === 'panels' && parts[1]) {
@@ -192,7 +203,33 @@ async function handleProjectApi({ method, parts, body, url, ok }, projectId) {
       return ok({ ok: true, panel: store.updatePanel(projectId, panelId, body) });
     }
     if (parts.length === 2 && method === 'DELETE') return ok({ project: await store.deletePanel(projectId, panelId) });
-    if (parts[2] === 'images' && parts[3] && method === 'DELETE') {
+    // Lembar yang dibuat sebelum salinan otomatis (kontrak-aset.md 10.8): dipasang ke panel frame lain lewat tombol.
+    if (parts[2] === 'images' && parts[3] && parts[4] === 'sheet-copies' && method === 'POST') {
+      return ok({ panelIds: await store.copySheetImage(projectId, panelId, parts[3]) });
+    }
+    // Lembar induk dipotong ke sub adegannya; otomatis sesudah generate, tombol ini untuk ulang (kontrak-sub-adegan.md 4).
+    if (parts[2] === 'images' && parts[3] && parts[4] === 'crops' && parts.length === 5 && method === 'POST') {
+      return ok({ panelIds: await store.cropSheetImage(projectId, panelId, parts[3]) });
+    }
+    // Lembar induk disusun ulang dari gambar aktif sub adegannya, tanpa generate (kontrak-sub-adegan.md 10).
+    if (parts[2] === 'sub-sheets' && parts.length === 3 && method === 'POST') {
+      return ok(await store.composeSubSheet(projectId, panelId));
+    }
+    // Varian lembar storyboard (kontrak-sub-adegan.md bagian 13): pakai satu varian, atau buang varian lain sekelompoknya.
+    if (parts[2] === 'images' && parts[3] && parts[4] === 'use' && parts.length === 5 && method === 'POST') {
+      return ok(await store.useSheetVariant(projectId, panelId, parts[3]));
+    }
+    if (parts[2] === 'images' && parts[3] && parts[4] === 'other-variants' && parts.length === 5 && method === 'DELETE') {
+      return ok(await store.deleteOtherVariants(projectId, panelId, parts[3]));
+    }
+    // Pilih frame per sub (kontrak-sub-adegan.md 13.6): kotak frame untuk thumbnail, lalu satu frame jadi gambar aktif sub.
+    if (parts[2] === 'images' && parts[3] && parts[4] === 'frames' && parts.length === 5 && method === 'GET') {
+      return ok(await store.sheetFrameBoxes(projectId, panelId, parts[3]));
+    }
+    if (parts[2] === 'images' && parts[3] && parts[4] === 'frames' && parts[5] && parts.length === 6 && method === 'POST') {
+      return ok(await store.pickSheetFrame(projectId, panelId, parts[3], parts[5]));
+    }
+    if (parts[2] === 'images' && parts[3] && parts.length === 4 && method === 'DELETE') {
       await store.deleteImage(projectId, panelId, parts[3]);
       return ok();
     }
@@ -441,3 +478,9 @@ async function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+// Windows tidak punya SIGTERM untuk proses lain: NiteMovie (Tauri) meminta berhenti dengan menutup stdin.
+// Hanya aktif bila diminta, supaya `npm start` di terminal tidak berhenti saat stdin-nya selesai.
+if (process.env.STORYBOARD_STOP_ON_STDIN_END === '1') {
+  process.stdin.once('end', shutdown);
+  process.stdin.resume();
+}

@@ -53,7 +53,12 @@ globalThis.fetch = async (url, { method } = {}) => {
     project.scenes = project.scenes.filter((item) => item.id !== id);
     data = { project: structuredClone(project) };
   } else if (method === 'DELETE' && url.startsWith(`${root}/panels/`)) {
-    for (const item of project.scenes) item.panels = item.panels.filter((one) => one.id !== id);
+    // Seperti server: sub adegan ikut terhapus bersama induknya (kontrak-sub-adegan.md bagian 6).
+    for (const item of project.scenes) {
+      const gone = new Set([id]);
+      for (const one of item.panels) if (one.parentId && gone.has(one.parentId)) gone.add(one.id);
+      item.panels = item.panels.filter((one) => !gone.has(one.id));
+    }
     data = { project: structuredClone(project) };
   } else if (method === 'DELETE' && url.startsWith(`${root}/clips/`)) {
     for (const item of project.scenes) item.clips = item.clips.filter((one) => one.id !== id);
@@ -179,6 +184,36 @@ test('hapus panel dan urungkan: panel kembali ke urutannya; tanpa urungkan DELET
   assert.deepEqual(server.calls, [`DELETE ${root}/panels/a2`]);
   assert.deepEqual(panelIds('A'), ['a1', 'a3']);
   assert.equal(state().notice, null);
+});
+
+test('hapus induk: sub adegan bertingkat ikut hilang, satu Urungkan mengembalikan semuanya, satu DELETE terkirim', async (t) => {
+  const root = await open(t);
+  server.project.scenes.push(
+    scene('D', [panel('d1', 1), { ...panel('d1a', 1), parentId: 'd1' }, { ...panel('d1a1'), parentId: 'd1a' }, { ...panel('d1b'), parentId: 'd1' }, panel('d2')]),
+  );
+  await store.openProject(server.project.id);
+  server.calls.length = 0;
+  store.selectPanel('d1a1');
+
+  const dialog = await confirmDelete(view.askDeletePanel, store.findPanel('d1').panel);
+  assert.equal(dialog.title, 'Hapus panel "Panel d1" dan 3 sub adegannya?');
+  assert.equal(dialog.body, 'Panel, 3 sub adegannya, dan 2 gambarnya (dibuat dengan kredit) dikeluarkan dari proyek. Berkas gambar dipindah ke folder trash proyek.');
+  assert.equal(dialog.confirmLabel, 'Hapus panel dan sub adegannya');
+  assert.deepEqual(panelIds('D'), ['d2'], 'induk dan semua turunannya langsung hilang');
+  assert.deepEqual([state().selectedSceneId, state().selectedPanelId], ['D', 'd2']);
+
+  pressUndo();
+  assert.deepEqual(panelIds('D'), ['d1', 'd1a', 'd1a1', 'd1b', 'd2'], 'kembali utuh di urutan pohon');
+  assert.deepEqual([state().selectedSceneId, state().selectedPanelId], ['D', 'd1']);
+  t.mock.timers.tick(store.DELETE_UNDO_MS * 6);
+  await settle();
+  assert.deepEqual(server.calls, []);
+
+  await confirmDelete(view.askDeletePanel, store.findPanel('d1').panel);
+  t.mock.timers.tick(store.DELETE_UNDO_MS);
+  await settle();
+  assert.deepEqual(server.calls, [`DELETE ${root}/panels/d1`], 'sub tidak dikirim sendiri-sendiri');
+  assert.deepEqual(panelIds('D'), ['d2']);
 });
 
 test('dua hapus beruntun tidak saling menimpa: tiap hapus punya jeda sendiri', async (t) => {
@@ -321,7 +356,7 @@ test('tombol hapus di baris sendiri, terpisah dari Naikkan, Turunkan, dan Tambah
     { row: 'button-row delete-row', buttons: [['Hapus scene', 'button button-danger']] },
   ]);
   assert.deepEqual(buttonRows(view.PanelActions({ scene: a })), [
-    { row: 'button-row scene-actions', buttons: [['Tambah panel', 'button']] },
+    { row: 'button-row scene-actions', buttons: [['Tambah panel', 'button'], ['Tambah adegan dengan Claude', 'button']] },
   ]);
   assert.deepEqual(buttonRows(view.PanelDelete({ panel: a.panels[0] })), [
     { row: 'button-row scene-actions delete-row', buttons: [['Hapus panel', 'button button-danger']] },
@@ -472,10 +507,11 @@ test('dialog hapus klip, scene berklip, dan gambar menyebut kredit dan folder tr
   view.askDeleteScene(scene('Z', [panel('z1')], [clip('z'), clip('zz')]));
   assert.equal(body(), 'Scene, 1 panel, dan 2 klip videonya dihapus dari proyek.');
 
+  // Sejak tombol "Hapus versi ini" (28 Nov 2026) dialognya menyebut jenis dan nomor versi; rinciannya di hapus-versi.test.mjs.
   dialogs.askDeleteImage('a1', 'a1-0');
   assert.equal(
     body(),
-    'Gambar ini (dibuat dengan kredit) dikeluarkan dari proyek. Berkasnya dipindah ke folder trash proyek, jadi masih bisa diambil lagi secara manual.',
+    'Gambar panel ini (versi 1) dikeluarkan dari panel. Berkasnya dipindah ke folder trash proyek, jadi masih bisa diambil lagi secara manual.',
   );
   store.closeDialog();
 });

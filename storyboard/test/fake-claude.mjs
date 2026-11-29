@@ -7,8 +7,9 @@
 //   FAKE_CLAUDE_STATE   berkas penghitung panggilan (wajib bila FAKE_CLAUDE_MODES berisi lebih dari satu)
 //   FAKE_CLAUDE_DELAY_MS jeda mode slow (bawaan 300)
 //   FAKE_CLAUDE_OUTPUT  JSON yang dipakai sebagai structured_output, menggantikan isian buatan dari schema
-//   FAKE_CLAUDE_LOG     berkas tempat mencatat { argv, stdin, cwd, pid, start, end } per panggilan
+//   FAKE_CLAUDE_LOG     berkas tempat mencatat { argv, stdin, cwd, pid, start, end, configDir } per panggilan
 //   FAKE_CLAUDE_AUTH    "logged-out" membuat `auth status` menjawab loggedIn false
+//   FAKE_CLAUDE_LOGGED_OUT_DIR  `auth status` menjawab loggedIn false hanya bila CLAUDE_CONFIG_DIR sama dengan nilai ini
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,8 +25,9 @@ if (argv[0] === '--version') {
 }
 if (argv[0] === 'auth' && argv[1] === 'status') {
   const status = fixture('auth-status-logged-in.json');
-  if (env.FAKE_CLAUDE_AUTH === 'logged-out') {
-    // Bentuk asli saat belum login belum pernah terlihat (P0); ini asumsi.
+  if (env.FAKE_CLAUDE_AUTH === 'logged-out' || (env.CLAUDE_CONFIG_DIR && env.CLAUDE_CONFIG_DIR === env.FAKE_CLAUDE_LOGGED_OUT_DIR)) {
+    // Sama dengan profil asli yang belum login (claude 2.1.332, 27 Nov 2026): exit 1, stderr kosong, ditambah
+    // analyticsDisabled, loginExpiresAt, consoleProfileSignInOffered, dan dua path yang tidak dipakai aplikasi.
     process.stdout.write(JSON.stringify({ loggedIn: false, authMethod: 'none', apiProvider: 'firstParty' }));
     process.exit(1);
   }
@@ -68,7 +70,7 @@ for await (const chunk of process.stdin) stdin += chunk;
 const mode = nextMode();
 const record = () => {
   if (!env.FAKE_CLAUDE_LOG) return;
-  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ argv, stdin, cwd: process.cwd(), pid: process.pid, mode, start, end: Date.now(), hasApiKey: 'ANTHROPIC_API_KEY' in env }) + '\n');
+  fs.appendFileSync(env.FAKE_CLAUDE_LOG, JSON.stringify({ argv, stdin, cwd: process.cwd(), pid: process.pid, mode, start, end: Date.now(), hasApiKey: 'ANTHROPIC_API_KEY' in env, configDir: env.CLAUDE_CONFIG_DIR ?? null }) + '\n');
 };
 
 if (mode === 'stubborn') {

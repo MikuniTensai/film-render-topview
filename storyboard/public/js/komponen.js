@@ -22,6 +22,7 @@ import { filterGroups, groupModels, matchesText } from './model-groups.js';
 import { isMarkJob, markFailure } from './tandai.js';
 import { ArrangeNote, useSceneTimes } from './scene-lagu-view.js';
 import { timeText } from './scene-lagu.js';
+import { panelTree, visibleRows } from './pohon.js';
 
 /**
  * Pemilih model gambar atau video: kotak cari dengan daftar (pola ARIA combobox + listbox), bukan <select>,
@@ -197,6 +198,14 @@ export function LockedModel({ id, label, value, connected, hasCanvas, status, er
 export const isBusy = (panel) => Boolean(panel.job && panel.job.status !== 'failed');
 export const activeImage = (panel) => panel.images.find((image) => image.id === panel.activeImageId) || null;
 
+/** Sambungan keterangan gambar untuk lembar storyboard (kontrak-aset.md bagian 10), mis. " · lembar storyboard 6 frame". */
+export const sheetCaption = (image) =>
+  image.storyboard
+    ? ` · lembar storyboard ${image.storyboard.frames} frame${image.composedOf ? ', disusun dari gambar sub adegan' : ''}`
+    : image.cropOf
+      ? ` · potongan frame ${image.cropOf.frame} lembar induk${image.cropOf.approx ? ' (batas kira-kira)' : ''}`
+      : '';
+
 export function sceneSummary(scene) {
   const withImage = scene.panels.filter((panel) => panel.images.length).length;
   const busy = scene.panels.filter(isBusy).length;
@@ -228,6 +237,7 @@ export function SceneList() {
   const { project, route, selectedSceneId, selectedPanelId, selectedClipId } = useStore();
   const scenes = project.scenes;
   const times = useSceneTimes();
+  const [folded, setFolded] = useState({}); // id panel induk -> true bila sub adegannya dilipat
   const openScene = () => {
     if (!TREE_STAYS.includes(route.tab)) window.location.hash = projectHref('scene');
   };
@@ -279,9 +289,9 @@ export function SceneList() {
                     ${active
                       ? html`
                           <ul class="tree-kids" aria-label=${`Panel dan klip scene ${title}`}>
-                            ${scene.panels.map(
-                              (panel) => html`
-                                <li key=${panel.id}>
+                            ${visibleRows(panelTree(scene.panels), folded).map(
+                              ({ panel, depth, code, kids }) => html`
+                                <li key=${panel.id} class="tree-sub" style=${{ '--depth': depth - 1 }}>
                                   <button
                                     type="button"
                                     class="tree-panel"
@@ -292,8 +302,21 @@ export function SceneList() {
                                     }}
                                   >
                                     <${Icon} name="image" />
+                                    <span class="tree-num">${code}</span>
                                     <span class="tree-title">${panel.title || 'Tanpa judul'}</span>
                                   </button>
+                                  ${kids
+                                    ? html`<button
+                                        type="button"
+                                        class="icon-button tree-fold"
+                                        aria-expanded=${folded[panel.id] ? 'false' : 'true'}
+                                        aria-label=${`${folded[panel.id] ? 'Buka' : 'Lipat'} ${kids} sub adegan Panel ${code}`}
+                                        title=${`${folded[panel.id] ? 'Buka' : 'Lipat'} ${kids} sub adegan`}
+                                        onClick=${() => setFolded({ ...folded, [panel.id]: !folded[panel.id] })}
+                                      >
+                                        <${Icon} name=${folded[panel.id] ? 'caret-right' : 'caret-down'} />
+                                      </button>`
+                                    : null}
                                 </li>
                               `,
                             )}
@@ -372,6 +395,8 @@ export function ScenePicker({ scenes, selectedId }) {
 }
 
 function jobText(job) {
+  // Varian lembar (kontrak-sub-adegan.md bagian 13): job yang sama dikerjakan beberapa kali, jadi urutannya disebut.
+  if (job.variant) return `Varian ${job.variant.index} dari ${job.variant.total}. ${jobText({ ...job, variant: null })}`;
   if (job.engine === 'codex') return job.status === 'queued' ? 'Antre, menunggu giliran Codex.' : 'Sedang dibuat Codex di PC ini.';
   if (job.status === 'queued') return 'Antre, menunggu giliran dikirim.';
   if (job.status === 'submitting') return 'Mengirim ke Topview…';
@@ -439,13 +464,20 @@ export function Frame({ scene, panel, ratio, image = activeImage(panel), onOpen,
 }
 
 /** Job tandai yang gagal (kontrak-tandai.md bagian 5). `inCard`: di kartu tanda, tombol Buat ulang ada di bawahnya. */
-export function MarkFailure({ job, inCard = false }) {
+export function MarkFailure({ job, panelId, inCard = false }) {
   const failure = markFailure(job);
   return html`
     <div class="message message-error" role="alert">
       <p class="message-title">${failure.title}</p>
       <p>${job.error}</p>
       <p class="job-hint">${failure.hint}${inCard && failure.retry ? ' Tekan Buat ulang di bawah untuk mencoba lagi.' : ''}</p>
+      ${failure.resume
+        ? html`
+            <div class="button-row job-actions">
+              <button type="button" class="button" onClick=${() => attempt(() => resumeJob(panelId))}>Cek lagi tanpa kredit baru</button>
+            </div>
+          `
+        : null}
     </div>
   `;
 }
@@ -455,7 +487,7 @@ export function MarkFailure({ job, inCard = false }) {
 export function JobError({ panel }) {
   const job = panel.job;
   if (!job || job.status !== 'failed') return null;
-  if (isMarkJob(job)) return html`<${MarkFailure} job=${job} />`;
+  if (isMarkJob(job)) return html`<${MarkFailure} job=${job} panelId=${panel.id} />`;
   // Pesanan yang sudah diterima Topview bisa dilanjutkan tanpa membayar lagi.
   // Memesan gambar baru tetap lewat satu tombol Generate di samping, bukan dari sini.
   const resumable = job.nodeId && ['poll', 'download'].includes(job.stage);
@@ -499,7 +531,21 @@ export function Versions({ panel }) {
             aria-pressed=${item.id === panel.activeImageId ? 'true' : 'false'}
             onClick=${() => attempt(() => setActiveImage(panel.id, item.id))}
           >
-            <img src=${imageUrl(item)} alt=${`Versi ${itemIndex + 1}`} loading="lazy" />
+            <img
+              src=${imageUrl(item)}
+              alt=${`Versi ${itemIndex + 1}${
+                item.variantOf
+                  ? `, varian ${item.variantOf.index} dari ${item.variantOf.total} lembar storyboard`
+                  : item.storyboard
+                    ? ', lembar storyboard'
+                    : item.cropOf
+                      ? ', potongan lembar induk'
+                      : ''
+              }`}
+              loading="lazy"
+            />
+            ${item.storyboard ? html`<span class="version-tag" aria-hidden="true">${item.variantOf ? `Varian ${item.variantOf.index}` : 'Lembar'}</span>` : null}
+            ${item.cropOf ? html`<span class="version-tag" aria-hidden="true">Potongan</span>` : null}
           </button>
         `,
       )}

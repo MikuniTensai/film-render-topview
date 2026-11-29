@@ -5,38 +5,69 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CODEX_TIMEOUT_MS, assetsDir, imagesDir, marksDir, trashDir } from './config.mjs';
+import { CODEX_TIMEOUT_MS, assetsDir, imagesDir } from './config.mjs';
 import { log } from './bus.mjs';
-import { PngError, decodePng, encodePng } from './png.mjs';
-import { MarkImageError, boxProblem, cropForCodex, featherFor, pasteMark } from './mark-image.mjs';
+import { readMarkSource, storeMarkResult } from './mark-result.mjs';
 import {
   ConflictError,
   InputError,
   MAX_OUTFIT_IMAGES,
   OUTFIT_LIMITS,
+  VARIANT_KEPT,
   addOutfitImage,
   addPanelImage,
+  barsNote,
+  copySheetToFrames,
   findOutfit,
   findPanel,
   hasActiveJob,
   locateOutfit,
   locatePanel,
   newId,
+  nextVariant,
   setOutfitJob,
   setPanelImageNode,
   setPanelJob,
   sha256,
+  sheetActivates,
+  startVariants,
+  writePanelImage,
 } from './store.mjs';
-import { cardSize, composePrompt, findFreeSlot, outfitCountText, outfitFields, outfitIdsOf, panelOutfits, shareFaces } from './plan.mjs';
+import {
+  bodyText,
+  cardSize,
+  cinemaBand,
+  cinemaSentence,
+  composePrompt,
+  findFreeSlot,
+  outfitCountText,
+  outfitFields,
+  outfitIdsOf,
+  panelOutfits,
+  ratioValue,
+  shareFaces,
+  sheetFramesProblem,
+  sheetNotes,
+  sheetOf,
+} from './plan.mjs';
+import { encodePng } from './png.mjs';
+import { layoutGuide } from './sheet-compose.mjs';
 import * as topview from './topview.mjs';
 import { RESULT_NAME, codexError, errorText, getCodexStatus, runCodexImage } from './codex-runner.mjs';
 
 export const CODEX_MODEL = 'codex';
 export const CODEX_NAME = 'Codex';
-const ROLE = { character: 'character', environment: 'environment', prop: 'object', custom: 'reference' };
+const ROLE = { character: 'main character reference', environment: 'main environment reference', prop: 'main object reference', custom: 'main reference image' };
 // image_gen menerima paling banyak 5 gambar acuan per panggilan (uji nyata 25 Nov 2026,
 // uji-codex/2026-11-25-intro/hasil/CATATAN.md). Lampiran dibatasi di sini, tidak digabung jadi lembar kontak.
 export const CODEX_REFERENCE_MAX = 5;
+// Ukuran tetap image_gen (gpt-image). Lembar storyboard memilih grid dan kanvasnya bersama (sheetLayout di plan.mjs);
+// rasio panel biasa tetap dikirim apa adanya dan Codex memilih ukuran terdekat.
+export const CODEX_CANVASES = [
+  { ratio: '1:1', width: 1024, height: 1024 },
+  { ratio: '3:2', width: 1536, height: 1024 },
+  { ratio: '2:3', width: 1024, height: 1536 },
+];
 
 export const isCodexPanel = (projectId, panelId) => findPanel(projectId, panelId).panel.model === CODEX_MODEL;
 
@@ -87,8 +118,11 @@ function attachmentsFor(project, panel, outfits) {
     const token = `image${attachments.length + 1}`;
     mentions.set(asset.id, token);
     const wardrobe = label.outfitName ? `, wardrobe "${label.outfitName}"` : '';
-    attachments.push({ file: main.file, text: `<<@${token}>>: main ${ROLE[asset.kind]} reference "${asset.name}"${wardrobe}.` });
-    for (const face of kept) attachments.push({ file: face.file, text: `Face close-up of "${asset.name}".` });
+    // Tiap lampiran diberi nama dan peran (laporan Ay 27 Nov 2026): nama polos di prompt harus terikat ke gambarnya.
+    attachments.push({ file: main.file, text: `<<@${token}>> is ${asset.name}: ${ROLE[asset.kind]}${wardrobe}.` });
+    for (const face of kept) {
+      attachments.push({ file: face.file, text: `<<@image${attachments.length + 1}>> is a face close-up of ${asset.name}, the same person as <<@${token}>>.` });
+    }
     faces.set(asset.id, kept.length);
     // Bentuk sama dengan acuan Topview supaya daftar aset di dialog Generate bisa dipakai ulang.
     references.push({ ...label, faceNodeIds: kept.map((face) => face.id) });
@@ -102,17 +136,46 @@ function orientation(ratio) {
   return w > h ? 'landscape' : 'portrait';
 }
 
-// Kepala dan penutup daftar lampiran per jenis job. Teks panel sama dengan sebelum v8 (tolok ukur 1).
+const KEY_RULE = 'Each line above names who or what the attachment shows, and a plain name in the prompt means that same person. Pass the image prompt below to image_gen in full, including the reference list at its top.';
+
+/**
+ * Daftar acuan di awal prompt gambar panel dan lembar Codex. Prompt gambar diberikan ke image_gen, sedangkan daftar
+ * lampiran di instruksi hanya dibaca Codex; tanpa daftar ini nama polos di prompt (sebutan kedua, kalimat
+ * "Identity reference <nama>") tidak terikat ke gambar mana pun.
+ */
+export function referenceKey(attachments) {
+  if (!attachments.length) return '';
+  return [
+    'Reference images, in attachment order:',
+    ...attachments.map((item, index) => `${index + 1}. ${item.text}`),
+    'Wherever this prompt names a referenced person or object, draw exactly the one in its reference images. A face close-up decides that person\'s face.',
+  ].join('\n');
+}
+
+/**
+ * Baris pola tata letak lembar di daftar lampiran (salinan di public/js/aset.js). Laporan Ay 29 Nov 2026: lembar 6
+ * frame di kanvas 1:1 keluar dengan frame 3:2 karena Codex mengisi sel penuh; kalimat prompt saja tidak cukup.
+ */
+export const guideText = (number) =>
+  `<<@image${number}>> is the layout guide for this sheet, not a picture to draw: each grey box marks where one frame goes, numbered left to right and top to bottom. Draw every frame exactly inside its box, at the box's shape and size, and keep everything outside the boxes plain white. Do not copy the guide's grey fill or outlines.`;
+
+// Kepala dan penutup daftar lampiran per jenis job. Teks panel berubah 27 Nov 2026 (daftar acuan bernama), lihat
+// kontrak-aset.md 10.7; tolok ukur 1 v7 tetap berlaku untuk rencana Topview.
 const PURPOSE = {
   panel: {
     head: 'Create exactly one image with the image_gen tool for one storyboard panel of a music video.',
-    keep: 'A token like <<@image1>> in the prompt means attachment 1. Keep the face, hair, body and outfit of each referenced person consistent with the attachments.',
+    keep: `A token like <<@image1>> in the prompt means attachment 1. Keep the face, hair, body and outfit of each referenced person consistent with the attachments. ${KEY_RULE}`,
   },
   outfit: {
     head: 'Create exactly one image with the image_gen tool: a full-body character turnaround sheet that fixes one wardrobe for a music video character.',
     keep: 'Keep the face, hair and body of the person from the identity and face references. Take clothing only from the wardrobe references.',
   },
   // Tandai (docs/kontrak-tandai.md bagian 4.2): lampiran pertama potongan yang diedit, sisanya acuan.
+  // Lembar storyboard (kontrak-aset.md bagian 10): grid frame bernomor di satu gambar, prompt grid sama dengan Topview.
+  sheet: {
+    head: 'Create exactly one image with the image_gen tool: one storyboard sheet of a music video, a grid of numbered frames exactly as the image prompt describes.',
+    keep: `A token like <<@image1>> in the prompt means attachment 1. Keep the face, hair, body and outfit of each referenced person consistent with the attachments in every frame. ${KEY_RULE}`,
+  },
   mark: {
     head: 'Edit exactly one image with the image_gen tool: redo one marked part of a music video still.',
     keep: 'Attachment 1 is the image to edit. Every other attachment is a reference only: do not copy its pose, framing, background, or lighting.',
@@ -153,27 +216,53 @@ export const statusProblem = (status) => {
 
 /** Rencana satu panel Codex, bentuknya mengikuti rencana Topview untuk dialog Generate. Tidak menjalankan Codex. */
 export function planCodexPanel(projectId, panelId, status) {
-  const { project, scene, panel } = findPanel(projectId, panelId);
+  const { project, scene, panel: own } = findPanel(projectId, panelId);
+  // Dengan centang lembar storyboard, prompt dan aset dari panel semu yang sama dengan jalur Topview; hanya grid dan
+  // kanvasnya dipilih untuk ukuran image_gen (kontrak-aset.md 10.6).
+  const frameRatio = own.aspectRatio || project.settings.aspectRatio;
+  // Bar sinema (kontrak-bar-sinema.md): persen dihitung dari rasio frame. Ukuran hasil image_gen untuk panel tunggal
+  // tidak pasti (16:9 atau 3:2); hasil 3:2 dipotong ke pita lalu diberi bar saat disimpan (letterbox.mjs).
+  const band = cinemaBand(project.settings, frameRatio);
+  const sheet = sheetOf(scene, own, { frameRatio, canvases: CODEX_CANVASES, cinema: cinemaSentence(band, true) });
+  const panel = sheet ? sheet.panel : own;
   const outfits = panelOutfits(project, panel);
+  // Pola tata letak lembar (kontrak-aset.md 10.10) dilampirkan terakhir, seukuran kanvas lembar, hanya di tempat yang
+  // tidak terpakai acuan aset (putusan Ay 29 Nov 2026: wajah lebih penting). Rasio frame yang tidak terbaca tidak punya
+  // bentuk kotak, jadi tanpa pola.
+  const canvas = sheet && ratioValue(frameRatio) ? CODEX_CANVASES.find((item) => item.ratio === sheet.ratio) : null;
   const { attachments, mentions, faces, references, textOnly, droppedFaces, blocked } = attachmentsFor(project, panel, outfits);
-  const prompt = composePrompt(project, scene, panel, mentions, faces, outfits);
-  const aspectRatio = panel.aspectRatio || project.settings.aspectRatio;
+  const guided = Boolean(canvas) && attachments.length < CODEX_REFERENCE_MAX;
+  if (guided) {
+    const { width, height } = canvas;
+    attachments.push({ layout: { width, height, ...sheet.grid, frames: sheet.info.frames, frameRatio }, text: guideText(attachments.length + 1) });
+  }
+  const prompt = [referenceKey(attachments), composePrompt(project, scene, panel, mentions, faces, outfits, sheet ? '' : cinemaSentence(band))].filter(Boolean).join('\n\n');
+  const aspectRatio = sheet ? sheet.ratio : frameRatio;
   const problems = [...blocked];
-  const notes = [];
+  // Detail wajah yang tidak muat tidak dicatat di sini: dialog Generate menghitungnya dari `droppedFaces` (aset.js).
+  const notes = sheet ? sheetNotes(sheet.info) : [];
+  if (guided) notes.push(`Pola grid ${frameRatio} ikut sebagai lampiran ${attachments.length} dari ${CODEX_REFERENCE_MAX}, di tempat yang tidak terpakai acuan aset.`);
+  else if (canvas && references.length <= CODEX_REFERENCE_MAX) {
+    notes.push(`Pola grid ${frameRatio} tidak ikut karena ${CODEX_REFERENCE_MAX} lampiran terpakai untuk acuan aset; potongan tetap diambil ${frameRatio} dari tengah sel.`);
+  }
   const statusText = statusProblem(status);
   if (statusText) problems.push(statusText);
   if (references.length > CODEX_REFERENCE_MAX) {
-    problems.push(`Panel ini punya ${references.length} aset bergambar${outfitCountText(references)}, Codex (image_gen) menerima paling banyak ${CODEX_REFERENCE_MAX} gambar acuan. Kurangi aset yang di-@ atau dipilih di panel ini.`);
-  } else if (droppedFaces) {
-    notes.push(`${droppedFaces} detail wajah tidak ikut dikirim ke Codex karena batas ${CODEX_REFERENCE_MAX} gambar acuan image_gen.`);
+    problems.push(
+      sheet
+        ? `Lembar storyboard ini punya ${references.length} aset bergambar${outfitCountText(references)} dari panel-panel scene, Codex (image_gen) menerima paling banyak ${CODEX_REFERENCE_MAX} gambar acuan. Kurangi aset yang di-@ atau dipilih di panel scene ini.`
+        : `Panel ini punya ${references.length} aset bergambar${outfitCountText(references)}, Codex (image_gen) menerima paling banyak ${CODEX_REFERENCE_MAX} gambar acuan. Kurangi aset yang di-@ atau dipilih di panel ini.`,
+    );
   }
-  if (!panel.prompt.trim()) problems.push('Prompt panel masih kosong.');
-  if (hasActiveJob(panel)) problems.push('Panel ini masih membuat gambar.');
+  const framesProblem = sheet && sheetFramesProblem(sheet.info);
+  if (framesProblem) problems.push(framesProblem);
+  if (!sheet && !own.prompt.trim()) problems.push('Prompt panel masih kosong.');
+  if (hasActiveJob(own)) problems.push('Panel ini masih membuat gambar.');
   return {
     panelId,
     engine: 'codex',
     sceneTitle: scene.title,
-    panelTitle: panel.title,
+    panelTitle: own.title,
     assets: panel.assetIds.map((id) => project.assets.find((asset) => asset.id === id)).filter(Boolean).map(({ id, kind, name }) => ({ id, kind, name })),
     modelSource: 'panel',
     model: CODEX_MODEL,
@@ -189,11 +278,13 @@ export function planCodexPanel(projectId, panelId, status) {
     droppedFaces,
     referenceMax: CODEX_REFERENCE_MAX,
     composedPrompt: prompt,
-    prompt: codexInstruction({ prompt, attachments, aspectRatio, target: `<folder sementara job>/${RESULT_NAME}` }),
+    prompt: codexInstruction({ prompt, attachments, aspectRatio, target: `<folder sementara job>/${RESULT_NAME}`, purpose: sheet ? 'sheet' : 'panel' }),
     estimate: null,
     costEstimate: null,
     notes,
     problems,
+    ...(sheet ? { storyboard: sheet.info } : {}),
+    ...(band ? { cinema: { ratio: band.ratio, percent: band.percent } } : {}),
   };
 }
 
@@ -211,10 +302,15 @@ let running = null; // { id, controller, done }
 const isOutfitId = (id) => id.startsWith('os_');
 const setJob = (id, job) => (isOutfitId(id) ? setOutfitJob(id, job) : setPanelJob(id, job));
 
-export function enqueueCodex(plans, projectId) {
+/**
+ * `variants` lebih dari 1 (hanya untuk satu lembar, dicek generate.mjs): N job satu per satu; varian 2 dan seterusnya
+ * mendapat arahan variasi di prompt-nya (variantPrompt, dipasang nextVariant).
+ */
+export function enqueueCodex(plans, projectId, variants = 1) {
   for (const plan of plans) {
-    const { project, panel } = findPanel(projectId, plan.panelId);
-    setPanelJob(plan.panelId, {
+    const { project, scene, panel } = findPanel(projectId, plan.panelId);
+    const { skipped, ...storyboard } = plan.storyboard || {};
+    const job = {
       engine: 'codex',
       status: 'queued',
       queuedAt: new Date().toISOString(),
@@ -225,11 +321,16 @@ export function enqueueCodex(plans, projectId) {
       prompt: plan.composedPrompt,
       attachments: plan.inputs,
       assetIds: plan.assets.map((asset) => asset.id),
-      outfitIds: outfitIdsOf(project, panel),
-    });
+      outfitIds: outfitIdsOf(project, sheetOf(scene, panel)?.panel ?? panel),
+      ...(plan.storyboard ? { storyboard } : {}),
+    };
+    // Varian: hanya yang pertama masuk antrean sekarang; yang berikutnya menyusul begitu yang ini selesai (runJob).
+    if (variants > 1) startVariants(plan.panelId, job, variants);
+    else setPanelJob(plan.panelId, job);
     queue.push(plan.panelId);
   }
-  log('info', `${plans.length} panel masuk antrean Codex. Memakai jatah Codex di PC ini, bukan kredit Topview.`, { projectId });
+  const what = variants > 1 ? `Lembar storyboard masuk antrean Codex dengan ${variants} varian, dikerjakan satu per satu` : `${plans.length} panel masuk antrean Codex`;
+  log('info', `${what}. Memakai jatah Codex di PC ini, bukan kredit Topview.`, { projectId });
   pump();
 }
 
@@ -276,6 +377,8 @@ function panelLabel(scene, panel) {
   return `${scene.title} / ${panel.title}`;
 }
 
+const VARIANT_SKIP_CODES = ['timeout', 'no-image', 'failed'];
+
 /** `stage`: "codex" untuk galat Codex, "mark" untuk galat potong dan tempel Tandai (kontrak-tandai.md bagian 5). */
 function failCodex(panelId, job, error, stage = 'codex') {
   let found;
@@ -292,13 +395,20 @@ function failCodex(panelId, job, error, stage = 'codex') {
     return;
   }
   const message = errorText(error);
-  setPanelJob(panelId, { ...current, status: 'failed', stage, error: message, errorCode: error.code });
-  log('error', `${panelLabel(found.scene, found.panel)}: ${isMark ? 'tandai gagal' : 'gagal'} (${stage}). ${message}`, { projectId: found.project.id, detail: { errorCode: error.code } });
+  // Varian yang gagal sendiri (batas waktu, tanpa gambar, galat proses) dicatat di kelompoknya lalu varian berikutnya
+  // jalan. Galat yang berlaku untuk semua varian (Codex belum terpasang, belum login, kena batas pemakaian)
+  // menghentikan kelompok dengan job gagal seperti biasa.
+  const skips = current.variant && VARIANT_SKIP_CODES.includes(error.code);
+  if (skips && nextVariant(panelId, current, message)) queue.push(panelId);
+  else if (!skips) setPanelJob(panelId, { ...current, status: 'failed', stage, error: message, errorCode: error.code });
+  const what = current.variant ? `varian ${current.variant.index} dari ${current.variant.total} gagal` : isMark ? 'tandai gagal' : 'gagal';
+  log('error', `${panelLabel(found.scene, found.panel)}: ${what} (${stage}). ${message}`, { projectId: found.project.id, detail: { errorCode: error.code } });
 }
 
 /**
  * Status login, cek berkas acuan, lalu satu `codex exec` di folder sementara baru. Dipakai job panel, setelan, dan
- * tandai. `edit` ({ bytes, text }): gambar yang diedit, ditulis ke folder job dan dilampirkan pertama.
+ * tandai. `edit` ({ bytes, text }): gambar yang diedit, ditulis ke folder masukan dan dilampirkan pertama. Lampiran
+ * ber-`layout` (pola tata letak lembar) digambar ke folder masukan yang sama saat itu juga, tidak disimpan di proyek.
  * Hasil berbentuk runCodexImage; galat sebelum exec juga `{ ok: false, error }`.
  */
 async function execCodex(projectId, job, signal, { purpose, label, dialog, edit = null }) {
@@ -307,18 +417,24 @@ async function execCodex(projectId, job, signal, { purpose, label, dialog, edit 
     const code = status.state === 'not-installed' ? 'not-installed' : status.state === 'not-logged-in' ? 'not-logged-in' : 'failed';
     return { ok: false, error: codexError(code, status.detail) };
   }
-  const files = job.attachments.map((item) => path.join(assetsDir(projectId), item.file));
-  const missing = files.find((file) => !fs.existsSync(file));
+  const assets = job.attachments.filter((item) => !item.layout).map((item) => path.join(assetsDir(projectId), item.file));
+  const missing = assets.find((file) => !fs.existsSync(file));
   if (missing) return { ok: false, error: codexError('failed', `Gambar acuan ${path.basename(missing)} sudah tidak ada. Buka dialog ${dialog} lagi.`) };
 
   // Folder kosong baru per job: Codex hanya boleh menulis di sini, bukan di folder data proyek.
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-'));
-  // Gambar yang diedit di folder tersendiri, bukan di folder job: pencari hasil mengambil gambar terbaru di folder
-  // job, jadi masukan di sana akan terbaca sebagai hasil saat Codex selesai tanpa gambar. Juga bukan di folder
-  // proyek, supaya job yang batal tidak meninggalkan berkas.
-  const editDir = edit ? fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-masuk-')) : null;
+  // Gambar yang diedit dan pola tata letak di folder tersendiri, bukan di folder job: pencari hasil mengambil gambar
+  // terbaru di folder job, jadi masukan di sana akan terbaca sebagai hasil saat Codex selesai tanpa gambar. Juga bukan
+  // di folder proyek, supaya job yang batal tidak meninggalkan berkas.
+  const editDir = edit || job.attachments.some((item) => item.layout) ? fs.mkdtempSync(path.join(os.tmpdir(), 'storyboard-codex-masuk-')) : null;
   let result;
   try {
+    const files = job.attachments.map((item) => (item.layout ? path.join(editDir, GUIDE_NAME) : path.join(assetsDir(projectId), item.file)));
+    const layout = job.attachments.find((item) => item.layout)?.layout;
+    if (layout) {
+      const { width, height, columns, rows, frameRatio, frames } = layout;
+      fs.writeFileSync(path.join(editDir, GUIDE_NAME), encodePng(layoutGuide({ width, height }, { columns, rows }, frameRatio, frames).image));
+    }
     const attachments = edit ? [{ text: edit.text }, ...job.attachments] : job.attachments;
     if (edit) {
       fs.writeFileSync(path.join(editDir, EDIT_NAME), edit.bytes);
@@ -331,11 +447,20 @@ async function execCodex(projectId, job, signal, { purpose, label, dialog, edit 
     await fsp.rm(jobDir, { recursive: true, force: true });
     if (editDir) await fsp.rm(editDir, { recursive: true, force: true });
   }
-  log(result.ok ? 'info' : 'warn', `Codex (${label}): ${result.ok ? `selesai, hasil dari ${result.source}` : result.error.message}`, {
+  log(result.ok && !result.timedOut ? 'info' : 'warn', `Codex (${label}): ${codexSummary(result)}`, {
     projectId,
-    detail: { codex: { ms: result.ms, threadId: result.threadId, outcome: result.ok ? 'done' : result.error.code } },
+    detail: { codex: { ms: result.ms, threadId: result.threadId, outcome: result.ok ? 'done' : result.error.code, ...(result.timedOut ? { timedOut: true } : {}) } },
   });
   return result;
+}
+
+/** Isi baris log satu `codex exec`. Hasil yang diselamatkan sesudah batas waktu disebut apa adanya, bukan "selesai". */
+export function codexSummary(result) {
+  if (!result.ok) return result.error.message;
+  if (result.timedOut) {
+    return `gambar sudah jadi, tetapi Codex tidak menutup sesinya sampai batas waktu, jadi prosesnya dihentikan. Gambar itu dipakai, hasil dari ${result.source}`;
+  }
+  return `selesai, hasil dari ${result.source}`;
 }
 
 async function runJob(panelId, signal) {
@@ -350,7 +475,11 @@ async function runJob(panelId, signal) {
   const job = { ...found.panel.job, status: 'running', startedAt: new Date().toISOString() };
   setPanelJob(panelId, job);
   const projectId = found.project.id;
-  const result = await execCodex(projectId, job, signal, { purpose: 'panel', label: 'gambar panel', dialog: 'Generate' });
+  const result = await execCodex(projectId, job, signal, {
+    purpose: job.storyboard ? 'sheet' : 'panel',
+    label: job.storyboard ? 'lembar storyboard' : 'gambar panel',
+    dialog: 'Generate',
+  });
   if (!result.ok) return failCodex(panelId, job, result.error);
 
   let current;
@@ -360,13 +489,19 @@ async function runJob(panelId, signal) {
     return; // panel dihapus selagi Codex bekerja
   }
   const imageId = newId('img');
-  const file = `${imageId}.${result.extension}`;
-  await fsp.mkdir(imagesDir(projectId), { recursive: true });
-  await fsp.writeFile(path.join(imagesDir(projectId), file), result.bytes);
+  // Lembar disimpan apa adanya (potongannya yang mendapat bar sinema); gambar panel tunggal mengikuti setelan proyek.
+  const saved = await writePanelImage(projectId, {
+    id: imageId,
+    extension: result.extension,
+    bytes: result.bytes,
+    frameRatio: job.storyboard ? null : job.parameters.aspectRatio,
+    label: panelLabel(current.scene, current.panel),
+  });
+  const { file } = saved;
+  // Aturan gambar aktif lembar sama dengan jalur Topview (sheetActivates di store.mjs).
   addPanelImage(panelId, {
     id: imageId,
-    file,
-    bytes: result.bytes.length,
+    ...saved,
     model: CODEX_MODEL,
     modelName: CODEX_NAME,
     taskType: job.taskType,
@@ -381,8 +516,20 @@ async function runJob(panelId, signal) {
     createdAt: new Date().toISOString(),
     // Tanpa kredit Topview: log kredit Topview tidak dipanggil (biaya.js membaca `quota`).
     cost: { quota: 'codex', estimate: null, actual: null },
-  });
-  log('info', `${panelLabel(current.scene, current.panel)}: gambar Codex tersimpan (${file}). Memakai jatah Codex, bukan kredit.`, { projectId });
+    ...(job.storyboard ? { storyboard: job.storyboard } : {}),
+    ...(job.variant ? { variantOf: { ...job.variant } } : {}),
+  }, { activate: !job.variant && (!job.storyboard || sheetActivates(current.panel, job.storyboard)) });
+  const what = job.variant
+    ? `varian ${job.variant.index} dari ${job.variant.total} lembar storyboard Codex`
+    : job.storyboard
+      ? `lembar storyboard Codex ${job.storyboard.frames} frame`
+      : 'gambar Codex';
+  const kept = job.storyboard && current.panel.activeImageId !== imageId ? ' Gambar aktif panel tidak berubah.' : '';
+  log('info', `${panelLabel(current.scene, current.panel)}: ${what} tersimpan (${file}).${barsNote(saved)}${job.variant ? VARIANT_KEPT : kept} Memakai jatah Codex, bukan kredit.`, { projectId });
+  // Varian menunggu pilihan Ay ("Pakai lembar ini"): tidak dipotong ke sub, dan varian berikutnya masuk antrean.
+  if (job.variant) {
+    if (nextVariant(panelId, job)) queue.push(panelId);
+  } else if (job.storyboard) await copySheetToFrames(projectId, panelId, imageId);
 }
 
 /** Saat server mulai: proses Codex lama sudah mati, jadi job Codex yang belum selesai ditandai gagal. */
@@ -402,8 +549,8 @@ export function failInterruptedCodex(panel) {
 // --- Tandai: buat ulang satu bagian gambar panel (docs/kontrak-tandai.md bagian 5 dan 6) ---
 
 const EDIT_NAME = 'potongan.png';
+const GUIDE_NAME = 'pola-tata-letak.png';
 export const MARK_CROP_TEXT = 'The image to edit: a square crop of a music video still.';
-const SOURCE_MISSING = 'Gambar asal sudah dihapus, jadi bagian yang ditandai tidak bisa ditempel. Tidak ada versi baru.';
 
 /** Job tandai dari mark.mjs masuk antrean yang sama dengan gambar panel dan desain ulang setelan. */
 export function enqueueMark(projectId, panelId, job) {
@@ -423,114 +570,30 @@ async function runMarkJob(panelId, found, signal) {
   const fail = (code, message) => failCodex(panelId, job, { code, message, detail: null }, 'mark');
   // Satu tanda per kirim (MARK_LIMITS.marksPerSend). TD8 mengulang langkah di bawah untuk tiap tanda.
   const [mark] = job.marks;
-  const origin = found.panel.images.find((image) => image.id === job.fromImageId);
-  if (!origin) return fail('source-missing', SOURCE_MISSING);
-  let source;
-  try {
-    source = decodePng(await fsp.readFile(path.join(imagesDir(projectId), origin.file)));
-  } catch (err) {
-    return fail('bad-source', `Gambar asal tidak bisa dibaca lagi. ${err instanceof PngError ? err.message : 'Berkasnya tidak ada di folder proyek.'}`);
-  }
-  if (boxProblem(mark.box, source.width, source.height)) return fail('bad-source', 'Ukuran gambar asal berubah sejak pratinjau. Buka Tandai lagi.');
-  // shortcut: potong, skala, dan tulis PNG berjalan sinkron (sekitar 0,6 detik per langkah pada gambar 1672 x 941,
-  // diukur 26 Nov), jadi server diam selama itu; pindahkan ke worker thread bila terasa di layar.
-  const sent = encodePng(cropForCodex(source, mark.crop));
+  const read = await readMarkSource(projectId, found.panel, job, mark);
+  if (read.error) return fail(read.error.code, read.error.message);
   const result = await execCodex(projectId, { ...job, prompt: mark.prompt, attachments: mark.attachments }, signal, {
     purpose: 'mark',
     label: 'tandai',
     dialog: 'Tandai',
-    edit: { bytes: sent, text: MARK_CROP_TEXT },
+    edit: { bytes: read.sent, text: MARK_CROP_TEXT },
   });
   if (!result.ok) return failCodex(panelId, job, result.error);
-
-  let current;
-  try {
-    current = locatePanel(panelId);
-  } catch {
-    return; // panel dihapus selagi Codex bekerja
-  }
-  // Jatah Codex sudah terpakai, jadi hasil yang tidak bisa ditempel tetap disimpan. Di trash/ ia tidak butuh pemilik.
-  const reject = async (code, message) => {
-    const name = `${mark.id}-hasil-ditolak.${result.extension}`;
-    await fsp.mkdir(trashDir(projectId), { recursive: true });
-    await fsp.writeFile(path.join(trashDir(projectId), name), result.bytes);
-    fail(code, `${message} Hasil Codex disimpan di trash/${name}.`);
-  };
-  if (!current.panel.images.some((image) => image.id === job.fromImageId)) return reject('source-missing', SOURCE_MISSING);
-  if (result.extension !== 'png') return reject('not-png', 'Hasil Codex bukan PNG, jadi tidak ditempel.');
-  let picture;
-  let pasted;
-  try {
-    picture = decodePng(result.bytes);
-    pasted = pasteMark(source, picture, mark.box, mark.crop);
-  } catch (err) {
-    if (err instanceof MarkImageError) return reject(err.code, err.message);
-    if (err instanceof PngError) return reject('bad-result', `Hasil Codex tidak bisa dibaca. ${err.message}`);
-    throw err;
-  }
-
-  const imageId = newId('img');
-  const file = `${imageId}.png`;
-  // Ditulis tanpa chunk tambahan gambar asal: kredensial konten (caBX) terikat pada isi lama.
-  const bytes = encodePng(pasted.image);
-  const cropFile = `${mark.id}-potongan.png`;
-  const resultFile = `${mark.id}-hasil.png`;
-  await fsp.mkdir(marksDir(projectId), { recursive: true });
-  await fsp.writeFile(path.join(marksDir(projectId), cropFile), sent, { flag: 'wx' });
-  await fsp.writeFile(path.join(marksDir(projectId), resultFile), result.bytes, { flag: 'wx' });
-  await fsp.mkdir(imagesDir(projectId), { recursive: true });
-  await fsp.writeFile(path.join(imagesDir(projectId), file), bytes, { flag: 'wx' });
-  const { parameters, prompt, assetIds, outfitIds } = structuredClone(origin);
-  addPanelImage(
+  // Jatah Codex sudah terpakai, jadi hasil yang tidak bisa ditempel tetap disimpan (storeMarkResult).
+  return storeMarkResult({
+    projectId,
     panelId,
-    {
-      id: imageId,
-      file,
-      bytes: bytes.length,
-      model: CODEX_MODEL,
-      modelName: CODEX_NAME,
-      taskType: job.taskType,
-      parameters,
-      prompt,
-      assetIds,
-      outfitIds,
-      referenceNodeIds: [],
-      // Selalu tanpa node walau gambar asalnya buatan Topview: isinya sudah berbeda dari node itu.
-      canvasId: null,
-      nodeId: null,
-      taskId: null,
-      createdAt: new Date().toISOString(),
-      cost: { quota: 'codex', estimate: null, actual: null },
-      mark: {
-        fromImageId: job.fromImageId,
-        decision: null,
-        decidedAt: null,
-        marks: [
-          {
-            id: mark.id,
-            box: mark.box,
-            crop: mark.crop,
-            feather: featherFor(mark.box.side),
-            assetId: mark.assetId,
-            assetName: mark.assetName,
-            scope: mark.scope,
-            instruction: mark.instruction,
-            outfitId: mark.outfitId,
-            prompt: mark.prompt,
-            references: mark.attachments.map(({ role, kind, imageId: id, file: name }) => ({ role, kind, imageId: id, file: name })),
-            cropFile,
-            resultFile,
-            resultSize: { width: picture.width, height: picture.height },
-            seam: pasted.seam,
-            ms: result.ms,
-            threadId: result.threadId,
-          },
-        ],
-      },
-    },
-    { activate: false },
-  );
-  log('info', `${panelLabel(current.scene, current.panel)}: versi hasil tandai tersimpan (${file}), belum dijadikan gambar aktif. Memakai jatah Codex, bukan kredit.`, { projectId });
+    job,
+    mark,
+    ...read,
+    bytes: result.bytes,
+    extension: result.extension,
+    who: 'Codex',
+    image: { model: CODEX_MODEL, modelName: CODEX_NAME, cost: { quota: 'codex', estimate: null, actual: null } },
+    record: { ms: result.ms, threadId: result.threadId },
+    spent: 'Memakai jatah Codex, bukan kredit.',
+    fail,
+  });
 }
 
 // --- Desain ulang busana: lembar turnaround setelan lewat Codex (docs/kontrak-busana.md bagian 6) ---
@@ -569,7 +632,8 @@ function checkRedesignInput(project, asset, outfit, input) {
 
 /** Teks gambar desain ulang (kontrak 6.3). Aturan busana diambil dari gaya proyek, tidak ditulis mati di sini. */
 export function outfitPrompt({ asset, outfit, instruction, stylePrompt }) {
-  const person = asset.description.trim();
+  // Tinggi dan berat badan ikut supaya proporsi di lembar setelan sama dengan di panel (kontrak-aset.md bagian 11).
+  const person = [asset.description.trim(), bodyText(asset)].filter(Boolean).join(' ');
   const wardrobe = outfit.description.trim();
   const lines = [
     'Sheet layout: one full-body character turnaround sheet of the same person, shown three times from head to shoes: front view, three-quarter view, back view. Neutral standing pose, arms relaxed. Plain light seamless background. No text, no labels, no logos, no watermark.',
@@ -759,16 +823,18 @@ export async function placeCodexFrames(project, clips) {
     for (const frame of [clip.startFrame, clip.endFrame].filter(Boolean)) {
       const panel = scene.panels.find((item) => item.id === frame.panelId);
       const image = panel?.images.find((item) => item.id === frame.imageId);
-      if (!image || image.model !== CODEX_MODEL || (image.nodeId && image.canvasId === canvasId)) continue;
+      // Versi hasil tandai Topview juga hanya ada di PC ini (kontrak-tandai.md 13.5).
+      if (!image || (image.model !== CODEX_MODEL && !image.mark) || (image.nodeId && image.canvasId === canvasId)) continue;
       try {
         const bytes = await fsp.readFile(path.join(imagesDir(project.id), image.file));
         const mime = image.file.endsWith('.png') ? 'image/png' : 'image/jpeg';
         const objectKey = await topview.uploadImage({ canvasId, fileName: image.file, bytes, mime });
         const size = cardSize(image.parameters?.aspectRatio);
         const slot = findFreeSlot(await topview.getCanvasNodeBoxes(canvasId), Math.max(0, project.scenes.indexOf(scene)), size);
-        const media = await topview.createMediaNode({ canvasId, url: objectKey, mimeType: mime, title: `${scene.title} / ${panel.title} (Codex)`, ...slot });
+        const what = image.model === CODEX_MODEL ? 'Codex' : 'hasil tandai';
+        const media = await topview.createMediaNode({ canvasId, url: objectKey, mimeType: mime, title: `${scene.title} / ${panel.title} (${what})`, ...slot });
         setPanelImageNode(panel.id, image.id, { canvasId, nodeId: media.nodeId });
-        log('info', `${scene.title} / ${panel.title}: gambar Codex diunggah ke canvas sebagai frame klip (tanpa kredit).`, { projectId: project.id });
+        log('info', `${scene.title} / ${panel.title}: gambar ${what} diunggah ke canvas sebagai frame klip (tanpa kredit).`, { projectId: project.id });
       } catch (err) {
         throw new topview.TopviewError(`Gambar Codex panel "${panel.title || 'Tanpa judul'}" gagal diunggah ke canvas Topview: ${err.message}`, {
           code: err.code,

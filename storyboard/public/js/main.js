@@ -9,6 +9,8 @@ import {
   notify,
   openProject,
   refreshTopview,
+  saveBeforeClose,
+  sendSavesNow,
   setState,
   useStore,
 } from './store.js';
@@ -146,6 +148,13 @@ root.textContent = '';
 render(html`<${App} />`, root);
 
 window.addEventListener('hashchange', syncRoute);
+// Ketikan yang belum lewat jeda simpan tidak hilang saat halaman dimuat ulang, ditutup, atau disembunyikan.
+window.addEventListener('pagehide', sendSavesNow);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') sendSavesNow();
+});
+// Dipanggil jendela NiteMovie sebelum ditutup (src-tauri/src/main.rs).
+window.saveBeforeClose = saveBeforeClose;
 syncRoute();
 refreshTopview().then(() => loadModels());
 connectEvents();

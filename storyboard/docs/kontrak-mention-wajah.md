@@ -169,7 +169,9 @@ Per aset yang siap, urut `panel.assetIds`:
 
 ### 6.4 Prompt akhir
 
-Urutan bagian tidak berubah: prompt panel, paragraf aset, gaya visual, deskripsi aset Style.
+Urutan bagian tidak berubah: prompt panel, paragraf aset, gaya visual, deskripsi aset Style. Sejak 29 Nov 2026 panel
+dengan Karakter acuan ditambah paragraf kunci wajah paling akhir, termasuk aturan profil kiri dan kanan detail wajah
+3-in-1 (`kontrak-kunci-wajah.md`); contoh di bawah memakai setelan itu dalam keadaan mati.
 
 - Sebutan di prompt panel:
   - aset yang dikirim sebagai acuan: sebutan **pertama** menjadi `<<@shortCode>>`, sebutan berikutnya menjadi nama aset;
@@ -231,3 +233,166 @@ Yang harus dibuktikan dengan akun asli sebelum B dipertimbangkan (butuh izin Ay,
 - Detail wajah dari gambar panel ("Jadikan detail wajah"); sekarang hanya unggah berkas.
 - Sebutan `@` di prompt klip video (`clip.prompt`) dan di Scene node Topview.
 - Detail wajah untuk video (`video_edit` reference_image); klip video tetap memilih acuan node sendiri.
+
+## 10. Sempurnakan Judul panel dan Prompt visual dengan Claude
+
+Permintaan Ay 27 Nov: tombol Claude untuk Judul panel dan Prompt visual yang membaca isian Ay lalu menyempurnakannya,
+dan menandai orang otomatis.
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `POST /claude/panel-polish` | `{ panelId }` | `{ job }`, `kind: "panel-polish"`, `panelId`; pantau lewat `GET /api/claude/jobs/<id>` |
+
+- Layar menyimpan ketikan yang tertunda dulu (`flushSaves`), jadi server membaca judul dan prompt yang tampil. Judul dan
+  prompt keduanya kosong: 400. Panel tidak ada: 404. Galat Claude sama dengan fitur Claude lain. Tidak memotong kredit.
+- Bahan: brief, gaya proyek dan gaya khusus scene (disebut sudah ditambahkan otomatis), isian scene, judul dan prompt panel
+  lain di scene itu (sebutan sebagai nama), judul dan prompt panel sasaran (token apa adanya), dan daftar token yang boleh
+  ditulis: semua Karakter proyek `@{as_…}`, setelan Karakter yang bergambar `@{as_…/os_…}`, dan aset lain yang sudah ada
+  di `assetIds` panel.
+- Schema: `{ title (1 sampai 120), prompt (1 sampai 3500) }`.
+- Perapian di server (`panelPolishFromClaude`), supaya hasil pasti diterima `PATCH panels/<pid>` (bagian 3):
+  token di judul jadi nama; token Ay disimpan apa adanya; id yang tidak ada di proyek dibuang; aset non-Karakter yang belum
+  dipilih dan Karakter baru di atas batas 8 aset jadi nama biasa; setelan tanpa gambar jadi setelan utama; token baru untuk
+  karakter yang sudah disebut mengikuti token pertamanya (setelan pilihan Ay menang). Semua itu disebut di `notes`.
+  Token Ay yang hilang dari jawaban: `invalid-output`, karena memakainya akan melepas aset.
+- Hasil hanya di `job.result`: `{ title, prompt, added, notes }`, `added` = id aset yang baru disebut. Tidak ada yang
+  tersimpan sampai layar mengirim `title` dan `prompt` lewat `PATCH panels/<pid>` (tombol "Pakai tulisan Claude");
+  isian Prompt visual lalu menampilkan sebutannya sebagai blok `@nama` seperti ketikan sendiri.
+
+## 11. Tambah adegan dengan Claude
+
+Permintaan Ay 27 Nov: lembar storyboard menahan generate karena scene baru punya 1 panel berisi Prompt visual, jadi Claude
+juga bisa menyusun panel (adegan) tambahan untuk scene.
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `POST /claude/scene-panels` | `{ sceneId, count }` | `{ job }`, `kind: "scene-panels"`, `sceneId`, `count`; pantau lewat `GET /api/claude/jobs/<id>` |
+| `POST /scenes/<sid>/panels` | `{ items: [{ title, prompt }] }` | `{ project, panelIds }`, panel baru di akhir scene sesuai urutan `items` |
+
+- `count` bilangan bulat 1 sampai 8 (`MAX_NEW_PANELS` di `store.mjs`), selain itu 400. Scene tidak ada: 404. Scene tanpa
+  Konsep, Lirik, Catatan adegan, dan tanpa panel berisi Prompt visual: 400 sebelum Claude dipanggil. Aplikasi tidak punya
+  batas jumlah panel per scene; batas 9 frame lembar storyboard hanya ditampilkan sebagai keterangan. Tidak memotong kredit.
+- Bahan: brief, gaya proyek dan gaya khusus scene (disebut sudah ditambahkan otomatis, jangan diulang), isian scene, semua
+  panel scene berurutan (judul dan prompt, sebutan sebagai nama), dan daftar token yang boleh ditulis: semua Karakter
+  proyek, setelan Karakter yang bergambar, dan aset non-Karakter yang dipakai panel mana pun di scene itu.
+- Schema: `{ panels: [{ title, prompt }] }` dengan `minItems` dan `maxItems` sama dengan `count`; `title` dan `prompt`
+  sama dengan schema bagian 10.
+- Perapian (`scenePanelsFromClaude`): tiap adegan dirapikan dengan `panelPolishFromClaude` untuk panel kosong (aturan
+  bagian 10: id karangan dibuang, aset non-Karakter di luar scene jadi nama biasa, batas 8 aset per adegan, setelan tanpa
+  gambar jadi setelan utama, token di judul jadi nama). Adegan yang prompt-nya kosong sesudah dirapikan dibuang dan disebut
+  di `notes`; semua adegan bermasalah berarti `invalid-output`. Adegan di atas `count` dipotong.
+- Hasil hanya di `job.result`: `{ panels: [{ title, prompt, added, notes }], notes }`. Tidak ada panel yang dibuat sampai
+  layar mengirim adegan yang masih dicentang lewat `POST /scenes/<sid>/panels` dengan `items`.
+- `POST /scenes/<sid>/panels` dengan `items` (1 sampai 8): tiap item dicek dengan aturan `PATCH panels/<pid>` untuk panel
+  kosong (bagian 3, termasuk token setelan), `prompt` wajib berisi, `title` kosong jadi judul bawaan menurut letaknya
+  ("Panel N" atau "Sub N", kontrak-sub-adegan.md bagian 2). `assetIds` diisi dari
+  sebutan di prompt; `model` null (ikut proyek) seperti tombol Tambah panel. Satu item salah: 400 dan tidak ada panel yang
+  dibuat. Tanpa `items`, rute ini tetap membuat satu panel kosong seperti sebelumnya.
+- UI: pulau "Adegan baru dari Claude" di bawah isian panel (dan di bawah keadaan scene tanpa panel), dengan pilihan jumlah
+  1 sampai 8 (bawaan 3). Tombol "Tambah adegan dengan Claude" di sebelah Tambah panel dan di rel membawa fokus ke pulau itu.
+  Draf tampil sebagai daftar bercentang; "Tambahkan N adegan" membuat yang dicentang lalu memilih panel baru pertama.
+- Penahanan lembar storyboard kurang dari 2 panel berisi Prompt visual (`sheetFramesProblem`, kontrak-aset.md bagian 10)
+  kini menyarankan "Tambah adegan dengan Claude" di scene itu.
+- Orang bernama (laporan Ay 27 Nov 2026: adegan Claude menulis "Andi" untuk karakter Siswandi): prompt Tambah adegan
+  dan Sempurnakan panel memuat aturan `NAMED_PEOPLE_RULE` (`server/claude-content.mjs`): orang bernama hanya karakter dari
+  daftar "Aset yang boleh disebut", ditulis sebagai tokennya; jangan mengarang nama orang; nama panggilan yang jelas
+  bagian dari nama karakter di daftar boleh jadi token karakter itu hanya bila isian scene atau panel menyebut nama
+  panggilan itu untuk karakter tersebut; kalau ragu atau orangnya tidak ada di daftar, tulis peran dan cirinya tanpa
+  nama. Berlaku juga untuk `title`. Hanya instruksi: server tidak memetakan nama. Tes: `test/identitas-acuan.test.mjs`.
+
+## 12. Perintah ke Claude untuk semua adegan scene
+
+Permintaan Ay 27 Nov: di sebelah kanan "Sempurnakan dengan Claude" ada tombol "Perintah ke Claude". Ay menulis perintah
+bebas, Claude mengusulkan perubahan untuk semua panel (adegan) scene yang sedang dibuka: mengubah, menghapus, menambah,
+atau menyusun ulang. Tidak memotong kredit.
+
+| Rute (`/api/projects/<id>`) | Isi | Jawaban |
+|---|---|---|
+| `POST /claude/scene-command` | `{ sceneId, instruction, panelId? }` | `{ job }`, `kind: "scene-command"`, `sceneId`, `panelId` (atau null), `instruction`; pantau lewat `GET /api/claude/jobs/<id>` |
+| `POST /scenes/<sid>/panel-plan` | `{ edits, adds, order }` | `{ project, panelIds }` (id panel baru sesuai urutan `adds`) |
+| `DELETE /panels/<pid>` | | rute hapus panel yang sudah ada (gambar pindah ke trash) |
+
+- `instruction` wajib berisi (setelah di-trim) dan paling banyak 1.000 karakter, selain itu 400 "Tulis perintah untuk
+  Claude dulu." atau "Perintah maksimal 1000 karakter." sebelum Claude dipanggil. Scene tidak ada: 404. Satu job Claude
+  pada satu waktu seperti fitur lain (409 `busy`).
+- `panelId` (27 Nov, laporan Ay "perintah di sub malah membuat panel baru"): panel yang sedang dibuka saat perintah
+  dikirim. Layar selalu mengirimnya; rute tanpa `panelId` tetap diterima (perilaku lama). Panel yang tidak ada di scene
+  itu: 404. Penyebab yang terbukti: job lama tidak tahu panel yang dibuka, dan dua perintah Ay ("ini buat siswandi
+  membuka pintu ...", "ini fokus siswandi saat buka pintu ...") dijawab Claude dengan `tambah`, termasuk satu sesudah
+  panel utama 02 yang akan menjadi panel utama baru. Aturan larangan melepas sebutan juga mendorong Claude membuat panel
+  pengganti. Dengan `panelId`:
+  - Bahan menandai panel itu ("--- Panel 01.3, id …, sub adegan dari Panel 01, PANEL YANG SEDANG DIBUKA AY ---").
+  - Prompt: perintah yang menyebut "ini", "adegan ini", "panel ini", "sub ini", atau tidak menyebut sasaran berlaku untuk
+    panel itu (sub adegannya hanya bila diminta); utamakan `ubah`, `tambah` hanya bila perintah jelas meminta adegan baru
+    dan tidak sebagai pengganti panel yang diminta diubah; tambah tanpa letak memakai panel itu sebagai acuan (jadi sub
+    sejajar bila panel itu sub); "sub dari ini" memakai `place: "sub"`.
+  - Keputusan Tia: `ubah` untuk panel yang dibuka boleh melepas sebutan bila perintah meminta orang itu keluar. Draf
+    membawa catatan "Sebutan X dilepas dari panel ini. Asetnya ikut lepas dari panel saat perubahan ini diterapkan.",
+    dan Ay tetap mencentang sendiri. Panel lain tetap memakai aturan lama (ubah yang melepas sebutan dibuang). Alasan:
+    perintah Ay yang dilaporkan justru meminta orang keluar dari sub yang dibuka; tanpa pengecualian ini Claude hanya
+    bisa menolak atau membuat panel baru.
+- Bahan: brief (cerita), isian scene, semua panel scene berurutan (nomor, id, judul, prompt dengan token apa adanya, nama
+  aset terpilih, sudah punya gambar atau belum dan berapa versi), daftar token yang boleh ditulis (aturan bagian 11:
+  semua Karakter, setelan bergambar, aset non-Karakter yang dipakai scene), `NAMED_PEOPLE_RULE`, lalu perintah Ay di akhir
+  blok bahan. Gaya proyek dan gaya khusus scene tidak dikirim, karena ditambahkan otomatis saat generate.
+- Schema: `{ summary, operations: [{ type, panelId, title, prompt, reason }], order: [id] }`, `type` salah satu `ubah`,
+  `hapus`, `tambah`, paling banyak 40 operasi. Isian yang tidak dipakai sebuah operasi berupa teks kosong. Pada `tambah`,
+  `panelId` adalah panel acuan (kosong = di akhir scene). `place` (tidak wajib, supaya jawaban tanpa isian itu tetap sah):
+  `""` = tepat sesudah panel acuan pada tingkat yang sama, `"sub"` = sub terakhir panel acuan. `order` kosong bila urutan
+  tidak berubah.
+- Perapian (`sceneCommandFromClaude`, dihitung terhadap scene sesudah Claude selesai menulis):
+  - Operasi dengan id panel yang tidak ada di scene dibuang, jumlahnya disebut di `notes`. Operasi kedua untuk panel yang
+    sama dibuang. Tambah lebih dari 8 (`MAX_NEW_PANELS`) dibuang. Tambah dengan panel acuan karangan ditaruh di akhir scene
+    dengan catatan.
+  - Teks ubah dan tambah dirapikan dengan `panelPolishFromClaude` (bagian 10) memakai aset scene: id aset karangan dibuang,
+    aset non-Karakter di luar scene jadi nama biasa, paling banyak 8 aset per panel, setelan tanpa gambar jadi setelan
+    utama, token di judul jadi nama.
+  - Ubah: isian kosong berarti tidak diubah; isian yang sama dengan sekarang dianggap tidak berubah; ubah tanpa perubahan
+    dibuang. Keputusan Tia: ubah yang menghapus sebutan Ay yang sudah ada di panel itu dibuang dengan catatan, juga bila
+    perintahnya meminta orang itu keluar dari panel. Server tidak bisa memastikan perintah memang memintanya, dan melepas
+    sebutan berarti melepas aset beserta acuan wajahnya, jadi Ay yang menghapus sebutan itu sendiri di Prompt visual.
+    Prompt meminta Claude menyebut hal itu di `summary`. Sebutan hanya ikut hilang bila panelnya dihapus. Pengecualian
+    sejak 27 Nov: ubah untuk panel `panelId` (panel yang dibuka) boleh melepas sebutan, dengan catatan (lihat `panelId`).
+  - Hapus membawa `images` (jumlah gambar panel saat Claude selesai) dan `reason`.
+  - `order`: id karangan atau ganda dibuang, panel yang tidak disebut menyusul dalam urutan sekarang (termasuk panel yang
+    dihapus, supaya tetap cocok dengan data server sampai DELETE terkirim). Urutan yang sama dengan sekarang menjadi null.
+- Hasil hanya di `job.result`: `{ summary, operations: [{ type: "ubah", panelId, title|null, prompt|null, reason, added,
+  notes } | { type: "hapus", panelId, reason, images } | { type: "tambah", after|null, under|null, title, prompt, added,
+  notes }], order|null, notes }`. `under` berisi panel acuan bila `place` "sub" (lalu `after` null). Jawaban yang lolos schema tidak pernah menggagalkan job; rencana boleh kosong (Claude tidak
+  mengusulkan perubahan). JSON rusak dan batas pemakaian menjadi galat job seperti fitur lain.
+- `POST /scenes/<sid>/panel-plan` (semua-atau-tidak-sama-sekali): `edits` [{ panelId, title?, prompt? }] dicek dengan aturan
+  `PATCH panels/<pid>` (bagian 3, `assetIds` ikut sebutan), `adds` (0 sampai 8) [{ title, prompt, after, parentId? }]
+  dengan aturan `items` bagian 11 (`parentId` = sub terakhir panel itu, wajib dengan `after` null; letak lain lihat
+  kontrak-sub-adegan.md bagian 8, batas kedalaman dan 9 sub per induk berlaku), `order` null atau semua id panel scene
+  sekarang. Semua dicek dulu, lalu disimpan sekaligus dalam satu
+  tulis proyek. Satu isian salah: 400; panel yang hilang atau bertambah sejak Claude membaca scene (id edit, `after`, atau
+  `order` tidak cocok): 409 `scene-changed`. Dalam dua kasus itu tidak ada yang berubah. Beberapa tambah dengan `after`
+  yang sama tetap berurutan. Rencana tanpa edit, tanpa tambah, dan tanpa urutan: 400.
+- Urutan terapkan di layar (`applySceneCommand` di `public/js/store.js`): ketikan tertunda dikirim dulu, lalu satu
+  `POST panel-plan` untuk ubah, tambah, dan urutan yang dicentang. Bila ditolak, tidak ada yang berubah dan hapus tidak
+  dijalankan. Bila diterima, hapus yang dicentang lewat `deletePanels`: panel langsung hilang dari layar dengan satu pesan
+  dan satu Urungkan yang mengembalikan semuanya ke tempat masing-masing; `DELETE panels/<pid>` per panel baru terkirim
+  setelah 10 detik (mekanisme hapus-urungkan yang sudah ada). Jadi hapus tidak atomik dengan langkah pertama: bila satu
+  DELETE ditolak server (misalnya panelnya mulai membuat gambar), panel itu muncul lagi dengan pesan galat, sedangkan ubah,
+  tambah, dan hapus lain tetap berlaku. Aplikasi ditutup sebelum 10 detik: panel yang menunggu dihapus tetap ada.
+- UI: tombol "Perintah ke Claude" di kanan "Sempurnakan dengan Claude" membuka isian perintah (maks 1.000, penghitung
+  karakter, fokus langsung ke isian, Escape menutup dan mengembalikan fokus ke tombol, Ctrl+Enter mengirim), dengan
+  Batal dan Kirim ke Claude. Selama berjalan: kotak waktu berjalan dan "Batalkan perintah". Hasil: ringkasan Claude,
+  perintah yang dikirim, lalu daftar operasi bercentang (bawaan dicentang). Ubah tampil beda per kata seperti bagian 10;
+  hapus menyebut alasan dan jumlah gambar yang ikut pindah ke trash; tambah tampil dengan letak dan nomor pohon yang akan
+  dipakainya ("Sub baru 01.4 di bawah Panel 01, sesudah 01.3", "Sub baru 01.3.1 di bawah Panel 01.3", "Panel utama baru
+  03, sesudah Panel 02", "Panel utama baru di akhir scene"; nomor dihitung seolah semua tambah di tempat yang sama
+  diterapkan); urutan tampil sebagai daftar bernomor. Label isian menyebut panel yang dibuka ("Perintah untuk Panel 01.3
+  atau adegan lain di scene ini"), baris perintah di hasil menyebut "dari Panel 01.3 (adegan ini)", dan operasi untuk
+  panel itu diberi ", adegan ini" di judulnya. Operasi yang tidak bisa diterapkan lagi (panelnya sudah tidak ada, atau hapus
+  panel yang sedang membuat gambar) dikunci dengan alasan. Tombol "Terapkan N perubahan" dan "Buang". Galat memakai kotak
+  galat Claude dengan Coba lagi (perintah yang sama) dan Tutup.
+- Log (27 Nov): baris "Claude (scene-command)" kini membawa `sceneId` dan `panelId` (dulu `sceneId` null karena tidak
+  dikirim ke runner). Sesudah job selesai ada satu baris audit "Perintah ke Claude: N operasi diusulkan" dengan
+  `detail.command` { jobId, sceneId, panelId, instruction, summary, operations [{ type, panelId, after, under, title }],
+  order (true/false), notes }. Keputusan Tia: teks perintah dan ringkasan disimpan karena job hanya di memori dan hilang
+  saat aplikasi ditutup, sedangkan isinya tulisan Ay sendiri tanpa token login atau data rahasia; prompt lengkap dan
+  prompt visual usulan tidak disimpan supaya log tetap kecil. Job gagal atau batal tidak punya baris audit; galatnya
+  tetap tercatat di baris Claude.
+- Tes: `test/perintah-scene-claude.test.mjs` (server, tiruan Claude), `test/perintah-ui.test.mjs` (modul klien,
+  fetch dan jam tiruan; letak tambah dan tanda "adegan ini"), dan `test/sub-adegan.test.mjs` (perintah dari panel sub).
