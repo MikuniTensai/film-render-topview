@@ -29,4 +29,4 @@ Login ke Topview dilakukan dari aplikasi; token disimpan di folder data lokal da
 
 ## Status
 
-Dalam pengembangan. Video dan audio belum termasuk di aplikasi storyboard. [perlu dilengkapi]
+Dalam pengembangan. [perlu dilengkapi]
