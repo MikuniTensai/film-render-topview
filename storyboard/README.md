@@ -1,6 +1,6 @@
 # Papan Storyboard
 
-Aplikasi lokal untuk menyusun scene dan panel MV per proyek, membuat gambar tiap panel lewat server MCP Topview, lalu menampilkan dan menyimpan hasilnya di komputer ini. Video dan audio belum termasuk.
+Aplikasi lokal untuk menyusun scene dan panel MV per proyek, membuat gambar, klip video, dan musik lewat server MCP Topview, lalu menampilkan dan menyimpan hasilnya di komputer ini. Ringkasan untuk pengguna dan tautan unduh paket ada di [README utama](../README.md); berkas ini catatan rinci untuk pengembang.
 
 ## Menjalankan
 
@@ -50,6 +50,26 @@ Butuh Rust (target `x86_64-pc-windows-msvc`), WebView2, dan jaringan saat build 
 - Data: `%APPDATA%\NiteMovie`, kecuali `STORYBOARD_DATA_DIR` diset. Saat pertama jalan, bila folder itu kosong, isi `~\.buzz\REPOS\film-render-topview\storyboard\data` disalin sekali (sumber tidak diubah).
 - Windows tidak punya SIGTERM: NiteMovie menjalankan server dengan `STORYBOARD_STOP_ON_STDIN_END=1` dan menutup stdin-nya saat jendela ditutup; server lalu menjalankan `shutdown()` yang sama (menyimpan `project.json`). Bila NiteMovie mati mendadak, server dan proses Claude/Codex anaknya ikut dimatikan lewat Job Object `KILL_ON_JOB_CLOSE`. Server jalan tanpa jendela konsol.
 - Claude dan Codex dicari lewat variabel lingkungan pengguna `STORYBOARD_CLAUDE_BIN` dan `STORYBOARD_CODEX_BIN` (path ke `.exe`), karena pencarian di PATH hanya mengenal nama tanpa `.exe`.
+
+### macOS
+
+Butuh Rust dan Xcode Command Line Tools. `npm run tauri:build` menghasilkan `src-tauri/target/release/bundle/dmg/NiteMovie_0.1.0_aarch64.dmg` (Apple Silicon) atau `_x64.dmg` (Intel), sesuai Mac yang membangun. Pengaturan khusus macOS ada di `src-tauri/tauri.macos.conf.json`.
+
+- Node bawaan: `node-v24.22.3-darwin-arm64.tar.gz` atau `-darwin-x64.tar.gz` resmi, sha256 dipatok di `scripts/siapkan-tauri.mjs`. Node 24 butuh macOS 13.5, jadi itu juga batas bawah aplikasinya.
+- Data: `~/Library/Application Support/NiteMovie`, kecuali `STORYBOARD_DATA_DIR` diset.
+- Tanda tangan ad-hoc (`signingIdentity: "-"`), tanpa sertifikat Apple Developer dan tanpa notarisasi. Gatekeeper menolak saat pertama dibuka; langkah membukanya ada di README utama.
+- macOS tidak punya `PR_SET_PDEATHSIG`: server dijalankan dengan `STORYBOARD_STOP_ON_STDIN_END=1` dan pipa stdin yang dipegang NiteMovie. Bila NiteMovie mati mendadak, pipa tertutup dan server berhenti rapi. Menutup jendela tetap lewat SIGTERM.
+- Alamat luar dibuka dengan `open`.
+- Belum pernah dicoba di Mac sungguhan. Yang terbukti hanya uji otomatis di runner GitHub: paket terbangun, aplikasi terbuka, server menjawab, dan server berhenti saat aplikasi dimatikan.
+- Keluar lewat Cmd+Q tidak melewati langkah "simpan sisa ketikan" yang dijalankan saat jendela ditutup. Server tetap berhenti rapi, tetapi ketikan pada setengah detik terakhir bisa belum terkirim.
+
+### Paket rilis
+
+Paket di halaman rilis GitHub dibangun `.github/workflows/rilis.yml` saat tag `v*` di-push: Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS), dan macOS (dua `.dmg`). Tiap paket dibuka `scripts/uji-paket.mjs` di runner-nya sebelum diunggah.
+
+- Build Linux untuk rilis memakai `src-tauri/tauri.rilis-linux.conf.json`: tiga format paket, dan AppImage membawa plugin GStreamer dari Ubuntu 22.04 (`bundleMediaFramework: true`), karena plugin GStreamer sistem lain tidak cocok dengan pustaka GStreamer yang ikut di AppImage. Hanya plugin base dan good yang ikut, jadi H.264 dan AAC tidak tersedia di AppImage rilis.
+- Build lokal (`npm run tauri:build`) tetap seperti sebelumnya: AppImage tanpa plugin media, memakai GStreamer sistem di path Arch.
+- Paket `.deb` merekomendasikan `gstreamer1.0-libav` supaya klip MP4 bisa diputar.
 
 ### Pasang AppImage di menu aplikasi
 
@@ -165,7 +185,7 @@ Port bawaan 4317. Mengganti port (`STORYBOARD_PORT`) membuat aplikasi mendaftar 
 npm test
 ```
 
-43 tes: 14 tes unit penyusunan permintaan, 4 tes pemindahan data versi lama, dan 25 tes integrasi yang menjalankan server sungguhan dan klien MCP sungguhan melawan server MCP tiruan (`test/fake-topview.mjs`). Tes tidak memakai kredit.
+1.026 tes pada 20 Desember 2026: tes unit dan tes integrasi yang menjalankan server sungguhan dan klien MCP sungguhan melawan server MCP tiruan (`test/fake-topview.mjs`). Tes tidak memakai kredit dan butuh Node 22 atau lebih baru. `npm test` menjalankan empat berkas tes sekaligus, bukan sebanyak inti CPU: pada 12 inti yang semuanya sibuk, tes berbatas waktu dan satu tes jaringan lokal gagal bergantian. `npm run test:ci` menjalankan dua berkas sekaligus untuk runner GitHub yang lebih kecil (Linux, Windows, dan macOS).
 
 Yang sudah terbukti (24 November 2026):
 
@@ -235,4 +255,4 @@ Larangan pakai yang lahir dari angka ini: teks galat hanya di atas latar atau pa
 
 ## Belum dibuat
 
-Karakter dan lokasi sebagai referensi tetap, audio, video, ekspor ZIP, dan menduplikasi proyek. Konsistensi wajah antarpanel belum ditangani: tiap gambar dibuat dari teks saja.
+Ekspor ZIP dan menduplikasi proyek.
