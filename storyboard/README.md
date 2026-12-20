@@ -60,12 +60,12 @@ Butuh Rust dan Xcode Command Line Tools. `npm run tauri:build` menghasilkan `src
 - Tanda tangan ad-hoc (`signingIdentity: "-"`), tanpa sertifikat Apple Developer dan tanpa notarisasi. Gatekeeper menolak saat pertama dibuka; langkah membukanya ada di README utama.
 - macOS tidak punya `PR_SET_PDEATHSIG`: server dijalankan dengan `STORYBOARD_STOP_ON_STDIN_END=1` dan pipa stdin yang dipegang NiteMovie. Bila NiteMovie mati mendadak, pipa tertutup dan server berhenti rapi. Menutup jendela tetap lewat SIGTERM.
 - Alamat luar dibuka dengan `open`.
-- Belum pernah dicoba di Mac sungguhan. Yang terbukti hanya uji otomatis di runner GitHub: paket terbangun, aplikasi terbuka, server menjawab, dan server berhenti saat aplikasi dimatikan.
+- Belum pernah dibangun atau dijalankan di macOS. Workflow rilis membangunnya di runner GitHub dan menjalankan `scripts/uji-paket.mjs` di sana.
 - Keluar lewat Cmd+Q tidak melewati langkah "simpan sisa ketikan" yang dijalankan saat jendela ditutup. Server tetap berhenti rapi, tetapi ketikan pada setengah detik terakhir bisa belum terkirim.
 
 ### Paket rilis
 
-Paket di halaman rilis GitHub dibangun `.github/workflows/rilis.yml` saat tag `v*` di-push: Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS), dan macOS (dua `.dmg`). Tiap paket dibuka `scripts/uji-paket.mjs` di runner-nya sebelum diunggah.
+Paket untuk halaman rilis GitHub dibangun `.github/workflows/rilis.yml` saat tag `v*` di-push: Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS), dan macOS (dua `.dmg`). Tiap paket dibuka `scripts/uji-paket.mjs` di runner-nya sebelum diunggah. Workflow ini belum pernah selesai dijalankan di GitHub; jalur Linux-nya sudah dicoba di kontainer Ubuntu 22.04 lokal.
 
 - Build Linux untuk rilis memakai `src-tauri/tauri.rilis-linux.conf.json`: tiga format paket, dan AppImage membawa plugin GStreamer dari Ubuntu 22.04 (`bundleMediaFramework: true`), karena plugin GStreamer sistem lain tidak cocok dengan pustaka GStreamer yang ikut di AppImage. Hanya plugin base dan good yang ikut, jadi H.264 dan AAC tidak tersedia di AppImage rilis.
 - Build lokal (`npm run tauri:build`) tetap seperti sebelumnya: AppImage tanpa plugin media, memakai GStreamer sistem di path Arch.

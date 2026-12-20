@@ -2,8 +2,6 @@
 
 Papan storyboard desktop untuk video musik. Susun scene dan panel, buat gambar dan klip lewat akun Topview milikmu sendiri, dan simpan semua hasilnya di komputermu.
 
-[![Rilis terbaru](https://img.shields.io/github/v/release/MikuniTensai/film-render-topview?label=rilis)](https://github.com/MikuniTensai/film-render-topview/releases/latest)
-[![Tes](https://github.com/MikuniTensai/film-render-topview/actions/workflows/tes.yml/badge.svg)](https://github.com/MikuniTensai/film-render-topview/actions/workflows/tes.yml)
 [![Lisensi Apache-2.0](https://img.shields.io/badge/lisensi-Apache--2.0-blue)](LICENSE)
 
 ![Layar Scene NiteMovie: daftar scene di kiri, panel dan prompt visual di tengah, lirik dan catatan adegan di kanan](storyboard/docs/gambar/layar-scene.png)
@@ -13,74 +11,15 @@ Gambar di atas memakai data uji bawaan repo (`scripts/data-uji.mjs`), bukan hasi
 <details>
 <summary>English summary</summary>
 
-NiteMovie is a desktop storyboard for music videos. You lay out scenes and panels, generate panel images and video clips through your own Topview account (over Topview's MCP server), and keep every result on your own machine. The interface is in Indonesian. Installers for Windows, macOS, and Linux are on the [releases page](https://github.com/MikuniTensai/film-render-topview/releases/latest). The project is not affiliated with Topview. Licensed under Apache-2.0.
+NiteMovie is a desktop storyboard for music videos. You lay out scenes and panels, generate panel images and video clips through your own Topview account (over Topview's MCP server), and keep every result on your own machine. The interface is in Indonesian. Installers for Windows, macOS, and Linux are built by the release workflow in this repo; the first release has not been published yet, so for now run it from source. The project is not affiliated with Topview. Licensed under Apache-2.0.
 
 </details>
 
 ## Unduh
 
-Semua paket ada di [halaman rilis](https://github.com/MikuniTensai/film-render-topview/releases/latest).
+Rilis pertama belum terbit. Paket untuk Windows, macOS, dan Linux dibangun workflow [Rilis](.github/workflows/rilis.yml) dan akan muncul di [halaman rilis](https://github.com/MikuniTensai/film-render-topview/releases).
 
-| Sistem | Berkas | Keterangan |
-| --- | --- | --- |
-| Windows 10 dan 11, x64 | `NiteMovie_<versi>_x64-setup.exe` | Pemasang per pengguna, tanpa hak admin |
-| macOS 13.5 ke atas, Apple Silicon | `NiteMovie_<versi>_aarch64.dmg` | Mac dengan chip M1 atau lebih baru |
-| macOS 13.5 ke atas, Intel | `NiteMovie_<versi>_x64.dmg` | |
-| Debian 12, Ubuntu 22.04, dan turunannya | `NiteMovie_<versi>_amd64.deb` | Disarankan untuk Linux |
-| Fedora dan openSUSE | `NiteMovie-<versi>-1.x86_64.rpm` | |
-| Distro Linux lain | `NiteMovie_<versi>_amd64.AppImage` | Lihat catatan codec di bawah |
-
-Paket belum ditandatangani dengan sertifikat berbayar, jadi tiap sistem menampilkan peringatan saat pertama dibuka. Langkahnya:
-
-<details>
-<summary>Windows</summary>
-
-1. Jalankan berkas `-setup.exe`. Bila muncul "Windows protected your PC", pilih **More info**, lalu **Run anyway**.
-2. Aplikasi terpasang di `%LOCALAPPDATA%\NiteMovie` dan muncul di Start Menu sebagai NiteMovie.
-
-NiteMovie memakai WebView2. Windows 11 sudah membawanya. Di Windows 10 yang belum punya, pemasang mengunduhnya.
-
-</details>
-
-<details>
-<summary>macOS</summary>
-
-1. Buka berkas `.dmg`, lalu seret NiteMovie ke folder Applications.
-2. Buka NiteMovie. macOS akan menolak karena aplikasinya belum dinotarisasi Apple.
-3. Buka **System Settings**, **Privacy & Security**, gulir ke bawah, lalu pilih **Open Anyway** untuk NiteMovie.
-
-Cara lain lewat Terminal:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/NiteMovie.app
-```
-
-</details>
-
-<details>
-<summary>Linux</summary>
-
-```bash
-# Debian, Ubuntu
-sudo apt install ./NiteMovie_<versi>_amd64.deb
-
-# Fedora
-sudo dnf install ./NiteMovie-<versi>-1.x86_64.rpm
-
-# AppImage
-chmod +x NiteMovie_<versi>_amd64.AppImage
-./NiteMovie_<versi>_amd64.AppImage
-```
-
-Catatan codec: paket `.deb` dan `.rpm` memutar audio dan video dengan GStreamer dari sistem. Untuk klip MP4 (H.264), pasang `gstreamer1.0-libav` di Debian dan Ubuntu, atau paket setaranya di distro lain. AppImage membawa plugin GStreamer dasar saja, tanpa codec H.264 dan AAC, jadi klip MP4 tidak bisa diputar di dalam AppImage.
-
-</details>
-
-Untuk memastikan berkas yang diunduh sama dengan yang dibangun dari repo ini, cocokkan dengan `SHA256SUMS.txt` di halaman rilis, atau cek buktinya:
-
-```bash
-gh attestation verify NiteMovie_<versi>_amd64.deb --repo MikuniTensai/film-render-topview
-```
+Sampai itu ada, jalankan dari kode sumber atau bangun paketnya sendiri. Langkahnya ada di [Untuk pengembang](#untuk-pengembang).
 
 ## Yang bisa dilakukan
 
@@ -136,11 +75,11 @@ Versi 0.1.0, masih dikembangkan. Yang sudah dan belum terbukti:
 
 | Hal | Keadaan |
 | --- | --- |
-| Tes otomatis | 1.026 tes, memakai server MCP tiruan, tanpa akun dan tanpa kredit. Dijalankan di Linux, Windows, dan macOS pada tiap perubahan |
+| Tes otomatis | 1.026 tes, memakai server MCP tiruan, tanpa akun dan tanpa kredit. Lulus di Linux (Node 24). Di Windows dan macOS belum dijalankan sejak perbaikan terakhir |
 | Akun Topview asli | Login, saldo, daftar canvas, daftar model, perkiraan biaya, dan klip video sampai berkasnya tersimpan sudah jalan (November 2026) |
-| Linux dan Windows | Dipakai tim di Linux berbasis Arch dan di Windows |
-| macOS | Paket dibangun dan diuji otomatis di runner GitHub (aplikasi terbuka, server menjawab). Belum pernah dicoba tim di Mac sungguhan |
-| Paket `.rpm` | Dibangun, belum diuji |
+| Linux | Dipakai tim di Linux berbasis Arch. AppImage hasil build lulus uji paket (aplikasi terbuka, server menjawab, server ikut berhenti) |
+| Windows | Dipakai tim lewat pemasang NSIS. Belum dibangun ulang sejak perubahan lintas platform terakhir |
+| macOS | Kode dan konfigurasi paket sudah ada. Belum pernah dibangun atau dijalankan |
 | Lip sync ke lagu unggahan | Belum terbukti |
 
 Antarmuka hanya berbahasa Indonesia.

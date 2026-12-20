@@ -16,7 +16,7 @@ Proyek pembuatan video musik (MV) AI "Great To Grow" untuk kegiatan Goal Setting
 - Aplikasi lokal (Node, tanpa build) untuk scene, panel, dan generate gambar lewat MCP Topview. Jalankan dengan `npm start` di `storyboard/`, buka http://localhost:4317. Rincian di `storyboard/README.md`.
 - Multi-proyek: halaman awal adalah menu proyek, isi tiap proyek ada di `storyboard/data/projects/<id>/`. Koneksi Topview dan saldo dipakai bersama semua proyek. Rute API proyek berawalan `/api/projects/<id>/`.
 - Aplikasi punya login OAuth sendiri ke Topview, terpisah dari login plugin di Claude Code. Token ada di `storyboard/data/auth.json`: jangan dibaca, ditampilkan, atau di-commit.
-- `npm test` menjalankan lebih dari 1.000 tes (1.024 pada 29 November 2026), termasuk alur generate melawan server MCP tiruan. Tes tidak memakai kredit. Di Windows dua tes gagal karena path, bukan karena kode aplikasi: `test/codex-api.test.mjs` dan `test/kanvas-topview.test.mjs`.
+- `npm test` menjalankan lebih dari 1.000 tes (1.026 pada 20 Desember 2026, semua lulus di Linux dengan Node 24), termasuk alur generate melawan server MCP tiruan. Tes tidak memakai kredit dan butuh Node 22 ke atas. `npm test` menjalankan empat berkas sekaligus; dengan semua inti CPU sibuk, tes berbatas waktu gagal bergantian. Dua tes yang dulu gagal di Windows karena path (`test/codex-api.test.mjs`, `test/kanvas-topview.test.mjs`) sudah diubah pada 20 Desember 2026, tetapi perbaikannya belum dijalankan di Windows.
 - Dengan akun Topview asli: login, saldo, daftar canvas, daftar model, dan perkiraan biaya sudah jalan lewat aplikasi (24 November 2026). Submit, pemantauan, dan unduhan klip video sudah jalan sampai berkas tersimpan (29 November 2026, dua klip Seedance 2.5). Generate asli dilakukan Ay dari tombol di aplikasi, bukan oleh agen.
 - Cek kemiripan wajah untuk gambar hasil generate jalan lokal (YuNet + SFace). Bobot model tidak ada di git: jalankan `npm run model:wajah` sekali. Rincian di `storyboard/docs/kontrak-kemiripan-wajah.md`.
 
@@ -27,6 +27,14 @@ Proyek pembuatan video musik (MV) AI "Great To Grow" untuk kegiatan Goal Setting
 - NiteMovie yang dijalankan dari perintah agen berkali-kali mati sendiri pada 29 November 2026, beberapa kali tepat sekitar 10 menit sesudah dibuka, tanpa catatan crash. Membuka lewat `explorer.exe` tidak menyelesaikannya (satu instans bertahan 95 menit, instans berikutnya mati sesudah 10 menit). Penyebabnya belum diketahui. Cara paling aman: Ay membuka aplikasinya sendiri. Membuka lewat tugas terjadwal sekali pakai (induk proses `svchost.exe`) sudah dicoba, tetapi ketahanannya belum terbukti.
 - Jangan membaca `project.json` yang sedang dipakai aplikasi berulang-ulang: di Windows rename simpan aplikasi bisa gagal (EPERM) dan perubahan terakhir menggantung. Ubah data lewat API di `http://127.0.0.1:4317`, atau kerja dari salinan.
 - Sebelum menutup atau memasang ulang, cek `busyCount` di `GET /api/projects`. Jangan menutup aplikasi selagi ada job.
+
+## Repo, lisensi, dan rilis
+
+- Repo publik: `MikuniTensai/film-render-topview` (remote `origin`), dibuat 20 Desember 2026 dari riwayat `main` yang ditulis ulang supaya author memakai email noreply GitHub. Lisensi Apache-2.0.
+- Repo lama menjadi `MikuniTensai/film-render-topview-arsip` (remote `arsip`, private). Di sana ada PR #1 berisi `StoryBOT.exe` (perangkat lunak pihak lain) dan branch `jalur/*` lama.
+- Jangan push branch atau commit dari riwayat lama (`arsip/*`, `jalur/*` yang belum di-rebase) ke `origin`: riwayat itu memuat alamat email pribadi. Commit baru memakai email noreply.
+- Rilis: samakan versi di `storyboard/package.json`, `storyboard/src-tauri/tauri.conf.json`, dan `storyboard/src-tauri/Cargo.toml`, lalu push tag `v<versi>`. `.github/workflows/rilis.yml` membangun paket Linux, Windows, dan macOS, menjalankan `storyboard/scripts/uji-paket.mjs` di tiap runner, lalu membuat draf rilis. Pada 20 Desember 2026 workflow ini belum pernah selesai dijalankan di GitHub; jalur Linux-nya sudah dicoba di kontainer Ubuntu 22.04 lokal.
+- macOS: kode dan konfigurasi paket ada sejak 20 Desember 2026, belum pernah dibangun atau dijalankan.
 
 ## Batasan yang sudah diketahui
 
