@@ -1,0 +1,38 @@
+name: Tes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tes:
+    name: Tes (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    defaults:
+      run:
+        working-directory: storyboard
+    env:
+      # Tes tidak membuka Electron; binernya (sekitar 100 MB) tidak perlu diunduh.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: storyboard/package-lock.json
+      - run: npm ci
+      # Tes memakai server MCP tiruan: tidak butuh akun Topview dan tidak memakai kredit.
+      - run: npm run test:ci

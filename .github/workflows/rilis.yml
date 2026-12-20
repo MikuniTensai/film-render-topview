@@ -1,0 +1,173 @@
+name: Rilis
+
+# Tag v* membangun paket untuk Linux, Windows, dan macOS, menguji tiap paket, lalu membuat draf rilis.
+# Jalankan manual (workflow_dispatch) untuk membangun dan menguji tanpa membuat rilis.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rilis-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  paket:
+    name: Paket ${{ matrix.nama }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu tertua yang masih tersedia, supaya AppImage jalan di glibc lama.
+          - { nama: Linux x64, os: ubuntu-22.04, id: linux-x64 }
+          - { nama: Windows x64, os: windows-2025, id: windows-x64 }
+          - { nama: macOS Apple Silicon, os: macos-15, id: macos-arm64 }
+          - { nama: macOS Intel, os: macos-15-intel, id: macos-x64 }
+    defaults:
+      run:
+        shell: bash
+        working-directory: storyboard
+    env:
+      # Paket memakai Tauri; biner Electron (sekitar 100 MB) tidak perlu diunduh.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: storyboard/package-lock.json
+
+      - name: Versi tag sama dengan versi aplikasi
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          node -e '
+            const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            const versi = { "package.json": require("./package.json").version, "tauri.conf.json": require("./src-tauri/tauri.conf.json").version };
+            for (const [berkas, v] of Object.entries(versi)) {
+              if (v !== tag) { console.error(`Tag ${tag} tidak sama dengan versi ${v} di ${berkas}.`); process.exit(1); }
+            }
+          '
+
+      - name: Pustaka sistem (Linux)
+        if: runner.os == 'Linux'
+        # Plugin GStreamer yang terpasang di sini ikut masuk AppImage (bundleMediaFramework). Sengaja hanya base dan
+        # good (LGPL): libav, bad, dan ugly membawa codec berlisensi GPL atau berpaten, jadi tidak ikut dibagikan.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            libfuse2 xvfb dbus imagemagick
+
+      - run: npm ci
+
+      - name: Bangun paket
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            npx tauri build --config src-tauri/tauri.rilis-linux.conf.json
+          else
+            npx tauri build
+          fi
+
+      - name: Tes unit Rust
+        working-directory: storyboard/src-tauri
+        run: cargo test --locked
+
+      - name: Uji paket (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          Xvfb :99 -screen 0 1440x900x24 >/dev/null 2>&1 &
+          export DISPLAY=:99
+          sleep 2
+          # Runner tidak punya FUSE untuk pengguna biasa; AppImage dibuka dengan mengekstrak dirinya dulu.
+          APPIMAGE_EXTRACT_AND_RUN=1 dbus-run-session -- \
+            node scripts/uji-paket.mjs src-tauri/target/release/bundle/appimage/*.AppImage --layar "$RUNNER_TEMP/layar/linux-appimage.png"
+          sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb
+          dbus-run-session -- node scripts/uji-paket.mjs /usr/bin/nitemovie --layar "$RUNNER_TEMP/layar/linux-deb.png"
+
+      - name: Uji paket (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          pemasang=$(ls src-tauri/target/release/bundle/nsis/*-setup.exe)
+          powershell -NoProfile -Command "Start-Process -FilePath '$(cygpath -w "$pemasang")' -ArgumentList '/S' -Wait"
+          ls -la "$LOCALAPPDATA/NiteMovie"
+          node scripts/uji-paket.mjs "$LOCALAPPDATA/NiteMovie/nitemovie.exe" --layar "$RUNNER_TEMP/layar/windows.png"
+
+      - name: Uji paket (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          dmg=$(ls src-tauri/target/release/bundle/dmg/*.dmg)
+          hdiutil attach "$dmg" -nobrowse -mountpoint "$RUNNER_TEMP/dmg"
+          cp -R "$RUNNER_TEMP/dmg/NiteMovie.app" "$RUNNER_TEMP/NiteMovie.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          app="$RUNNER_TEMP/NiteMovie.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E 'Signature|Identifier|flags|TeamIdentifier' || true
+          find "$app" -path '*aplikasi-node/node/bin/node' -exec {} --version \;
+          # Hanya catatan: tanpa sertifikat Apple Developer, Gatekeeper diperkirakan menolak.
+          spctl --assess --type execute -vv "$app" || true
+          node scripts/uji-paket.mjs "$app/Contents/MacOS/nitemovie" --layar "$RUNNER_TEMP/layar/${{ matrix.id }}.png"
+
+      - name: Simpan tangkapan layar uji
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: layar-${{ matrix.id }}
+          path: ${{ runner.temp }}/layar/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Simpan paket
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paket-${{ matrix.id }}
+          path: |
+            storyboard/src-tauri/target/release/bundle/appimage/*.AppImage
+            storyboard/src-tauri/target/release/bundle/deb/*.deb
+            storyboard/src-tauri/target/release/bundle/rpm/*.rpm
+            storyboard/src-tauri/target/release/bundle/nsis/*-setup.exe
+            storyboard/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+          # Paket sudah terkompresi; mengompresnya lagi hanya menambah waktu.
+          compression-level: 0
+
+  rilis:
+    name: Draf rilis
+    needs: paket
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: paket-*
+          path: paket
+          merge-multiple: true
+      - name: Kumpulkan paket dan hitung sha256
+        run: |
+          mkdir rilis
+          find paket -type f -exec mv {} rilis/ \;
+          cd rilis
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      # Bukti bahwa tiap berkas dibangun workflow ini dari commit bertag, bisa dicek dengan `gh attestation verify`.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: rilis/*
+      - name: Buat draf rilis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" rilis/* \
+            --draft --verify-tag \
+            --title "NiteMovie ${GITHUB_REF_NAME#v}" \
+            --notes-file .github/catatan-rilis.md --generate-notes
