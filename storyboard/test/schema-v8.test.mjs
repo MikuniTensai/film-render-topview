@@ -25,7 +25,12 @@ before(async () => {
   await store.flushWrites();
 });
 
-after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+// Penyimpanan store berjalan di belakang; folder dihapus sesudah tulisannya selesai, kalau tidak rmSync bisa
+// gagal ENOTEMPTY (terjadi di runner macOS).
+after(async () => {
+  await store.flushWrites();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
 
 /** Tanpa field versi 8, dan tanpa `music.timing` versi 9 (schema-v9.test.mjs). */
 function withoutV8(project) {

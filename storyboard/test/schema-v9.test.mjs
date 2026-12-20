@@ -26,7 +26,12 @@ before(async () => {
   await store.flushWrites();
 });
 
-after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+// Penyimpanan store berjalan di belakang; folder dihapus sesudah tulisannya selesai, kalau tidak rmSync bisa
+// gagal ENOTEMPTY (terjadi di runner macOS).
+after(async () => {
+  await store.flushWrites();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
 
 test('versi 8 naik ke 9: hanya music.timing bawaan yang bertambah', () => {
   assert.equal(store.PROJECT_VERSION, 9);

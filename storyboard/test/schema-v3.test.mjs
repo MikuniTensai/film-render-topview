@@ -44,7 +44,12 @@ before(async () => {
   await store.flushWrites();
 });
 
-after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+// Penyimpanan store berjalan di belakang; folder dihapus sesudah tulisannya selesai, kalau tidak rmSync bisa
+// gagal ENOTEMPTY (terjadi di runner macOS).
+after(async () => {
+  await store.flushWrites();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
 
 // Sejak skema 4 versi 2 naik langsung ke versi terbaru; field versi 4 diuji di schema-v4.test.mjs.
 test('versi 2 naik ke 3 dengan nilai bawaan, isi lama tidak berubah', () => {

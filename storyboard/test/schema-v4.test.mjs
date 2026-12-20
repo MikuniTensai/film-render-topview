@@ -68,7 +68,12 @@ before(async () => {
   await store.flushWrites();
 });
 
-after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+// Penyimpanan store berjalan di belakang; folder dihapus sesudah tulisannya selesai, kalau tidak rmSync bisa
+// gagal ENOTEMPTY (terjadi di runner macOS).
+after(async () => {
+  await store.flushWrites();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
 
 // ---------- A1: migrasi ----------
 

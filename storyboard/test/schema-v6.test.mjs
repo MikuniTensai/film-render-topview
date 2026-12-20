@@ -63,7 +63,12 @@ before(async () => {
   await store.flushWrites();
 });
 
-after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+// Penyimpanan store berjalan di belakang; folder dihapus sesudah tulisannya selesai, kalau tidak rmSync bisa
+// gagal ENOTEMPTY (terjadi di runner macOS).
+after(async () => {
+  await store.flushWrites();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
 
 // Versi terbaru 8 (schema-v8.test.mjs); field versi 6 tetap diperiksa di sini.
 test('versi 5 naik ke terbaru: faceImages [] di tiap aset, field lain utuh, salinan project.v5.json', () => {

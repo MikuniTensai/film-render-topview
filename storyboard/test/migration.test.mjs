@@ -52,7 +52,9 @@ before(async () => {
   await store.flushWrites();
 });
 
-after(() => {
+after(async () => {
+  // Sama seperti schema-v*: tunggu penyimpanan store selesai sebelum folder dihapus.
+  await store.flushWrites();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 

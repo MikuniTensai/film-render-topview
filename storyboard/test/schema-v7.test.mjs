@@ -74,7 +74,12 @@ before(async () => {
   await store.flushWrites();
 });
 
-after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+// Penyimpanan store berjalan di belakang; folder dihapus sesudah tulisannya selesai, kalau tidak rmSync bisa
+// gagal ENOTEMPTY (terjadi di runner macOS).
+after(async () => {
+  await store.flushWrites();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
 
 test('versi 6 berbentuk data Ay naik ke terbaru: 12 scene, 6 aset, gambar, dan klip utuh; hanya field baru yang bertambah', () => {
   const project = store.getProject(GTG_ID);
