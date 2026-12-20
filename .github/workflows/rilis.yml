@@ -1,10 +1,17 @@
 name: Rilis
 
 # Tag v* membangun paket untuk Linux, Windows, dan macOS, menguji tiap paket, lalu membuat draf rilis.
-# Jalankan manual (workflow_dispatch) untuk membangun dan menguji tanpa membuat rilis.
+# PR yang mengubah pemaketan dan jalan manual (workflow_dispatch) membangun dan menguji tanpa membuat rilis.
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - 'storyboard/src-tauri/**'
+      - 'storyboard/scripts/siapkan-tauri.mjs'
+      - 'storyboard/scripts/uji-paket.mjs'
+      - 'storyboard/package-lock.json'
+      - '.github/workflows/rilis.yml'
   workflow_dispatch:
 
 permissions:
