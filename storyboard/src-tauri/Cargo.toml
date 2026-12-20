@@ -3,6 +3,7 @@ name = "nitemovie"
 version = "0.1.0"
 description = "NiteMovie: Papan Storyboard dalam jendela desktop Tauri"
 edition = "2021"
+license = "Apache-2.0"
 publish = false
 
 # Versi dipatok ke rilis stabil yang sudah lebih dari dua minggu saat dipilih (25 Nov 2026):

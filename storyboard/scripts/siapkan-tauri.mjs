@@ -9,15 +9,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchFaceModels } from './unduh-model-wajah.mjs';
 
-// Node LTS (Krypton) rilis 10 Nov 2026, rilis keamanan. sha256 dari
-// https://nodejs.org/dist/v24.22.3/SHASUMS256.txt baris node-v24.22.3-linux-x64.tar.xz dan node-v24.22.3-win-x64.zip.
+// Node LTS (Krypton) rilis 10 Nov 2026, rilis keamanan. sha256 dari baris berkas yang sama di
+// https://nodejs.org/dist/v24.22.3/SHASUMS256.txt. Kunci: process.platform-process.arch mesin yang membangun.
 const NODE_VERSION = 'v24.22.3';
+const NODE_BUILDS = {
+  'linux-x64': { name: 'linux-x64', ext: 'tar.xz', sha256: '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb' },
+  'win32-x64': { name: 'win-x64', ext: 'zip', sha256: 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f' },
+  'darwin-arm64': { name: 'darwin-arm64', ext: 'tar.gz', sha256: 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd' },
+  'darwin-x64': { name: 'darwin-x64', ext: 'tar.gz', sha256: '977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7' },
+};
 const WINDOWS = process.platform === 'win32';
-const top = `node-${NODE_VERSION}-${WINDOWS ? 'win' : 'linux'}-x64`;
-const NODE_TARBALL = WINDOWS ? `${top}.zip` : `${top}.tar.xz`;
-const NODE_SHA256 = WINDOWS
-  ? 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
-  : '4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb';
+const build = NODE_BUILDS[`${process.platform}-${process.arch}`];
+if (!build) {
+  throw new Error(`Belum ada Node bawaan untuk ${process.platform}-${process.arch}. Yang tersedia: ${Object.keys(NODE_BUILDS).join(', ')}.`);
+}
+const top = `node-${NODE_VERSION}-${build.name}`;
+const NODE_TARBALL = `${top}.${build.ext}`;
+const NODE_SHA256 = build.sha256;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dest = path.join(root, 'src-tauri', 'aplikasi-node');
@@ -73,7 +81,8 @@ const nodeIn = WINDOWS ? 'node.exe' : 'bin/node';
 const nodeOut = path.join(dest, 'node', ...nodeIn.split('/'));
 // tar bawaan Windows (bsdtar) bisa membuka zip; tar Git Bash di PATH tidak, jadi path-nya ditulis lengkap.
 const tar = WINDOWS ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-execFileSync(tar, [WINDOWS ? '-xf' : '-xJf', tarball, '-C', unpack, `${top}/${nodeIn}`, `${top}/LICENSE`]);
+// -xf saja: GNU tar dan bsdtar mengenali sendiri xz, gzip, dan zip saat membaca.
+execFileSync(tar, ['-xf', tarball, '-C', unpack, `${top}/${nodeIn}`, `${top}/LICENSE`]);
 mkdirSync(path.dirname(nodeOut), { recursive: true });
 renameSync(path.join(unpack, top, ...nodeIn.split('/')), nodeOut);
 renameSync(path.join(unpack, top, 'LICENSE'), path.join(dest, 'node', 'LICENSE'));

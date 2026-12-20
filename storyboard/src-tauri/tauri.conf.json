@@ -18,7 +18,11 @@
     "active": true,
     "targets": ["appimage"],
     "category": "Video",
+    "publisher": "Nitedreamworks",
+    "copyright": "Copyright 2026 Nitedreamworks",
+    "homepage": "https://github.com/MikuniTensai/film-render-topview",
     "shortDescription": "Scene, panel, dan generate gambar lewat Topview",
+    "longDescription": "Papan storyboard untuk video musik: susun scene dan panel, buat gambar dan klip lewat akun Topview sendiri, hasilnya tersimpan di komputer ini.",
     "icon": ["icons/icon.png"],
     "resources": {
       "aplikasi-node/": "aplikasi-node/"
@@ -26,6 +30,9 @@
     "linux": {
       "appimage": {
         "bundleMediaFramework": false
+      },
+      "deb": {
+        "recommends": ["gstreamer1.0-libav"]
       }
     }
   }

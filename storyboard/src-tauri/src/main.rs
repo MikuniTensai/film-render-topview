@@ -9,7 +9,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -121,7 +121,7 @@ fn build_window(app: &AppHandle, origin: &str) -> tauri::Result<WebviewWindow> {
         .build()
 }
 
-// Halaman bawaan (frontendDist) disajikan di tauri://localhost di Linux, tetapi di Windows
+// Halaman bawaan (frontendDist) disajikan di tauri://localhost di Linux dan macOS, tetapi di Windows
 // WebView2 memakai http://tauri.localhost. Tanpa pengecualian ini halaman memuat ikut dibuka di browser.
 #[cfg(windows)]
 const BUNDLED_ORIGIN: &str = "http://tauri.localhost";
@@ -129,7 +129,12 @@ const BUNDLED_ORIGIN: &str = "http://tauri.localhost";
 const BUNDLED_ORIGIN: &str = "tauri://localhost";
 
 fn is_bundled_page(url: &Url) -> bool {
-    url.origin() == Url::parse(BUNDLED_ORIGIN).expect("origin bawaan valid").origin()
+    let bundled = Url::parse(BUNDLED_ORIGIN).expect("origin bawaan valid");
+    // Bukan url.origin(): tauri:// bukan skema khusus, jadi origin-nya buram dan tidak pernah sama dengan origin lain.
+    // Akibatnya di Linux halaman bawaan dulu selalu dianggap alamat luar dan pesan galat tidak pernah tampil.
+    url.scheme() == bundled.scheme()
+        && url.host_str() == bundled.host_str()
+        && url.port_or_known_default() == bundled.port_or_known_default()
 }
 
 #[cfg(windows)]
@@ -158,12 +163,18 @@ fn open_external(url: &Url) {
     }
 }
 
+// Pembuka alamat bawaan sistem.
+#[cfg(target_os = "macos")]
+const OPENER: &str = "open";
+#[cfg(all(unix, not(target_os = "macos")))]
+const OPENER: &str = "xdg-open";
+
 #[cfg(unix)]
 fn open_external(url: &Url) {
     if !matches!(url.scheme(), "http" | "https") {
         return;
     }
-    let mut cmd = Command::new("xdg-open");
+    let mut cmd = Command::new(OPENER);
     cmd.arg(url.as_str()).stdin(Stdio::null());
     clean_appimage_env(&mut cmd);
     match cmd.spawn() {
@@ -171,7 +182,7 @@ fn open_external(url: &Url) {
         Ok(mut child) => {
             thread::spawn(move || child.wait());
         }
-        Err(err) => eprintln!("xdg-open gagal untuk {url}: {err}"),
+        Err(err) => eprintln!("{OPENER} gagal untuk {url}: {err}"),
     }
 }
 
@@ -213,7 +224,8 @@ fn clean_appimage_env(cmd: &mut Command) {
 // mengarahkan GStreamer ke $APPDIR/usr/lib/gstreamer-1.0 yang tidak ada, dan path bawaan libgstreamer
 // di paket ikut diubah relatif. Tanpa appsink/autoaudiosink WebKitWebProcess abort begitu halaman
 // memuat <audio> atau <video> (rekaman suara di layar Aset), jadi GStreamer diarahkan ke plugin sistem.
-// shortcut: hanya path Arch, NiteMovie dipasang di PC Ay saja; ganti ke bundleMediaFramework bila dibagikan ke distro lain.
+// Hanya path Arch, untuk AppImage hasil build lokal. Paket rilis dari CI membawa pluginnya sendiri
+// (bundleMediaFramework di src-tauri/tauri.rilis-linux.conf.json), jadi pengalihan ini tidak aktif di sana.
 const SYSTEM_GST_PLUGINS: &str = "/usr/lib/gstreamer-1.0";
 
 fn system_gstreamer_env(appdir: Option<&Path>, system: &Path) -> Vec<(&'static str, PathBuf)> {
@@ -271,10 +283,14 @@ fn start_server(app: &AppHandle, port: u16) -> Result<(), (String, String)> {
     cmd.stdin(Stdio::piped())
         .env("STORYBOARD_STOP_ON_STDIN_END", "1")
         .creation_flags(CREATE_NO_WINDOW);
-    #[cfg(unix)]
+    // PR_SET_PDEATHSIG hanya ada di Linux. Di macOS ujung tulis pipa stdin dipegang NiteMovie: bila NiteMovie
+    // mati mendadak sistem menutupnya, server membaca akhir stdin lalu berhenti rapi. Berhenti biasa tetap SIGTERM.
+    #[cfg(all(unix, not(target_os = "linux")))]
+    cmd.stdin(Stdio::piped()).env("STORYBOARD_STOP_ON_STDIN_END", "1");
+    #[cfg(target_os = "linux")]
     cmd.stdin(Stdio::null());
     // Server ikut berhenti (SIGTERM, sempat menyimpan project.json) bila NiteMovie mati mendadak.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     unsafe {
         cmd.pre_exec(|| {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
@@ -287,7 +303,7 @@ fn start_server(app: &AppHandle, port: u16) -> Result<(), (String, String)> {
         (
             "Node.js tidak bisa dijalankan".to_string(),
             format!(
-                "NiteMovie butuh Node.js 20 atau lebih baru ({}): {err}{NODE_HINT}",
+                "NiteMovie butuh Node.js 22 atau lebih baru ({}): {err}{NODE_HINT}",
                 node.display()
             ),
         )
@@ -305,12 +321,15 @@ fn start_server(app: &AppHandle, port: u16) -> Result<(), (String, String)> {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
 const PORT_CHECK: &str = "netstat -ano | findstr :";
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+const PORT_CHECK: &str = "lsof -nP -iTCP:";
+#[cfg(all(unix, not(target_os = "macos")))]
 const PORT_CHECK: &str = "ss -ltnp | grep ";
 #[cfg(windows)]
 const NODE_HINT: &str = "";
+// Paket rilis membawa Node sendiri; petunjuk ini hanya muncul pada build tanpa Node bawaan.
 #[cfg(unix)]
-const NODE_HINT: &str = "\n\nPasang dengan: sudo pacman -S nodejs";
+const NODE_HINT: &str = "\n\nPasang Node.js 22 atau lebih baru dari https://nodejs.org atau pengelola paket sistem.";
 
 /// Padanan PR_SET_PDEATHSIG: server (beserta proses Claude/Codex anaknya) masuk Job Object
 /// KILL_ON_JOB_CLOSE. Handle sengaja tidak pernah ditutup; Windows menutupnya saat NiteMovie
@@ -469,15 +488,17 @@ fn home() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{var} tidak diset")))
 }
 
-/// STORYBOARD_DATA_DIR bila diset, selain itu $XDG_DATA_HOME/NiteMovie (~/.local/share/NiteMovie),
-/// atau %APPDATA%\NiteMovie di Windows.
+/// STORYBOARD_DATA_DIR bila diset, selain itu $XDG_DATA_HOME/NiteMovie (~/.local/share/NiteMovie) di Linux,
+/// ~/Library/Application Support/NiteMovie di macOS, atau %APPDATA%\NiteMovie di Windows.
 fn data_dir() -> io::Result<PathBuf> {
     if let Some(dir) = env::var_os("STORYBOARD_DATA_DIR").filter(|d| !d.is_empty()) {
         // Diubah jadi path absolut karena server berjalan dari folder aplikasi, bukan folder kerja ini.
         return Ok(env::current_dir()?.join(dir));
     }
     let home = home()?;
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    let base = home.join("Library/Application Support");
+    #[cfg(all(unix, not(target_os = "macos")))]
     let base = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
