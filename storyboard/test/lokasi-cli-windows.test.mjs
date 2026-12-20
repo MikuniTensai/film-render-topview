@@ -16,7 +16,8 @@ const KEYS = ['STORYBOARD_CLAUDE_BIN', 'STORYBOARD_CODEX_BIN', 'PATH', 'HOME', '
 const touch = (...parts) => {
   const file = path.join(root, ...parts);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, parts.at(-1).endsWith('.exe') ? 'MZ' : '#!/bin/sh\n');
+  // Mode 755: isExecutable memeriksa X_OK, yang di Linux dan macOS butuh bit eksekusi (di Windows selalu lolos).
+  fs.writeFileSync(file, parts.at(-1).endsWith('.exe') ? 'MZ' : '#!/bin/sh\n', { mode: 0o755 });
   return file;
 };
 const dir = (name) => {

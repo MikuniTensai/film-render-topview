@@ -183,7 +183,8 @@ test('generate Codex: flag exec, folder job sementara, gambar tersimpan sebagai 
   assert.equal(path.dirname(flag('--output-last-message')), jobDir);
   assert.equal(call.images.length, 2);
   for (const file of call.images) assert.equal(path.dirname(file), path.join(dataDir, 'projects', projectId, 'assets'));
-  assert.match(call.stdin, new RegExp(`at exactly this path: ${jobDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/hasil\\.png`));
+  // path.join, bukan "/": di Windows pemisahnya "\\" dan server menyusun path ini dengan path.join juga.
+  assert.ok(call.stdin.includes(`at exactly this path: ${path.join(jobDir, 'hasil.png')}`), call.stdin);
   assert.match(call.stdin, /1\. <<@image1>> is Afris: main character reference\./);
   assert.match(call.stdin, /2\. <<@image2>> is a face close-up of Afris, the same person as <<@image1>>\./);
   assert.match(call.stdin, /a plain name in the prompt means that same person/);

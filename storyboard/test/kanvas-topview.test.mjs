@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { UPLOAD_HOST, startFakeTopview } from './fake-topview.mjs';
 import { kanvasAyProject } from './fixtures/kanvas-proyek.mjs';
 
-const SERVER_DIR = new URL('../server/', import.meta.url).pathname;
+// fileURLToPath, bukan .pathname: di Windows .pathname menghasilkan "/C:/..." yang bukan path sah.
+const SERVER_DIR = fileURLToPath(new URL('../server/', import.meta.url));
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const CANVAS = 'canvas_uji';
 const realFetch = globalThis.fetch;
@@ -125,18 +126,9 @@ test('KN3.4: set_topview_canvas_node_parent tiruan mengikuti KN1: kartu aset men
 });
 
 test('KN3.5: tidak ada tool hapus di kode server, dan modul Rapikan tidak memanggil submit', () => {
-  const count = (pattern, files) => {
-    try {
-      return execFileSync('grep', ['-c', pattern, ...files], { cwd: SERVER_DIR, encoding: 'utf8' })
-        .trim()
-        .split('\n')
-        .reduce((sum, line) => sum + Number(line.split(':').pop()), 0);
-    } catch (err) {
-      // grep keluar dengan kode 1 bila tidak ada baris yang cocok.
-      if (err.status === 1) return 0;
-      throw err;
-    }
-  };
+  // Dihitung di Node, tanpa grep: Windows tidak punya grep di PATH.
+  const count = (pattern, files) =>
+    files.reduce((sum, name) => sum + fs.readFileSync(path.join(SERVER_DIR, name), 'utf8').split('\n').filter((line) => line.includes(pattern)).length, 0);
   const all = fs.readdirSync(SERVER_DIR).filter((name) => name.endsWith('.mjs'));
   assert.equal(count('delete_topview_canvas', all), 0);
   assert.equal(count('submit_topview_canvas_generation_task', ['canvas-layout.mjs', 'canvas-ledger.mjs', 'canvas-tidy.mjs', 'canvas-routes.mjs']), 0);

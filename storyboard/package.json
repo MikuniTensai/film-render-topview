@@ -2,18 +2,20 @@
   "name": "storyboard-great-to-grow",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "description": "Papan storyboard lokal untuk MV Great To Grow. Gambar dibuat lewat MCP Topview.",
   "type": "module",
   "scripts": {
     "start": "node server/index.mjs",
-    "test": "node --import ./test/spawn-windows.mjs --test test/",
+    "test": "node --import ./test/spawn-windows.mjs --test --test-concurrency=4 \"test/*.test.mjs\"",
+    "test:ci": "node --import ./test/spawn-windows.mjs --test --test-concurrency=2 \"test/*.test.mjs\"",
     "desktop": "electron desktop/main.mjs",
     "model:wajah": "node scripts/unduh-model-wajah.mjs",
     "tauri:siapkan": "node scripts/siapkan-tauri.mjs",
     "tauri:build": "tauri build"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "dependencies": {
     "@fontsource/lato": "^5.3.0",
