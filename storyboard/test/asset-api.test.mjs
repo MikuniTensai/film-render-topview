@@ -45,7 +45,10 @@ async function upload(projectId, assetId, bytes, { type = 'image/png', name, ori
 
 const inProject = (projectId, route = '') => `/api/projects/${projectId}${route}`;
 const project = async (projectId = mv) => (await api('GET', inProject(projectId))).data;
-const mcpCalls = () => fake.state.calls.length;
+// Pembukuan latar sesudah generate di before() (saldo, log kredit) bisa tiba saat tes berjalan (terjadi di runner
+// Ubuntu), jadi tidak ikut dihitung. Yang diperiksa: rute aset dan rute Claude tidak memanggil Topview.
+const LATAR = new Set(['topview_get_credit', 'topview_list_credit_logs']);
+const mcpCalls = () => fake.state.calls.filter((call) => !LATAR.has(call.name)).length;
 const submits = () => fake.callsTo('submit_topview_canvas_generation_task');
 const newAsset = async (body, projectId = mv) => (await api('POST', inProject(projectId, '/assets'), body)).data.asset;
 
