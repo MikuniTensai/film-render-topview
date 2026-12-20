@@ -96,6 +96,22 @@ jobs:
           sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb
           dbus-run-session -- node scripts/uji-paket.mjs /usr/bin/nitemovie --layar "$RUNNER_TEMP/layar/linux-deb.png"
 
+      # Runner-nya Ubuntu, jadi rpm dipasang di kontainer Fedora bersih: dnf harus bisa memenuhi dependensinya.
+      - name: Uji paket rpm (Fedora)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm \
+            -v "$PWD/src-tauri/target/release/bundle/rpm:/paket:ro" \
+            -v "$PWD/scripts:/skrip:ro" \
+            -v "$RUNNER_TEMP/layar:/hasil" \
+            fedora:45 bash -euo pipefail -c '
+              dnf install -y -q /paket/*.rpm nodejs xorg-x11-server-Xvfb dbus-daemon procps-ng ImageMagick > /dev/null
+              Xvfb :99 -screen 0 1440x900x24 >/dev/null 2>&1 &
+              export DISPLAY=:99
+              sleep 2
+              dbus-run-session -- node /skrip/uji-paket.mjs /usr/bin/nitemovie --layar /hasil/linux-rpm.png
+            '
+
       - name: Uji paket (Windows)
         if: runner.os == 'Windows'
         run: |

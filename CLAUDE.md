@@ -33,8 +33,11 @@ Proyek pembuatan video musik (MV) AI "Great To Grow" untuk kegiatan Goal Setting
 - Repo publik: `MikuniTensai/film-render-topview` (remote `origin`), dibuat 20 Desember 2026 dari riwayat `main` yang ditulis ulang supaya author memakai email noreply GitHub. Lisensi Apache-2.0.
 - Repo lama menjadi `MikuniTensai/film-render-topview-arsip` (remote `arsip`, private). Di sana ada PR #1 berisi `StoryBOT.exe` (perangkat lunak pihak lain) dan branch `jalur/*` lama.
 - Jangan push branch atau commit dari riwayat lama (`arsip/*`, `jalur/*` yang belum di-rebase) ke `origin`: riwayat itu memuat alamat email pribadi. Commit baru memakai email noreply.
-- Rilis: samakan versi di `storyboard/package.json`, `storyboard/src-tauri/tauri.conf.json`, dan `storyboard/src-tauri/Cargo.toml`, lalu push tag `v<versi>`. `.github/workflows/rilis.yml` membangun paket Linux, Windows, dan macOS, menjalankan `storyboard/scripts/uji-paket.mjs` di tiap runner, lalu membuat draf rilis. Pada 20 Desember 2026 workflow ini belum pernah selesai dijalankan di GitHub; jalur Linux-nya sudah dicoba di kontainer Ubuntu 22.04 lokal.
-- macOS: kode dan konfigurasi paket ada sejak 20 Desember 2026, belum pernah dibangun atau dijalankan.
+- Rilis: samakan versi di `storyboard/package.json`, `storyboard/src-tauri/tauri.conf.json`, dan `storyboard/src-tauri/Cargo.toml`, lalu push tag `v<versi>`. `.github/workflows/rilis.yml` membangun paket Linux, Windows, dan macOS, menjalankan `storyboard/scripts/uji-paket.mjs` di tiap runner, lalu membuat draf rilis. Workflow yang sama jalan tanpa membuat rilis pada PR yang mengubah pemaketan. Pada 20 Desember 2026 keempat job lulus: Linux x64 (AppImage, `.deb`, `.rpm`), Windows x64 (NSIS), macOS Apple Silicon, dan macOS Intel.
+- macOS: paket terbangun dan lulus uji paket di runner GitHub macOS 15 (20 Desember 2026). Belum pernah dipakai di Mac sungguhan. Tanda tangan ad-hoc, jadi Gatekeeper menolak saat pertama dibuka.
+- AppImage rilis tidak membawa dekoder H.264 dan AAC (libav sengaja tidak dipaketkan: GPL dan paten), jadi klip MP4 tidak bisa diputar di dalamnya. `.deb`, `.rpm`, dan build lokal memakai GStreamer sistem.
+- Bagian Musik butuh `ffprobe` (paket ffmpeg) di PATH. Runner GitHub tidak membawanya, jadi `tes.yml` memasang ffmpeg dulu.
+- Kalau semua job Actions gagal dalam beberapa detik tanpa satu langkah pun jalan, penyebabnya ada di anotasi job (`gh api repos/<repo>/check-runs/<id job>/annotations`), bukan di log.
 
 ## Batasan yang sudah diketahui
 

@@ -62,16 +62,17 @@ Butuh Rust dan Xcode Command Line Tools. `npm run tauri:build` menghasilkan `src
 - Tanda tangan ad-hoc (`signingIdentity: "-"`), tanpa sertifikat Apple Developer dan tanpa notarisasi. Gatekeeper menolak saat pertama dibuka; langkah membukanya ada di README utama.
 - macOS tidak punya `PR_SET_PDEATHSIG`: server dijalankan dengan `STORYBOARD_STOP_ON_STDIN_END=1` dan pipa stdin yang dipegang NiteMovie. Bila NiteMovie mati mendadak, pipa tertutup dan server berhenti rapi. Menutup jendela tetap lewat SIGTERM.
 - Alamat luar dibuka dengan `open`.
-- Belum pernah dibangun atau dijalankan di macOS. Workflow rilis membangunnya di runner GitHub dan menjalankan `scripts/uji-paket.mjs` di sana.
+- Terbukti di runner GitHub macOS 15 (20 Desember 2026), Apple Silicon dan Intel: paket terbangun, `codesign --verify` lulus, `spctl` menolak (tanda tangan ad-hoc, sesuai perkiraan), dan `scripts/uji-paket.mjs` lulus. Belum pernah dipakai di Mac sungguhan, jadi alur Gatekeeper untuk berkas hasil unduhan belum dicoba.
 - Keluar lewat Cmd+Q tidak melewati langkah "simpan sisa ketikan" yang dijalankan saat jendela ditutup. Server tetap berhenti rapi, tetapi ketikan pada setengah detik terakhir bisa belum terkirim.
 
 ### Paket rilis
 
-Paket untuk halaman rilis GitHub dibangun `.github/workflows/rilis.yml` saat tag `v*` di-push: Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS), dan macOS (dua `.dmg`). Tiap paket dibuka `scripts/uji-paket.mjs` di runner-nya sebelum diunggah. Workflow ini belum pernah selesai dijalankan di GitHub; jalur Linux-nya sudah dicoba di kontainer Ubuntu 22.04 lokal.
+Paket untuk halaman rilis GitHub dibangun `.github/workflows/rilis.yml` saat tag `v*` di-push: Linux (AppImage, `.deb`, `.rpm`), Windows (NSIS), dan macOS (dua `.dmg`). Tiap paket dibuka `scripts/uji-paket.mjs` di runner-nya sebelum diunggah. Workflow yang sama jalan tanpa membuat rilis pada PR yang mengubah pemaketan. Pada 20 Desember 2026 keempat job (Linux x64, Windows x64, macOS Apple Silicon, macOS Intel) lulus.
 
-- Build Linux untuk rilis memakai `src-tauri/tauri.rilis-linux.conf.json`: tiga format paket, dan AppImage membawa plugin GStreamer dari Ubuntu 22.04 (`bundleMediaFramework: true`), karena plugin GStreamer sistem lain tidak cocok dengan pustaka GStreamer yang ikut di AppImage. Hanya plugin base dan good yang ikut, jadi H.264 dan AAC tidak tersedia di AppImage rilis.
+- Build Linux untuk rilis memakai `src-tauri/tauri.rilis-linux.conf.json`: tiga format paket, dan AppImage membawa plugin GStreamer dari Ubuntu 22.04 (`bundleMediaFramework: true`), karena plugin GStreamer sistem lain tidak cocok dengan pustaka GStreamer yang ikut di AppImage. Hanya plugin base dan good yang ikut (106 plugin, dicek dari isi AppImage), tanpa libav, jadi tidak ada dekoder H.264 dan AAC: klip MP4 dan lagu M4A tidak bisa diputar di AppImage rilis. libav tidak dipaketkan karena FFmpeg di Ubuntu dibangun dengan bagian GPL dan kedua codec itu berpaten. Pemutarannya sendiri belum diuji di AppImage rilis; kesimpulan ini dari daftar plugin dan dari hook AppImage yang hanya membaca plugin bawaan.
 - Build lokal (`npm run tauri:build`) tetap seperti sebelumnya: AppImage tanpa plugin media, memakai GStreamer sistem di path Arch.
-- Paket `.deb` merekomendasikan `gstreamer1.0-libav` supaya klip MP4 bisa diputar.
+- Paket `.deb` merekomendasikan `gstreamer1.0-libav` supaya klip MP4 bisa diputar, dan `ffmpeg` untuk bagian Musik.
+- Paket `.rpm` bergantung pada `libwebkit2gtk-4.1.so.0` dan `libgtk-3.so.0`. Dipasang dengan `dnf` di kontainer Fedora 45 bersih dan lulus `scripts/uji-paket.mjs` (20 Desember 2026); workflow rilis mengulang uji itu.
 
 ### Pasang AppImage di menu aplikasi
 
