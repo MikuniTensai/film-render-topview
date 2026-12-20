@@ -261,7 +261,9 @@ test('aset lama tanpa faceCodes: wajah diunggah saat klip dikirim, bermention, t
   const faceNode = Object.values(mapping.faceNodes)[0];
   const faceCode = mapping.faceCodes[faceNode];
   assert.ok(faceNode && faceCode, JSON.stringify(mapping));
-  const submit = await waitFor(() => submits()[before], Boolean, 'submit video');
+  // Dicari lewat prompt klip ini, bukan submits()[before]: tes sebelumnya mengirim klip tanpa menunggu submit-nya,
+  // dan di runner macOS submit itu pernah tiba sesudah `before` dihitung lalu terbaca sebagai milik tes ini.
+  const submit = await waitFor(() => submits().slice(before).find((entry) => /shows the photo\./.test(entry.args.prompt)), Boolean, 'submit video');
   assert.deepEqual(submit.args.inputs[0], { role: 'reference_image', source: { kind: 'canvas_node', nodeId: faceNode }, mention: { shortCode: faceCode } });
   assert.match(submit.args.prompt, new RegExp(`<<@${faceCode}>> shows the photo\\.`));
 
