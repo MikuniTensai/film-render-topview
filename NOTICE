@@ -1,0 +1,24 @@
+NiteMovie (Papan Storyboard)
+Copyright 2026 Nitedreamworks
+
+Kode sumber di repo ini berlisensi Apache License 2.0 (lihat LICENSE).
+
+Paket rilis NiteMovie membawa komponen pihak ketiga berikut, masing-masing dengan lisensinya sendiri:
+
+- Node.js (runtime server lokal), lisensi MIT dan lisensi komponen di dalamnya. Teks lengkapnya ikut di paket:
+  aplikasi-node/node/LICENSE.
+- Tauri, lisensi MIT atau Apache-2.0.
+- @modelcontextprotocol/sdk, lisensi MIT.
+- onnxruntime-web, lisensi MIT.
+- htm, lisensi Apache-2.0.
+- jpeg-js, lisensi BSD-3-Clause.
+- Font Lato lewat @fontsource/lato, lisensi SIL Open Font License 1.1.
+- Phosphor Icons, lisensi MIT (storyboard/public/ikon/LICENSE).
+- Model deteksi wajah YuNet dari OpenCV Zoo, lisensi MIT.
+- Model pengenal wajah SFace dari OpenCV Zoo, lisensi Apache-2.0.
+- Ikon aplikasi: ikon tema Adwaita "video-x-generic", lisensi CC-BY-SA-3.0 atau LGPL-3.0.
+
+Dependensi lain di node_modules berlisensi MIT, ISC, BSD-2-Clause, BSD-3-Clause, atau Apache-2.0; teks lisensinya
+ada di folder tiap paket.
+
+NiteMovie tidak berafiliasi dengan Topview. Nama Topview dipakai hanya untuk menyebut layanan yang dihubungi aplikasi.
