@@ -37,6 +37,7 @@ Sampai itu ada, jalankan dari kode sumber atau bangun paketnya sendiri. Langkahn
 ## Yang perlu disiapkan
 
 - **Akun Topview dan kredit.** Generate gambar, klip, dan musik memakai kredit di akunmu. NiteMovie tidak menjual atau menyediakan kredit. Login dilakukan dari tab Pengaturan lewat halaman izin Topview di browser.
+- **ffmpeg.** Bagian Musik memeriksa tiap berkas audio dengan `ffprobe`, yang ikut dalam ffmpeg: saat lagu atau rekaman suara diunggah, dan saat lagu hasil generate disimpan. Tanpa ffmpeg berkasnya ditolak dengan pesan "ffprobe tidak ditemukan"; bagian lain tetap jalan. Pasang lewat `winget install Gyan.FFmpeg` (Windows), `brew install ffmpeg` (macOS), atau paket `ffmpeg` di distro Linux.
 - **Claude Code atau Codex CLI (opsional).** Fitur tulisan (mengisi survei proyek baru, menulis scene) memakai Claude Code yang sudah login di komputermu. Tandai bagian bisa memakai Codex CLI. Tanpa keduanya, fitur lain tetap jalan.
 
 NiteMovie tidak berafiliasi dengan Topview. Nama Topview dipakai hanya untuk menyebut layanan yang dihubungi aplikasi.

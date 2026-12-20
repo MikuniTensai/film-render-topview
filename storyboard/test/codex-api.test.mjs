@@ -176,7 +176,9 @@ test('generate Codex: flag exec, folder job sementara, gambar tersimpan sebagai 
   for (const name of ['--json', '--skip-git-repo-check']) assert.ok(call.argv.includes(name), name);
   assert.equal(flag('--sandbox'), 'workspace-write');
   const jobDir = flag('--cd');
-  assert.equal(call.cwd, jobDir);
+  // process.cwd() di proses Codex tiruan sudah mengikuti tautan, sedangkan --cd membawa path apa adanya:
+  // di macOS folder sementara ada di /var, tautan ke /private/var. Folder job sudah dibuang, jadi induknya yang di-resolve.
+  assert.equal(call.cwd, path.join(fs.realpathSync(path.dirname(jobDir)), path.basename(jobDir)));
   assert.equal(path.dirname(jobDir), os.tmpdir());
   assert.ok(!jobDir.startsWith(dataDir), 'folder kerja Codex bukan folder data proyek');
   assert.ok(!fs.existsSync(jobDir), 'folder job sementara dibuang setelah gambar dibaca');

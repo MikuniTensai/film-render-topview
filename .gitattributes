@@ -1,0 +1,3 @@
+# Tes membaca fixture ini apa adanya: dipecah per "\n" dan dibandingkan utuh dengan hasil kompilasi lirik.
+# Tanpa aturan ini Git di Windows (core.autocrlf) menulisnya ber-CRLF saat checkout dan tes lirik gagal.
+storyboard/test/fixtures/*.txt text eol=lf

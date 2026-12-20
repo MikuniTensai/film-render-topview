@@ -34,6 +34,23 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: storyboard/package-lock.json
+      # Unggah lagu dan rekaman memeriksa berkas dengan ffprobe, dan tes membuat MP3 dan M4A uji dengan ffmpeg.
+      # Runner GitHub tidak membawanya.
+      - name: Pasang ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Pasang ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: brew install ffmpeg
+      - name: Pasang ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress -y
+      - name: Versi ffmpeg
+        shell: bash
+        run: ffmpeg -version | head -1 && ffprobe -version | head -1
       - run: npm ci
       # Tes memakai server MCP tiruan: tidak butuh akun Topview dan tidak memakai kredit.
       - run: npm run test:ci

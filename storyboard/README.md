@@ -12,6 +12,8 @@ npm start
 
 Buka http://localhost:4317. Server hanya menerima sambungan dari komputer ini.
 
+Bagian Musik butuh `ffprobe` (ikut dalam ffmpeg) di PATH untuk memeriksa berkas audio yang diunggah atau diunduh dari Topview. Tanpa itu unggahan ditolak dengan pesan "ffprobe tidak ditemukan". `npm test` juga memakai `ffmpeg` untuk membuat MP3 dan M4A uji.
+
 Cek kemiripan wajah (gambar panel terhadap detail wajah Karakter, `docs/kontrak-kemiripan-wajah.md`) butuh bobot model yang tidak ikut git. Unduh sekali, 39 MB dari repo resmi OpenCV Zoo dengan sha256 dicek:
 
 ```
